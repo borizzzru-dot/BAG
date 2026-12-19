@@ -4,6 +4,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Версия релиза (например v0.1.0)
+        default: v0.1.0
 
 permissions:
   contents: write
@@ -22,10 +26,12 @@ jobs:
         run: ./gradlew --no-daemon assembleDebug
       - name: Name APK
         run: |
-          VER="${GITHUB_REF_NAME:-dev}"
+          VER="${{ inputs.tag || github.ref_name }}"
           cp app/build/outputs/apk/debug/app-debug.apk "BAG-${VER}.apk"
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: BAG ${{ inputs.tag || github.ref_name }}
           files: BAG-*.apk
           generate_release_notes: true
