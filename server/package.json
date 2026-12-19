@@ -1,0 +1,10 @@
+{
+  "name": "bag-signaling",
+  "version": "0.1.0",
+  "description": "Сервер сигналинга BAG: рендезву, ретрансляция сообщений и SDP/ICE для прямых (P2P) звонков",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "test": "node test.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" },
+  "license": "MIT"
+}

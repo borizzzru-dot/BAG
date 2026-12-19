@@ -1,0 +1,150 @@
+'use strict';
+/**
+ * BAG signaling server.
+ *
+ * Медиа звонков (аудио/видео) через сервер НЕ проходит — это прямое WebRTC-соединение между устройствами.
+ * Сервер делает только три вещи:
+ *   1. регистрирует BAG ID (id -> секретный токен устройства) и отдаёт присутствие (в сети / не в сети);
+ *   2. пересылает служебные сообщения звонков (call-offer / call-answer / ice / call-end ...);
+ *   3. пересылает текстовые сообщения, статусы и «печатает…» онлайн-получателю (без хранения истории).
+ */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+
+const PORT = Number(process.env.PORT || 8080);
+const USERS_FILE = process.env.USERS_FILE || path.join(__dirname, 'users.json');
+const ID_RE = /^[a-z0-9_]{4,20}$/;
+const MAX_FRAME = 64 * 1024;
+const RELAY_TYPES = new Set([
+  'msg', 'ack', 'typing',
+  'call-offer', 'call-answer', 'ice', 'call-end', 'call-reject',
+]);
+
+// ---- реестр пользователей (id -> {name, tokenHash}) ----
+let users = {};
+try { users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { users = {}; }
+let saveTimer = null;
+function saveUsers() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    fs.writeFile(USERS_FILE, JSON.stringify(users), () => {});
+  }, 300);
+}
+const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+
+// ---- онлайн-соединения и подписки на присутствие ----
+const online = new Map();        // id -> ws
+const watchers = new Map();      // id -> Set<ws>  (кто следит за этим id)
+
+function send(ws, obj) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+}
+function notifyPresence(id, isOnline) {
+  const set = watchers.get(id);
+  if (!set) return;
+  for (const w of set) send(w, { type: 'presence', id, online: isOnline });
+}
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/health') { res.writeHead(200); res.end('ok'); return; }
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('BAG signaling server\n');
+});
+const wss = new WebSocketServer({ server, maxPayload: MAX_FRAME });
+
+wss.on('connection', (ws) => {
+  ws.id = null;
+  ws.subs = new Set();
+  ws.alive = true;
+  ws.on('pong', () => { ws.alive = true; });
+
+  ws.on('message', (raw) => {
+    let m;
+    try { m = JSON.parse(raw.toString()); } catch (_) { return; }
+    if (!m || typeof m.type !== 'string') return;
+
+    if (m.type === 'hello') {
+      const id = String(m.id || '').toLowerCase();
+      if (!ID_RE.test(id) || !m.token) { send(ws, { type: 'error', code: 'bad-id' }); return; }
+      const rec = users[id];
+      if (rec && rec.tokenHash !== hash(m.token)) { send(ws, { type: 'error', code: 'id-taken' }); return; }
+      if (!rec) users[id] = { tokenHash: hash(m.token), name: String(m.name || id).slice(0, 40) };
+      else if (m.name) rec.name = String(m.name).slice(0, 40);
+      saveUsers();
+      const prev = online.get(id);
+      if (prev && prev !== ws) { try { prev.close(4000, 'replaced'); } catch (_) {} }
+      ws.id = id;
+      online.set(id, ws);
+      send(ws, { type: 'hello-ok', id });
+      notifyPresence(id, true);
+      return;
+    }
+
+    if (!ws.id) { send(ws, { type: 'error', code: 'no-hello' }); return; }
+
+    switch (m.type) {
+      case 'lookup': {
+        const id = String(m.id || '').toLowerCase();
+        const rec = users[id];
+        send(ws, { type: 'lookup-result', id, found: !!rec, name: rec ? rec.name : null, online: online.has(id) });
+        return;
+      }
+      case 'subscribe': {
+        const ids = Array.isArray(m.ids) ? m.ids.slice(0, 500) : [];
+        for (const raw of ids) {
+          const id = String(raw).toLowerCase();
+          if (!watchers.has(id)) watchers.set(id, new Set());
+          watchers.get(id).add(ws);
+          ws.subs.add(id);
+          send(ws, { type: 'presence', id, online: online.has(id) });
+        }
+        return;
+      }
+      case 'status': {
+        // статус (stories) получают те, кто подписан на автора
+        const set = watchers.get(ws.id);
+        if (!set) return;
+        const out = { type: 'status', from: ws.id, sid: m.sid, text: String(m.text || '').slice(0, 500), color: m.color | 0, time: Date.now() };
+        for (const w of set) send(w, out);
+        return;
+      }
+      default: {
+        if (!RELAY_TYPES.has(m.type)) return;
+        const to = String(m.to || '').toLowerCase();
+        const target = online.get(to);
+        if (!target) { send(ws, { type: 'undelivered', to, kind: m.type, id: m.id }); return; }
+        const out = Object.assign({}, m, { from: ws.id, to });
+        delete out.token;
+        send(target, out);
+      }
+    }
+  });
+
+  ws.on('close', () => {
+    for (const id of ws.subs) { const s = watchers.get(id); if (s) { s.delete(ws); if (!s.size) watchers.delete(id); } }
+    if (ws.id && online.get(ws.id) === ws) {
+      online.delete(ws.id);
+      notifyPresence(ws.id, false);
+    }
+  });
+  ws.on('error', () => {});
+});
+
+// keep-alive: рвём «мёртвые» соединения
+const hb = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.alive) { ws.terminate(); continue; }
+    ws.alive = false;
+    try { ws.ping(); } catch (_) {}
+  }
+}, 30000);
+wss.on('close', () => clearInterval(hb));
+
+if (require.main === module) {
+  server.listen(PORT, () => console.log(`BAG signaling listening on :${PORT}`));
+}
+module.exports = { server, wss };

@@ -1,0 +1,169 @@
+package app.bag.messenger.ui.call
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.bag.messenger.call.CallSession
+import app.bag.messenger.call.Phase
+import app.bag.messenger.ui.common.Avatar
+import app.bag.messenger.ui.common.LocalActions
+import app.bag.messenger.ui.common.LocalCalls
+import app.bag.messenger.ui.common.LocalRepo
+import app.bag.messenger.ui.common.durationText
+import kotlinx.coroutines.delay
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
+
+private val Green = Color(0xFF2EBD6B)
+private val Red = Color(0xFFE5484D)
+
+@Composable
+fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
+    val calls = LocalCalls.current
+    val repo = LocalRepo.current
+    val actions = LocalActions.current
+    val remote by calls.remoteVideo.collectAsStateWithLifecycle()
+    val local by calls.localVideo.collectAsStateWithLifecycle()
+    val name = repo.nameOf(s.peerId)
+    val elapsed by produceState(0, s.startedAt) {
+        while (true) { value = s.startedAt?.let { ((System.currentTimeMillis() - it) / 1000).toInt() } ?: 0; delay(500) }
+    }
+    val ringingIn = s.incoming && s.phase == Phase.RINGING
+    val status = when {
+        s.phase == Phase.ACTIVE -> durationText(elapsed)
+        ringingIn -> if (s.video) "Входящий видеозвонок" else "Входящий звонок"
+        s.phase == Phase.RINGING -> "Вызов…"
+        else -> "Соединение…"
+    }
+
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1B0B3A), Color(0xFF0B001D))))) {
+        if (s.video && remote != null) {
+            VideoView(remote, calls.eglBase, mirror = false, overlay = false, Modifier.fillMaxSize())
+        } else {
+            Column(Modifier.fillMaxSize().statusBarsPadding().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Avatar(name, s.peerId, 144.dp)
+                Text(name, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 24.dp))
+                Text(status, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+            }
+        }
+        if (s.video && remote != null) {
+            Column(Modifier.statusBarsPadding().padding(start = 72.dp, top = 12.dp)) {
+                Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(status, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        // своё видео — маленькое окно
+        if (s.video && local != null && s.camOn) {
+            Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp).width(110.dp).aspectRatio(0.62f).clip(RoundedCornerShape(16.dp))) {
+                VideoView(local, calls.eglBase, mirror = true, overlay = true, Modifier.fillMaxSize())
+            }
+        }
+        IconButton(onMinimize, Modifier.statusBarsPadding().padding(8.dp)) { Icon(Icons.Default.KeyboardArrowDown, "Свернуть", tint = Color.White) }
+
+        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (ringingIn) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 56.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    RoundButton(Icons.Default.CallEnd, "Отклонить", Red) { calls.decline() }
+                    RoundButton(if (s.video) Icons.Default.Videocam else Icons.Default.Call, "Принять", Green) { actions.acceptCall() }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    Toggle(if (s.micOn) Icons.Default.Mic else Icons.Default.MicOff, "Микрофон", !s.micOn) { calls.toggleMic() }
+                    if (s.video) {
+                        Toggle(if (s.camOn) Icons.Default.Videocam else Icons.Default.VideocamOff, "Камера", !s.camOn) { calls.toggleCamera() }
+                        Toggle(Icons.Default.Cameraswitch, "Переключить камеру", false) { calls.switchCamera() }
+                    }
+                    Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, "Громкая связь", s.speakerOn) { calls.toggleSpeaker() }
+                    RoundButton(Icons.Default.CallEnd, "Завершить", Red) { calls.hangUp() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoundButton(icon: ImageVector, desc: String, color: Color, onClick: () -> Unit) {
+    Box(Modifier.size(72.dp).clip(CircleShape).background(color).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, desc, tint = Color.White, modifier = Modifier.size(32.dp))
+    }
+}
+
+@Composable
+private fun Toggle(icon: ImageVector, desc: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(56.dp).clip(CircleShape).background(if (active) Color.White else Color.White.copy(alpha = 0.18f)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, desc, tint = if (active) Color(0xFF1B0B3A) else Color.White) }
+}
+
+@Composable
+fun VideoView(track: VideoTrack?, egl: EglBase, mirror: Boolean, overlay: Boolean, modifier: Modifier) {
+    var view by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    AndroidView(
+        factory = { c ->
+            SurfaceViewRenderer(c).apply {
+                init(egl.eglBaseContext, null)
+                setEnableHardwareScaler(true)
+                setMirror(mirror)
+                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                setZOrderMediaOverlay(overlay)
+            }.also { view = it }
+        },
+        modifier = modifier,
+        onRelease = { runCatching { it.release() } },
+    )
+    androidx.compose.runtime.DisposableEffect(track, view) {
+        val v = view
+        if (track != null && v != null) runCatching { track.addSink(v) }
+        onDispose { if (track != null && v != null) runCatching { track.removeSink(v) } }
+    }
+}

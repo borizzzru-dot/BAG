@@ -1,0 +1,318 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+
+package app.bag.messenger.ui.chats
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MarkChatRead
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material3.Badge
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.bag.messenger.data.Chat
+import app.bag.messenger.data.Message
+import app.bag.messenger.ui.common.Avatar
+import app.bag.messenger.ui.common.ConfirmDialog
+import app.bag.messenger.ui.common.EmptyState
+import app.bag.messenger.ui.common.LocalActions
+import app.bag.messenger.ui.common.LocalRepo
+import app.bag.messenger.ui.common.listTime
+import app.bag.messenger.ui.contacts.AddContactDialog
+
+@Composable
+fun ChatListScreen(
+    onOpenChat: (String) -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenStatuses: () -> Unit,
+    onOpenArchive: () -> Unit,
+    onOpenContacts: () -> Unit,
+) {
+    val repo = LocalRepo.current
+    val actions = LocalActions.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val online by repo.online.collectAsStateWithLifecycle()
+    val me = state.profile!!
+
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var showNew by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    val chats = remember(state.chats, state.messages) {
+        state.chats.filter { !it.archived }
+            .sortedWith(compareByDescending<Chat> { it.pinned }.thenByDescending { it.lastTime })
+    }
+    val archivedUnread = state.chats.any { it.archived && it.unread > 0 }
+    val hasArchive = state.chats.any { it.archived }
+
+    Scaffold(
+        topBar = {
+            when {
+                selected.isNotEmpty() -> TopAppBar(
+                    navigationIcon = { IconButton({ selected = emptySet() }) { Icon(Icons.Default.Close, "Отмена") } },
+                    title = { Text("Выбрано: ${selected.size}") },
+                    actions = {
+                        IconButton({
+                            selected.forEach { if (!repo.togglePin(it)) { actions.toast("Можно закрепить не более 5 чатов"); return@forEach } }
+                            selected = emptySet()
+                        }) { Icon(Icons.Default.PushPin, "Закрепить") }
+                        IconButton({ selected.forEach { repo.setArchived(it, true) }; selected = emptySet() }) { Icon(Icons.Default.Archive, "В архив") }
+                        IconButton({ confirmDelete = true }) { Icon(Icons.Default.Delete, "Удалить") }
+                    },
+                )
+                searching -> TopAppBar(
+                    navigationIcon = { IconButton({ searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+                    title = {
+                        TextField(
+                            query, { query = it }, placeholder = { Text("Поиск по чатам и сообщениям") }, singleLine = true,
+                            colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                    actions = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Очистить") } },
+                )
+                else -> TopAppBar(
+                    navigationIcon = {
+                        Box(Modifier.padding(start = 12.dp).clickable(onClick = onOpenProfile)) { Avatar(me.name, me.id, 36.dp) }
+                    },
+                    title = { Text("Чаты", fontWeight = FontWeight.SemiBold) },
+                    actions = {
+                        IconButton({ searching = true }) { Icon(Icons.Default.Search, "Поиск") }
+                        IconButton(onOpenStatuses) { Icon(Icons.Outlined.CameraAlt, "Статус") }
+                    },
+                )
+            }
+        },
+        floatingActionButton = {
+            if (!searching && selected.isEmpty()) FloatingActionButton({ showNew = true }) { Icon(Icons.Default.Edit, "Новый чат") }
+        },
+    ) { pad ->
+        if (searching && query.isNotBlank()) {
+            SearchResults(query, Modifier.padding(pad), onOpenChat)
+        } else if (chats.isEmpty() && !hasArchive) {
+            EmptyState(
+                "Пока нет чатов", "Начните общение или пригласите друзей", Modifier.padding(pad),
+                action = "Написать сообщение", onAction = { showNew = true },
+            )
+        } else {
+            LazyColumn(Modifier.padding(pad).fillMaxSize()) {
+                items(chats, key = { it.id }) { chat ->
+                    ChatRow(
+                        chat, selected = chat.id in selected, selectionMode = selected.isNotEmpty(),
+                        online = chat.id in online,
+                        onClick = { if (selected.isNotEmpty()) selected = selected.toggle(chat.id) else onOpenChat(chat.id) },
+                        onLongClick = { selected = selected.toggle(chat.id) },
+                        onArchive = { repo.setArchived(chat.id, true) },
+                        onToggleRead = { if (chat.unread > 0) repo.markRead(chat.id) else repo.markUnread(chat.id) },
+                    )
+                }
+                if (hasArchive) item(key = "archive") {
+                    Row(
+                        Modifier.fillMaxWidth().clickable(onClick = onOpenArchive).padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Default.Archive, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(16.dp))
+                        Text("Архив", Modifier.weight(1f))
+                        if (archivedUnread) Box(Modifier.size(10.dp).background(MaterialTheme.colorScheme.error, CircleShape))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNew) NewChatSheet(onDismiss = { showNew = false }, onOpenChat = { showNew = false; onOpenChat(it) }, onOpenContacts = { showNew = false; onOpenContacts() })
+    if (confirmDelete) ConfirmDialog("Удалить чаты?", "Переписка будет удалена с этого устройства.", "Удалить",
+        onConfirm = { selected.forEach { repo.deleteChat(it) }; selected = emptySet() }, onDismiss = { confirmDelete = false })
+}
+
+private fun Set<String>.toggle(id: String) = if (id in this) this - id else this + id
+
+@Composable
+fun ChatRow(
+    chat: Chat, selected: Boolean = false, selectionMode: Boolean = false, online: Boolean = false,
+    onClick: () -> Unit, onLongClick: () -> Unit = {}, onArchive: () -> Unit, onToggleRead: () -> Unit,
+    archived: Boolean = false,
+) {
+    val repo = LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val typing by repo.typing.collectAsStateWithLifecycle()
+    val name = repo.nameOf(chat.id)
+    val last = state.messages[chat.id]?.lastOrNull()
+
+    val dismiss = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
+        when (v) {
+            SwipeToDismissBoxValue.EndToStart -> { onArchive(); true }
+            SwipeToDismissBoxValue.StartToEnd -> { onToggleRead(); false }
+            else -> false
+        }
+    })
+    SwipeToDismissBox(
+        dismiss,
+        enableDismissFromStartToEnd = !selectionMode, enableDismissFromEndToStart = !selectionMode,
+        backgroundContent = {
+            val end = dismiss.dismissDirection == SwipeToDismissBoxValue.EndToStart
+            Box(
+                Modifier.fillMaxSize().background(if (end) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary).padding(horizontal = 24.dp),
+                contentAlignment = if (end) Alignment.CenterEnd else Alignment.CenterStart,
+            ) { Icon(if (end) (if (archived) Icons.Default.Unarchive else Icons.Default.Archive) else Icons.Default.MarkChatRead, null, tint = Color.White) }
+        },
+    ) {
+        Row(
+            Modifier.fillMaxWidth().background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Avatar(name, chat.id, 52.dp, online = online)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, fontWeight = if (chat.unread > 0) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(listTime(chat.lastTime), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val typingNow = chat.id in typing
+                    Text(
+                        if (typingNow) "печатает…" else last?.let { (if (it.fromMe) "Вы: " else "") + it.text } ?: "Нет сообщений",
+                        color = if (typingNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (chat.muted) Icon(Icons.Default.NotificationsOff, null, Modifier.size(16.dp).padding(start = 4.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (chat.pinned) Icon(Icons.Default.PushPin, null, Modifier.size(16.dp).padding(start = 4.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (chat.unread > 0) Badge(Modifier.padding(start = 6.dp)) { Text(chat.unread.toString()) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchResults(query: String, modifier: Modifier, onOpenChat: (String) -> Unit) {
+    val repo = LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val q = query.trim().lowercase()
+    val people = state.contacts.filter { it.name.lowercase().contains(q) || it.id.contains(q.removePrefix("@")) }
+    val msgs: List<Message> = state.messages.values.flatten().filter { it.text.lowercase().contains(q) }.sortedByDescending { it.time }.take(50)
+    LazyColumn(modifier.fillMaxSize()) {
+        if (people.isNotEmpty()) {
+            item { Text("Чаты и контакты", Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+            items(people, key = { "p" + it.id }) { c ->
+                Row(Modifier.fillMaxWidth().clickable { onOpenChat(c.id) }.padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(c.name, c.id, 40.dp); Spacer(Modifier.width(12.dp)); Text(c.name)
+                }
+            }
+        }
+        if (msgs.isNotEmpty()) {
+            item { Text("Сообщения", Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+            items(msgs, key = { "m" + it.id }) { m ->
+                Column(Modifier.fillMaxWidth().clickable { onOpenChat(m.chatId) }.padding(16.dp, 8.dp)) {
+                    Text(repo.nameOf(m.chatId), fontWeight = FontWeight.SemiBold)
+                    Text(m.text, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                HorizontalDivider()
+            }
+        }
+        if (people.isEmpty() && msgs.isEmpty()) item {
+            Text("Ничего не найдено. Попробуйте изменить запрос.", Modifier.padding(32.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun NewChatSheet(onDismiss: () -> Unit, onOpenChat: (String) -> Unit, onOpenContacts: () -> Unit) {
+    val repo = LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    var add by remember { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState()) {
+        Column(Modifier.padding(bottom = 24.dp)) {
+            Text("Новый чат", Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), style = MaterialTheme.typography.titleLarge)
+            Row(Modifier.fillMaxWidth().clickable { add = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.PersonAdd, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(16.dp)); Text("Добавить по BAG ID")
+            }
+            LazyColumn(Modifier.fillMaxWidth()) {
+                items(state.contacts.sortedBy { it.name.lowercase() }, key = { it.id }) { c ->
+                    Row(Modifier.fillMaxWidth().clickable { repo.addContact(c.id, c.name); onOpenChat(c.id) }.padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(c.name, c.id, 40.dp); Spacer(Modifier.width(12.dp)); Text(c.name)
+                    }
+                }
+            }
+        }
+    }
+    if (add) AddContactDialog(onDismiss = { add = false }, onAdded = { add = false; onOpenChat(it) })
+}
+
+@Composable
+fun ArchiveScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
+    val repo = LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val chats = state.chats.filter { it.archived }.sortedByDescending { it.lastTime }
+    Scaffold(topBar = {
+        TopAppBar(
+            navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+            title = { Text("Архив") },
+            actions = { if (chats.isNotEmpty()) androidx.compose.material3.TextButton({ chats.forEach { repo.setArchived(it.id, false) } }) { Text("Вернуть все") } },
+        )
+    }) { pad ->
+        if (chats.isEmpty()) EmptyState("Архив пуст", "Сюда попадают чаты, которые вы архивируете", Modifier.padding(pad))
+        else LazyColumn(Modifier.padding(pad).fillMaxSize()) {
+            items(chats, key = { it.id }) { c ->
+                ChatRow(c, onClick = { onOpenChat(c.id) }, onArchive = { repo.setArchived(c.id, false) }, onToggleRead = {}, archived = true)
+            }
+        }
+    }
+}

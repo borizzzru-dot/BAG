@@ -1,0 +1,70 @@
+package app.bag.messenger
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+
+/** Локальные уведомления. Без push-сервиса работают, пока процесс приложения жив. */
+object Notifier {
+    const val CH_MESSAGES = "messages"
+    const val CH_CALLS = "calls"
+    const val CH_ONGOING = "ongoing"
+    const val ID_CALL = 7001
+    const val ID_ONGOING = 7002
+    const val EXTRA_CHAT = "chat"
+    const val EXTRA_CALL_ACTION = "call_action"
+
+    fun createChannels(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH_MESSAGES, "Сообщения", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_CALLS, "Входящие звонки", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_ONGOING, "Текущий звонок", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    private fun allowed(ctx: Context) =
+        Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    fun openIntent(ctx: Context, chat: String?, requestCode: Int = 0): PendingIntent {
+        val i = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (chat != null) i.putExtra(EXTRA_CHAT, chat)
+        return PendingIntent.getActivity(ctx, requestCode, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    fun message(ctx: Context, chatId: String, name: String, text: String) {
+        if (!allowed(ctx)) return
+        val n = NotificationCompat.Builder(ctx, CH_MESSAGES)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(name).setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup("bag_messages").setAutoCancel(true)
+            .setContentIntent(openIntent(ctx, chatId, chatId.hashCode()))
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(chatId.hashCode(), n) }
+    }
+
+    fun incomingCall(ctx: Context, name: String, video: Boolean) {
+        if (!allowed(ctx)) return
+        val n = NotificationCompat.Builder(ctx, CH_CALLS)
+            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle(name).setContentText(if (video) "Входящий видеозвонок" else "Входящий звонок")
+            .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX)
+            .setOngoing(true).setOnlyAlertOnce(true)
+            .setContentIntent(openIntent(ctx, null, 1))
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(ID_CALL, n) }
+    }
+
+    fun cancelIncomingCall(ctx: Context) = NotificationManagerCompat.from(ctx).cancel(ID_CALL)
+    fun cancelChat(ctx: Context, chatId: String) = NotificationManagerCompat.from(ctx).cancel(chatId.hashCode())
+}

@@ -1,0 +1,195 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package app.bag.messenger.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Update
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Update
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import app.bag.messenger.call.Phase
+import app.bag.messenger.ui.call.CallScreen
+import app.bag.messenger.ui.chat.ChatScreen
+import app.bag.messenger.ui.chat.ContactProfileScreen
+import app.bag.messenger.ui.chats.ArchiveScreen
+import app.bag.messenger.ui.chats.ChatListScreen
+import app.bag.messenger.ui.common.LocalActions
+import app.bag.messenger.ui.common.LocalCalls
+import app.bag.messenger.ui.common.LocalRepo
+import app.bag.messenger.ui.common.durationText
+import app.bag.messenger.ui.contacts.ContactsScreen
+import app.bag.messenger.ui.more.CallHistoryScreen
+import app.bag.messenger.ui.more.EditProfileScreen
+import app.bag.messenger.ui.more.MoreScreen
+import app.bag.messenger.ui.more.SettingsScreen
+import app.bag.messenger.ui.onboarding.OnboardingScreen
+import app.bag.messenger.ui.status.StatusesScreen
+import kotlinx.coroutines.delay
+
+private data class Tab(val route: String, val label: String, val icon: ImageVector, val selected: ImageVector)
+
+private val tabs = listOf(
+    Tab("chats", "Чаты", Icons.Outlined.ChatBubbleOutline, Icons.Filled.ChatBubble),
+    Tab("contacts", "Контакты", Icons.Outlined.People, Icons.Filled.People),
+    Tab("status", "Статусы", Icons.Outlined.Update, Icons.Filled.Update),
+    Tab("more", "Ещё", Icons.Outlined.MoreHoriz, Icons.Filled.MoreHoriz),
+)
+
+@Composable
+fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
+    val repo = LocalRepo.current
+    val calls = LocalCalls.current
+    val actions = LocalActions.current
+    val state by repo.state.collectAsStateWithLifecycle()
+
+    var onboardingDone by remember { mutableStateOf(repo.state.value.profile != null) }
+    if (!onboardingDone || state.profile == null) {
+        OnboardingScreen { onboardingDone = true }
+        return
+    }
+
+    val nav = rememberNavController()
+    val session by calls.session.collectAsStateWithLifecycle()
+    var minimized by remember { mutableStateOf(false) }
+    val ended by calls.lastEnded.collectAsStateWithLifecycle()
+
+    LaunchedEffect(session == null) { if (session != null) minimized = false }
+    LaunchedEffect(ended) { ended?.let { actions.toast(it); calls.consumeEnded() } }
+    LaunchedEffect(openChat) { if (openChat != null) { nav.navigate("chat/$openChat") { launchSingleTop = true }; onChatOpened() } }
+
+    val backStack by nav.currentBackStackEntryAsState()
+    val route = backStack?.destination?.route
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            bottomBar = {
+                if (tabs.any { it.route == route }) {
+                    NavigationBar {
+                        tabs.forEach { t ->
+                            NavigationBarItem(
+                                selected = route == t.route,
+                                onClick = {
+                                    nav.navigate(t.route) {
+                                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true; restoreState = true
+                                    }
+                                },
+                                icon = { Icon(if (route == t.route) t.selected else t.icon, t.label) },
+                                label = { Text(t.label) },
+                            )
+                        }
+                    }
+                }
+            },
+        ) { pad ->
+            Column(Modifier.padding(pad).consumeWindowInsets(pad)) {
+                // плашка «идёт звонок» поверх интерфейса, если звонок свёрнут
+                val s = session
+                AnimatedVisibility(s != null && minimized) {
+                    if (s != null) ActiveCallBar(s.peerId, s.startedAt, s.phase) { minimized = false }
+                }
+                NavHost(nav, startDestination = "chats", modifier = Modifier.weight(1f)) {
+                    composable("chats") {
+                        ChatListScreen(
+                            onOpenChat = { nav.navigate("chat/$it") },
+                            onOpenProfile = { nav.navigate("editprofile") },
+                            onOpenStatuses = { nav.navigate("status") },
+                            onOpenArchive = { nav.navigate("archive") },
+                            onOpenContacts = { nav.navigate("contacts") },
+                        )
+                    }
+                    composable("contacts") { ContactsScreen(onOpenChat = { nav.navigate("chat/$it") }, onOpenProfile = { nav.navigate("peer/$it") }) }
+                    composable("status") { StatusesScreen(onOpenChat = { nav.navigate("chat/$it") }) }
+                    composable("more") {
+                        MoreScreen(
+                            onEditProfile = { nav.navigate("editprofile") },
+                            onCalls = { nav.navigate("calls") },
+                            onArchive = { nav.navigate("archive") },
+                            onFavorites = { nav.navigate("chat/${state.profile?.id}") },
+                            onSettings = { nav.navigate("settings") },
+                        )
+                    }
+                    composable("chat/{id}") { e ->
+                        ChatScreen(e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() }, onOpenProfile = { nav.navigate("peer/$it") })
+                    }
+                    composable("peer/{id}") { e ->
+                        ContactProfileScreen(e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") { launchSingleTop = true } })
+                    }
+                    composable("archive") { ArchiveScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
+                    composable("calls") { CallHistoryScreen(onBack = { nav.popBackStack() }) }
+                    composable("editprofile") { EditProfileScreen(onBack = { nav.popBackStack() }) }
+                    composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
+                }
+            }
+        }
+
+        // экран звонка — поверх всего
+        AnimatedVisibility(session != null && !minimized) {
+            session?.let { CallScreen(it, onMinimize = { minimized = true }) }
+        }
+    }
+}
+
+@Composable
+private fun ActiveCallBar(peerId: String, startedAt: Long?, phase: Phase, onClick: () -> Unit) {
+    val repo = LocalRepo.current
+    val elapsed by produceState(0, startedAt) {
+        while (true) { value = startedAt?.let { ((System.currentTimeMillis() - it) / 1000).toInt() } ?: 0; delay(1000) }
+    }
+    Row(
+        Modifier.fillMaxWidth().background(Color(0xFF2E9E5B)).statusBarsPadding().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Call, null, tint = Color.White)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "${repo.nameOf(peerId)} · " + if (startedAt != null) durationText(elapsed) else if (phase == Phase.RINGING) "вызов…" else "соединение…",
+            color = Color.White,
+        )
+        Spacer(Modifier.weight(1f))
+        Text("Вернуться", color = Color.White, style = MaterialTheme.typography.labelLarge)
+    }
+}
