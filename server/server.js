@@ -63,6 +63,10 @@ wss.on('connection', (ws) => {
   ws.on('pong', () => { ws.alive = true; });
 
   ws.on('message', (raw) => {
+    // простой лимит: не более 100 сообщений за 10 секунд с одного соединения
+    const now = Date.now();
+    if (!ws.win || now - ws.win > 10000) { ws.win = now; ws.cnt = 0; }
+    if (++ws.cnt > 100) return;
     let m;
     try { m = JSON.parse(raw.toString()); } catch (_) { return; }
     if (!m || typeof m.type !== 'string') return;

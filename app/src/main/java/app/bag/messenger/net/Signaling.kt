@@ -57,7 +57,7 @@ class Signaling(private val scope: CoroutineScope) {
         _state.value = ConnState.OFFLINE
     }
 
-    fun send(obj: JSONObject): Boolean = socket?.send(obj.toString()) == true && _state.value == ConnState.ONLINE
+    fun send(obj: JSONObject): Boolean = _state.value == ConnState.ONLINE && socket?.send(obj.toString()) == true
 
     private fun connect() {
         if (!running) return
@@ -83,7 +83,14 @@ class Signaling(private val scope: CoroutineScope) {
                 _events.tryEmit(msg)
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost(webSocket)
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (code == 4000 && webSocket == socket) {
+                    // этот аккаунт открыт на другом устройстве — не воюем за соединение
+                    running = false
+                    _events.tryEmit(JSONObject().put("type", "replaced"))
+                }
+                lost(webSocket)
+            }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost(webSocket)
         })
     }

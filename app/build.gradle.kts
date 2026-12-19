@@ -54,4 +54,7 @@ dependencies {
     implementation(libs.compose.material.icons)
     implementation(libs.okhttp)
     implementation(libs.webrtc)
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

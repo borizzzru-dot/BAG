@@ -1,6 +1,9 @@
 package app.bag.messenger.ui.call
 
 import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,7 +88,8 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         else -> "Соединение…"
     }
 
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1B0B3A), Color(0xFF0B001D))))) {
+    BackHandler { onMinimize() }
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1B0B3A), Color(0xFF0B001D)))).pointerInput(Unit) { detectTapGestures { } }) {
         if (s.video && remote != null) {
             VideoView(remote, calls.eglBase, mirror = false, overlay = false, Modifier.fillMaxSize())
         } else {
