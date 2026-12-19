@@ -49,11 +49,15 @@ function notifyPresence(id, isOnline) {
   for (const w of set) send(w, { type: 'presence', id, online: isOnline });
 }
 
-const server = http.createServer((req, res) => {
+const handler = (req, res) => {
   if (req.url === '/health') { res.writeHead(200); res.end('ok'); return; }
   res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
   res.end('BAG signaling server\n');
-});
+};
+// Если заданы TLS_CERT и TLS_KEY — сервер сам отдаёт wss:// (HTTPS), иначе обычный ws://
+const server = process.env.TLS_CERT && process.env.TLS_KEY
+  ? require('https').createServer({ cert: fs.readFileSync(process.env.TLS_CERT), key: fs.readFileSync(process.env.TLS_KEY) }, handler)
+  : http.createServer(handler);
 const wss = new WebSocketServer({ server, maxPayload: MAX_FRAME });
 
 wss.on('connection', (ws) => {
