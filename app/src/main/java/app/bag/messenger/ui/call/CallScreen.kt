@@ -37,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -45,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -62,8 +64,6 @@ import app.bag.messenger.ui.common.LocalRepo
 import app.bag.messenger.ui.common.durationText
 import kotlinx.coroutines.delay
 import org.webrtc.EglBase
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
 
 private val Green = Color(0xFF2EBD6B)
@@ -89,17 +89,24 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
     }
 
     BackHandler { onMinimize() }
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1B0B3A), Color(0xFF0B001D)))).pointerInput(Unit) { detectTapGestures { } }) {
-        if (s.video && remote != null) {
-            VideoView(remote, calls.eglBase, mirror = false, overlay = false, Modifier.fillMaxSize())
-        } else {
-            Column(Modifier.fillMaxSize().statusBarsPadding().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Avatar(name, s.peerId, 144.dp)
-                Text(name, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 24.dp))
-                Text(status, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+    val hostView = LocalView.current
+    DisposableEffect(Unit) {
+        hostView.keepScreenOn = true // экран не гаснет во время звонка
+        onDispose { hostView.keepScreenOn = false }
+    }
+    val videoShown = s.video && remote != null
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF3A1A86), Color(0xFF1B0B3A), Color(0xFF12032E)))).pointerInput(Unit) { detectTapGestures { } }) {
+        // слой с аватаром виден всегда: пока нет первого кадра видео, экран не «чёрный»
+        Column(Modifier.fillMaxSize().statusBarsPadding().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Avatar(name, s.peerId, 144.dp)
+            Text(name, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 24.dp))
+            Text(status, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+            if (s.phase != Phase.ACTIVE && s.ice.isNotEmpty()) {
+                Text("Соединение: ${s.ice}", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
         }
-        if (s.video && remote != null) {
+        if (videoShown) {
+            VideoView(remote, calls.eglBase, mirror = false, Modifier.fillMaxSize())
             Column(Modifier.statusBarsPadding().padding(start = 72.dp, top = 12.dp)) {
                 Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Text(status, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
@@ -108,7 +115,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         // своё видео — маленькое окно
         if (s.video && local != null && s.camOn) {
             Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp).width(110.dp).aspectRatio(0.62f).clip(RoundedCornerShape(16.dp))) {
-                VideoView(local, calls.eglBase, mirror = true, overlay = true, Modifier.fillMaxSize())
+                VideoView(local, calls.eglBase, mirror = true, Modifier.fillMaxSize())
             }
         }
         IconButton(onMinimize, Modifier.statusBarsPadding().padding(8.dp)) { Icon(Icons.Default.KeyboardArrowDown, "Свернуть", tint = Color.White) }
@@ -150,23 +157,15 @@ private fun Toggle(icon: ImageVector, desc: String, active: Boolean, onClick: ()
 }
 
 @Composable
-fun VideoView(track: VideoTrack?, egl: EglBase, mirror: Boolean, overlay: Boolean, modifier: Modifier) {
-    var view by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+fun VideoView(track: VideoTrack?, egl: EglBase, mirror: Boolean, modifier: Modifier) {
+    val view = remember { mutableStateOf<TextureVideoView?>(null) }
     AndroidView(
-        factory = { c ->
-            SurfaceViewRenderer(c).apply {
-                init(egl.eglBaseContext, null)
-                setEnableHardwareScaler(true)
-                setMirror(mirror)
-                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                setZOrderMediaOverlay(overlay)
-            }.also { view = it }
-        },
+        factory = { c -> TextureVideoView(c).apply { start(egl.eglBaseContext, mirror) }.also { view.value = it } },
         modifier = modifier,
-        onRelease = { runCatching { it.release() } },
+        onRelease = { it.stop() },
     )
-    androidx.compose.runtime.DisposableEffect(track, view) {
-        val v = view
+    DisposableEffect(track, view.value) {
+        val v = view.value
         if (track != null && v != null) runCatching { track.addSink(v) }
         onDispose { if (track != null && v != null) runCatching { track.removeSink(v) } }
     }

@@ -51,6 +51,7 @@ data class CallSession(
     val camOn: Boolean = true,
     val speakerOn: Boolean = false,
     val note: String? = null,
+    val ice: String = "",
 )
 
 private open class SdpAdapter : SdpObserver {
@@ -295,6 +296,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
             scope.launch {
+                _session.value?.let { _session.value = it.copy(ice = state.name.lowercase()) }
                 when (state) {
                     PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> {
                         disconnectJob?.cancel()
