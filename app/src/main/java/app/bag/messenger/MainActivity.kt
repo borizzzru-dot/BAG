@@ -29,6 +29,7 @@ import app.bag.messenger.ui.common.Actions
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.LocalCalls
 import app.bag.messenger.ui.common.LocalRepo
+import app.bag.messenger.ui.common.LocalUpdater
 import app.bag.messenger.ui.theme.BagTheme
 
 class MainActivity : ComponentActivity() {
@@ -58,7 +59,7 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalRepo provides app.repo,
                     LocalCalls provides app.calls,
-                    app.bag.messenger.ui.common.LocalUpdater provides app.updater,
+                    LocalUpdater provides app.updater,
                     LocalActions provides rememberActions(app),
                 ) {
                     BagRoot(openChat = openChat.value, onChatOpened = { openChat.value = null })
