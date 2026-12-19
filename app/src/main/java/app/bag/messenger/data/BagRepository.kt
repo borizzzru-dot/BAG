@@ -30,6 +30,7 @@ data class LookupResult(val id: String, val found: Boolean, val name: String?, v
 /** Единый источник данных: состояние, хранение в файле, обмен через сервер сигналинга. */
 class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     val signaling = Signaling(scope)
+    val avatars = Avatars(ctx)
 
     private val file = File(ctx.filesDir, "bag_state.json")
     private val _state = MutableStateFlow(load())
@@ -117,6 +118,19 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         reconnect()
     }
 
+    fun sendMyAvatar() {
+        val id = myId ?: return
+        val data = avatars.base64(id) ?: return
+        signaling.send(JSONObject().put("type", "avatar").put("data", data))
+    }
+
+    fun setMyAvatar(uri: android.net.Uri): Boolean {
+        val id = myId ?: return false
+        val ok = avatars.saveFromUri(id, uri)
+        if (ok) sendMyAvatar()
+        return ok
+    }
+
     fun updateSettings(f: (Settings) -> Settings) = mutate { it.copy(settings = f(it.settings)) }
 
     private fun subscribeAll() {
@@ -130,6 +144,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             "hello-ok" -> {
                 helloWaiter?.complete("ok")
                 subscribeAll()
+                sendMyAvatar()
                 // повторная отправка неотправленных
                 _state.value.messages.values.flatten().filter { it.fromMe && it.status == MsgStatus.SENDING }
                     .forEach { resend(it) }
@@ -146,6 +161,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             "lookup-result" -> lookups.remove(m.getString("id"))?.complete(
                 LookupResult(m.getString("id"), m.optBoolean("found"), m.optString("name").ifBlank { null }, m.optBoolean("online"))
             )
+            "avatar" -> avatars.saveBase64(m.getString("id"), m.getString("data"))
             "msg" -> onIncomingMessage(m)
             "ack" -> setStatus(m.getString("from"), m.getString("id"), MsgStatus.DELIVERED)
             "typing" -> onTyping(m.getString("from"))

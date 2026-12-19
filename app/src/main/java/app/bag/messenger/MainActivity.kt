@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalRepo provides app.repo,
                     LocalCalls provides app.calls,
+                    app.bag.messenger.ui.common.LocalUpdater provides app.updater,
                     LocalActions provides rememberActions(app),
                 ) {
                     BagRoot(openChat = openChat.value, onChatOpened = { openChat.value = null })

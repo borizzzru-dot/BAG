@@ -109,7 +109,17 @@ wss.on('connection', (ws) => {
           watchers.get(id).add(ws);
           ws.subs.add(id);
           send(ws, { type: 'presence', id, online: online.has(id) });
+          if (users[id] && users[id].avatar) send(ws, { type: 'avatar', id, data: users[id].avatar });
         }
+        return;
+      }
+      case 'avatar': {
+        const d = String(m.data || '');
+        if (!d || d.length > 60000) return;
+        users[ws.id].avatar = d;
+        saveUsers();
+        const set = watchers.get(ws.id);
+        if (set) for (const w of set) send(w, { type: 'avatar', id: ws.id, data: d });
         return;
       }
       case 'status': {

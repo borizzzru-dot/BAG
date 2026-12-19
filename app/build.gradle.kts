@@ -12,15 +12,31 @@ android {
         applicationId = "app.bag.messenger"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
-        // Адрес сервера по умолчанию пустой: пользователь вводит свой при регистрации (Ещё → Настройки → Сервер)
-        buildConfigField("String", "DEFAULT_SERVER", "\"\"")
+        versionCode = 2
+        versionName = "0.2.0"
+        // Встроенный сервер BAG. Менять адрес можно в Настройки → Сервер (для опытных)
+        buildConfigField("String", "DEFAULT_SERVER", "\"wss://bag.al29bag.site:8443\"")
         // Публичный STUN нужен только для обнаружения внешнего адреса; медиа идёт напрямую между устройствами
         buildConfigField("String", "STUN_URL", "\"stun:stun.l.google.com:19302\"")
     }
 
+    // Постоянный ключ подписи (из секретов CI): обновления из приложения ставятся только поверх версий с тем же ключом
+    val ksPath = System.getenv("BAG_KEYSTORE")
+    if (ksPath != null) {
+        signingConfigs {
+            create("bag") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("BAG_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("BAG_KEY_ALIAS") ?: "bag"
+                keyPassword = System.getenv("BAG_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (ksPath != null) signingConfig = signingConfigs.getByName("bag")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

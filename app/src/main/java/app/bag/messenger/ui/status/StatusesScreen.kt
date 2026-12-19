@@ -80,7 +80,7 @@ val StoryColors: List<Pair<Color, Color>> = listOf(
 )
 
 @Composable
-fun StatusesScreen(onOpenChat: (String) -> Unit) {
+fun StatusesScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
     val repo = LocalRepo.current
     val state by repo.state.collectAsStateWithLifecycle()
     val me = state.profile!!
@@ -93,7 +93,7 @@ fun StatusesScreen(onOpenChat: (String) -> Unit) {
     var composing by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<List<Story>?>(null) }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Статусы", fontWeight = FontWeight.SemiBold) }) }) { pad ->
+    Scaffold(topBar = { TopAppBar(title = { Text("Статусы", fontWeight = FontWeight.SemiBold) }, navigationIcon = { IconButton(onBack) { Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) }) { pad ->
         LazyColumn(Modifier.padding(pad).fillMaxSize()) {
             item {
                 Row(Modifier.fillMaxWidth().clickable { if (mine.isEmpty()) composing = true else viewing = mine }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -48,6 +48,7 @@ data class Settings(
     val theme: ThemeMode = ThemeMode.SYSTEM,
     val notifyMessages: Boolean = true,
     val notifyCalls: Boolean = true,
+    val autoUpdate: Boolean = true,
 )
 
 data class AppState(
@@ -92,7 +93,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
             .put("r", it.result.name).put("t", it.time).put("d", it.durationSec)
     }))
     put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name)
-        .put("nm", settings.notifyMessages).put("nc", settings.notifyCalls))
+        .put("nm", settings.notifyMessages).put("nc", settings.notifyCalls).put("au", settings.autoUpdate))
 }
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
@@ -102,6 +103,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         theme = runCatching { ThemeMode.valueOf(s?.optString("theme").orEmpty()) }.getOrDefault(ThemeMode.SYSTEM),
         notifyMessages = s?.optBoolean("nm", true) ?: true,
         notifyCalls = s?.optBoolean("nc", true) ?: true,
+        autoUpdate = s?.optBoolean("au", true) ?: true,
     )
     val msgs = o.optJSONObject("messages")?.let { mo ->
         mo.keys().asSequence().associateWith { chat ->

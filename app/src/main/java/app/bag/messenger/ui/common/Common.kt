@@ -16,6 +16,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +40,7 @@ import java.util.Locale
 
 val LocalRepo = compositionLocalOf<BagRepository> { error("no repo") }
 val LocalCalls = compositionLocalOf<CallManager> { error("no calls") }
+val LocalUpdater = compositionLocalOf<app.bag.messenger.net.Updater> { error("no updater") }
 
 /** Действия, требующие разрешений Android (запрашиваются в момент использования). */
 class Actions(
@@ -56,12 +60,16 @@ private val avatarColors = listOf(
 @Composable
 fun Avatar(name: String, id: String, size: Dp = 48.dp, online: Boolean = false, modifier: Modifier = Modifier) {
     val c = avatarColors[(id.hashCode() and 0x7fffffff) % avatarColors.size]
+    val repo = LocalRepo.current
+    val ver by repo.avatars.version.collectAsState()
+    val photo = remember(id, ver) { repo.avatars.load(id) }
     Box(modifier.size(size)) {
         Box(
             Modifier.fillMaxSize().clip(CircleShape).background(Brush.linearGradient(listOf(c, c.copy(alpha = 0.65f)))),
             contentAlignment = Alignment.Center,
         ) {
-            Text(name.trim().take(1).uppercase().ifEmpty { "?" }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.42f).sp)
+            if (photo != null) androidx.compose.foundation.Image(photo, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+            else Text(name.trim().take(1).uppercase().ifEmpty { "?" }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.42f).sp)
         }
         if (online) {
             Box(

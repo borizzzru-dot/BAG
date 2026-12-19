@@ -18,13 +18,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.People
-import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.filled.ChatBubble
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -63,7 +63,9 @@ import app.bag.messenger.ui.common.durationText
 import app.bag.messenger.ui.contacts.ContactsScreen
 import app.bag.messenger.ui.more.CallHistoryScreen
 import app.bag.messenger.ui.more.EditProfileScreen
-import app.bag.messenger.ui.more.MoreScreen
+import app.bag.messenger.ui.more.AboutScreen
+import app.bag.messenger.ui.more.ProfileScreen
+import app.bag.messenger.ui.more.rememberInstallAction
 import app.bag.messenger.ui.more.SettingsScreen
 import app.bag.messenger.ui.onboarding.OnboardingScreen
 import app.bag.messenger.ui.status.StatusesScreen
@@ -74,8 +76,8 @@ private data class Tab(val route: String, val label: String, val icon: ImageVect
 private val tabs = listOf(
     Tab("chats", "Чаты", Icons.Outlined.ChatBubbleOutline, Icons.Filled.ChatBubble),
     Tab("contacts", "Контакты", Icons.Outlined.People, Icons.Filled.People),
-    Tab("status", "Статусы", Icons.Outlined.Update, Icons.Filled.Update),
-    Tab("more", "Ещё", Icons.Outlined.MoreHoriz, Icons.Filled.MoreHoriz),
+    Tab("settings", "Настройки", Icons.Outlined.Settings, Icons.Filled.Settings),
+    Tab("profile", "Профиль", Icons.Outlined.Person, Icons.Filled.Person),
 )
 
 @Composable
@@ -102,6 +104,16 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
+    fun goTab(r: String) = nav.navigate(r) {
+        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true; restoreState = true
+    }
+
+    // автоматическая проверка обновлений при запуске
+    val updater = app.bag.messenger.ui.common.LocalUpdater.current
+    val upd by updater.state.collectAsStateWithLifecycle()
+    val install = rememberInstallAction()
+    LaunchedEffect(state.settings.autoUpdate) { if (state.settings.autoUpdate) updater.autoCheck() }
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
@@ -135,23 +147,24 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                     composable("chats") {
                         ChatListScreen(
                             onOpenChat = { nav.navigate("chat/$it") },
-                            onOpenProfile = { nav.navigate("editprofile") },
+                            onOpenProfile = { goTab("profile") },
                             onOpenStatuses = { nav.navigate("status") },
                             onOpenArchive = { nav.navigate("archive") },
                             onOpenContacts = { nav.navigate("contacts") },
                         )
                     }
                     composable("contacts") { ContactsScreen(onOpenChat = { nav.navigate("chat/$it") }, onOpenProfile = { nav.navigate("peer/$it") }) }
-                    composable("status") { StatusesScreen(onOpenChat = { nav.navigate("chat/$it") }) }
-                    composable("more") {
-                        MoreScreen(
-                            onEditProfile = { nav.navigate("editprofile") },
+                    composable("status") { StatusesScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
+                    composable("profile") {
+                        ProfileScreen(
+                            onEdit = { nav.navigate("editprofile") },
                             onCalls = { nav.navigate("calls") },
                             onArchive = { nav.navigate("archive") },
                             onFavorites = { nav.navigate("chat/${state.profile?.id}") },
-                            onSettings = { nav.navigate("settings") },
+                            onStatuses = { nav.navigate("status") },
                         )
                     }
+                    composable("about") { AboutScreen(onBack = { nav.popBackStack() }) }
                     composable("chat/{id}") { e ->
                         ChatScreen(e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() }, onOpenProfile = { nav.navigate("peer/$it") })
                     }
@@ -161,9 +174,19 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                     composable("archive") { ArchiveScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
                     composable("calls") { CallHistoryScreen(onBack = { nav.popBackStack() }) }
                     composable("editprofile") { EditProfileScreen(onBack = { nav.popBackStack() }) }
-                    composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
+                    composable("settings") { SettingsScreen(onBack = null, onAbout = { nav.navigate("about") }) }
                 }
             }
+        }
+
+        (upd as? app.bag.messenger.net.UpdateState.Available)?.let { a ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { updater.dismiss() },
+                title = { Text("Доступно обновление ${a.info.version}") },
+                text = { Text(a.info.notes.ifBlank { "Новая версия BAG готова к установке." }) },
+                confirmButton = { androidx.compose.material3.TextButton({ install(a.info) }) { Text("Обновить") } },
+                dismissButton = { androidx.compose.material3.TextButton({ updater.dismiss() }) { Text("Позже") } },
+            )
         }
 
         // экран звонка — поверх всего

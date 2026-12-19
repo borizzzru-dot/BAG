@@ -8,6 +8,9 @@ on:
       tag:
         description: Версия релиза (например v0.1.0)
         default: v0.1.0
+      notes:
+        description: Описание релиза (показывается в приложении при обновлении)
+        default: ""
 
 permissions:
   contents: write
@@ -22,6 +25,18 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Подпись постоянным ключом (если задан секрет BAG_KEYSTORE_B64)
+        env:
+          KS_B64: ${{ secrets.BAG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/bag.jks"
+            echo "BAG_KEYSTORE=$RUNNER_TEMP/bag.jks" >> "$GITHUB_ENV"
+            echo "BAG_KEYSTORE_PASSWORD=${{ secrets.BAG_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "Подпись: постоянный ключ"
+          else
+            echo "::warning::Секрет BAG_KEYSTORE_B64 не задан — APK подписан временным ключом, обновление поверх прошлых версий не сработает"
+          fi
       - name: Build APK
         run: ./gradlew --no-daemon assembleDebug
       - name: Name APK
@@ -34,4 +49,5 @@ jobs:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: BAG ${{ inputs.tag || github.ref_name }}
           files: BAG-*.apk
-          generate_release_notes: true
+          body: ${{ inputs.notes }}
+          generate_release_notes: ${{ inputs.notes == '' }}

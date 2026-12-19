@@ -38,6 +38,11 @@ server.listen(0, async () => {
     a.j({ type: 'subscribe', ids: ['bob_user'] });
     assert.strictEqual((await a.next((m) => m.type === 'presence')).online, true);
 
+    b.j({ type: 'avatar', data: 'QUJD' });
+    a.j({ type: 'subscribe', ids: ['bob_user'] });
+    assert((await a.next((m) => m.type === 'avatar')).data === 'QUJD');
+    await a.next((m) => m.type === 'presence');
+
     a.j({ type: 'msg', to: 'bob_user', id: 'm1', text: 'привет' });
     const got = await b.next((m) => m.type === 'msg');
     assert(got.from === 'alice_1' && got.text === 'привет');

@@ -14,12 +14,14 @@ class BagApp : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     lateinit var repo: BagRepository
     lateinit var calls: CallManager
+    lateinit var updater: app.bag.messenger.net.Updater
 
     override fun onCreate() {
         super.onCreate()
         Notifier.createChannels(this)
         repo = BagRepository(this, scope)
         calls = CallManager(this, repo, scope)
+        updater = app.bag.messenger.net.Updater(this, scope)
         repo.connectIfReady()
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {

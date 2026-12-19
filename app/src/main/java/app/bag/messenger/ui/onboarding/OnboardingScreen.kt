@@ -96,17 +96,10 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                         )
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(bio, { bio = it.take(120) }, label = { Text("О себе (необязательно)") }, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedTextField(
-                            server, { server = it; error = null }, label = { Text("Адрес сервера") }, singleLine = true,
-                            placeholder = { Text("wss://ваш-сервер.onrender.com") },
-                            supportingText = { Text("Свой сервер BAG: инструкция в README (раздел «Сервер»). Без него приложение не работает.") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(),
-                        )
                         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
                         Spacer(Modifier.height(16.dp))
                         Button(
-                            enabled = nameOk && idOk && server.isNotBlank() && !busy,
+                            enabled = nameOk && idOk && !busy,
                             onClick = {
                                 busy = true; error = null
                                 scope.launch {

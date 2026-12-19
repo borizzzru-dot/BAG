@@ -46,3 +46,13 @@ class ServerUrlTest {
         assertEquals("", normalizeServerUrl("  "))
     }
 }
+
+class UpdaterVersionTest {
+    @Test fun compares() {
+        val n = app.bag.messenger.net.Updater.Companion::isNewer
+        org.junit.Assert.assertTrue(n("v0.2.0", "0.1.2"))
+        org.junit.Assert.assertTrue(n("v0.10.0", "0.9.9"))
+        org.junit.Assert.assertTrue(!n("v0.2.0", "0.2.0"))
+        org.junit.Assert.assertTrue(!n("v0.1.9", "0.2.0"))
+    }
+}

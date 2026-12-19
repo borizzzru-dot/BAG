@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Videocam
@@ -50,7 +51,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.bag.messenger.BuildConfig
 import app.bag.messenger.data.CallResult
 import app.bag.messenger.data.ThemeMode
 import app.bag.messenger.net.ConnState
@@ -61,40 +61,6 @@ import app.bag.messenger.ui.common.LocalRepo
 import app.bag.messenger.ui.common.durationText
 import app.bag.messenger.ui.common.listTime
 import app.bag.messenger.ui.logo.BagLogo
-
-@Composable
-fun MoreScreen(onEditProfile: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit, onFavorites: () -> Unit, onSettings: () -> Unit) {
-    val repo = LocalRepo.current
-    val state by repo.state.collectAsStateWithLifecycle()
-    val me = state.profile!!
-    Scaffold(topBar = { TopAppBar(title = { Text("Ещё", fontWeight = FontWeight.SemiBold) }) }) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
-            Row(Modifier.fillMaxWidth().clickable(onClick = onEditProfile).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Avatar(me.name, me.id, 64.dp)
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(me.name, style = MaterialTheme.typography.titleMedium)
-                    Text("@${me.id}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
-            }
-            HorizontalDivider()
-            Row2(Icons.Default.Star, "Избранное", "Заметки для себя", onFavorites)
-            Row2(Icons.Default.Call, "Звонки", "История звонков", onCalls)
-            Row2(Icons.Default.Archive, "Архив", "Скрытые чаты", onArchive)
-            Row2(Icons.Default.Settings, "Настройки", "Уведомления, вид, сервер, о приложении", onSettings)
-        }
-    }
-}
-
-@Composable
-private fun Row2(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, sub: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.width(20.dp))
-        Column { Text(title); Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    }
-}
 
 @Composable
 fun EditProfileScreen(onBack: () -> Unit) {
@@ -154,7 +120,7 @@ fun CallHistoryScreen(onBack: () -> Unit) {
 }
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: (() -> Unit)?, onAbout: () -> Unit) {
     val repo = LocalRepo.current
     val actions = LocalActions.current
     val state by repo.state.collectAsStateWithLifecycle()
@@ -162,7 +128,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     val s = state.settings
     var server by remember { mutableStateOf(s.serverUrl) }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Настройки") }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) }) { pad ->
+    Scaffold(topBar = { TopAppBar(title = { Text("Настройки", fontWeight = FontWeight.SemiBold) }, navigationIcon = { if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Header("Уведомления и звуки")
             SwitchRow("Сообщения", s.notifyMessages) { v -> repo.updateSettings { it.copy(notifyMessages = v) }; if (v) actions.requestNotifications() }
@@ -175,7 +141,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            Header("Сервер")
+            Header("Сервер (для опытных)")
             Text(
                 when (conn) { ConnState.ONLINE -> "Подключено"; ConnState.CONNECTING -> "Подключение…"; ConnState.OFFLINE -> "Нет соединения" },
                 Modifier.padding(horizontal = 16.dp), color = if (conn == ConnState.ONLINE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
@@ -192,12 +158,17 @@ fun SettingsScreen(onBack: () -> Unit) {
                 Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Header("О приложении")
-            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                BagLogo(size = 56.dp)
+            Row(Modifier.fillMaxWidth().clickable(onClick = onAbout).padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Info, null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(16.dp))
-                Column { Text("BAG", style = MaterialTheme.typography.titleMedium); Text("Версия ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                Text("О приложении", Modifier.weight(1f))
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
             }
+            Text(
+                "BAG — Blocked Access Guard", Modifier.fillMaxWidth().padding(top = 24.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
