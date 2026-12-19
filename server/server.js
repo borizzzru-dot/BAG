@@ -23,6 +23,17 @@ const RELAY_TYPES = new Set([
   'call-offer', 'call-answer', 'ice', 'call-end', 'call-reject',
 ]);
 
+// ---- TURN: временные учётные данные (схема coturn use-auth-secret) ----
+// TURN_SECRET и TURN_URLS ("turn:host:3478?transport=udp,turn:host:3478?transport=tcp") задаёт install-turn.sh.
+function turnCredentials(id) {
+  const secret = process.env.TURN_SECRET;
+  const urls = String(process.env.TURN_URLS || '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (!secret || !urls.length) return null;
+  const username = (Math.floor(Date.now() / 1000) + 24 * 3600) + ':' + id;
+  const credential = crypto.createHmac('sha1', secret).update(username).digest('base64');
+  return { urls, username, credential };
+}
+
 // ---- реестр пользователей (id -> {name, tokenHash}) ----
 let users = {};
 try { users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { users = {}; }
@@ -87,7 +98,7 @@ wss.on('connection', (ws) => {
       if (prev && prev !== ws) { try { prev.close(4000, 'replaced'); } catch (_) {} }
       ws.id = id;
       online.set(id, ws);
-      send(ws, { type: 'hello-ok', id });
+      send(ws, { type: 'hello-ok', id, turn: turnCredentials(id) });
       notifyPresence(id, true);
       return;
     }

@@ -139,9 +139,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     // ---------------- события сервера ----------------
+    /** Временные данные TURN-сервера, выданные сигнальным сервером (null — TURN не настроен). */
+    @Volatile var turn: JSONObject? = null
+
     private fun handle(m: JSONObject) {
         when (m.optString("type")) {
             "hello-ok" -> {
+                turn = m.optJSONObject("turn")
                 helloWaiter?.complete("ok")
                 subscribeAll()
                 sendMyAvatar()

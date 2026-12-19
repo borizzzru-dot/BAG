@@ -257,7 +257,15 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
     private fun createPeer(video: Boolean) {
         val f = ensureFactory()
-        val servers = listOf(PeerConnection.IceServer.builder(BuildConfig.STUN_URL).createIceServer())
+        val servers = mutableListOf(PeerConnection.IceServer.builder(BuildConfig.STUN_URL).createIceServer())
+        repo.turn?.let { t ->
+            val arr = t.optJSONArray("urls")
+            val urls = if (arr == null) emptyList() else (0 until arr.length()).map { arr.getString(it) }
+            if (urls.isNotEmpty()) {
+                servers += PeerConnection.IceServer.builder(urls)
+                    .setUsername(t.optString("username")).setPassword(t.optString("credential")).createIceServer()
+            }
+        }
         val cfg = PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
