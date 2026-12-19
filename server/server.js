@@ -149,6 +149,7 @@ const hb = setInterval(() => {
 wss.on('close', () => clearInterval(hb));
 
 if (require.main === module) {
-  server.listen(PORT, () => console.log(`BAG signaling listening on :${PORT}`));
+  const HOST = process.env.HOST || '0.0.0.0';
+  server.listen(PORT, HOST, () => console.log(`BAG signaling listening on ${HOST}:${PORT}`));
 }
 module.exports = { server, wss };
