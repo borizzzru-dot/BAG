@@ -36,3 +36,13 @@ class StateJsonTest {
         assertEquals("wss://default", back.settings.serverUrl)
     }
 }
+
+class ServerUrlTest {
+    @Test fun normalizes() {
+        assertEquals("wss://bag.onrender.com", normalizeServerUrl(" bag.onrender.com "))
+        assertEquals("wss://bag.onrender.com", normalizeServerUrl("https://bag.onrender.com/"))
+        assertEquals("ws://192.168.1.5:8080", normalizeServerUrl("http://192.168.1.5:8080"))
+        assertEquals("wss://x.test", normalizeServerUrl("wss://x.test"))
+        assertEquals("", normalizeServerUrl("  "))
+    }
+}

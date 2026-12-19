@@ -55,7 +55,6 @@ fun OnboardingScreen(onFinished: () -> Unit) {
     var id by remember { mutableStateOf("") }
     var bio by remember { mutableStateOf("") }
     var server by remember { mutableStateOf(repo.state.value.settings.serverUrl) }
-    var advanced by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -97,28 +96,31 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                         )
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(bio, { bio = it.take(120) }, label = { Text("О себе (необязательно)") }, modifier = Modifier.fillMaxWidth())
-                        TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Скрыть дополнительное" else "Дополнительно: сервер") }
-                        if (advanced) {
-                            OutlinedTextField(
-                                server, { server = it; error = null }, label = { Text("Адрес сервера (wss://…)") }, singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            server, { server = it; error = null }, label = { Text("Адрес сервера") }, singleLine = true,
+                            placeholder = { Text("wss://ваш-сервер.onrender.com") },
+                            supportingText = { Text("Свой сервер BAG: инструкция в README (раздел «Сервер»). Без него приложение не работает.") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(),
+                        )
                         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
                         Spacer(Modifier.height(16.dp))
                         Button(
-                            enabled = nameOk && idOk && !busy,
+                            enabled = nameOk && idOk && server.isNotBlank() && !busy,
                             onClick = {
                                 busy = true; error = null
                                 scope.launch {
                                     repo.register(name, id, bio, server).fold(
                                         onSuccess = { step = 2 },
                                         onFailure = {
-                                            error = when (it.message) {
-                                                "id-taken" -> "Этот BAG ID уже занят. Выберите другой."
-                                                "bad-id" -> "Некорректный BAG ID."
-                                                "bad-url" -> "Некорректный адрес сервера."
-                                                else -> "Не удалось связаться с сервером. Проверьте интернет и адрес сервера."
+                                            val m = it.message.orEmpty()
+                                            error = when {
+                                                m == "id-taken" -> "Этот BAG ID уже занят. Выберите другой."
+                                                m == "bad-id" -> "Некорректный BAG ID."
+                                                m == "bad-url" || m == "no-url" -> "Введите корректный адрес сервера, например wss://ваш-сервер.onrender.com"
+                                                m == "timeout" -> "Сервер не ответил за 12 секунд. Если он на бесплатном хостинге, он мог «спать» — подождите минуту и нажмите ещё раз."
+                                                m.startsWith("network:") -> "Не удалось подключиться к серверу (${m.removePrefix("network:")}). Проверьте адрес и интернет."
+                                                else -> "Не удалось связаться с сервером. Проверьте адрес и интернет."
                                             }
                                         },
                                     )

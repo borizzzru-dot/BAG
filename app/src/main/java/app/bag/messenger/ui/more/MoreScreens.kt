@@ -182,7 +182,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             )
             OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера сигналинга") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(16.dp, 8.dp))
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = server.trim() != s.serverUrl, onClick = { repo.updateSettings { it.copy(serverUrl = server.trim()) }; repo.reconnect() }) { Text("Сохранить и переподключить") }
+                Button(enabled = server.isNotBlank() && app.bag.messenger.data.normalizeServerUrl(server) != s.serverUrl, onClick = { val u = app.bag.messenger.data.normalizeServerUrl(server); server = u; repo.updateSettings { it.copy(serverUrl = u) }; repo.reconnect() }) { Text("Сохранить и переподключить") }
                 TextButton({ repo.reconnect() }) { Text("Повторить") }
             }
 

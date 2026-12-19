@@ -1,0 +1,9 @@
+# Blueprint для Render.com: бесплатный публичный сервер BAG с готовым wss://
+services:
+  - type: web
+    name: bag-signaling
+    runtime: docker
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    plan: free
+    healthCheckPath: /health

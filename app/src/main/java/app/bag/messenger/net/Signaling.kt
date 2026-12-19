@@ -41,9 +41,13 @@ class Signaling(private val scope: CoroutineScope) {
     private var hello: JSONObject? = null
     private var attempt = 0
 
+    /** Причина последнего сбоя соединения (для показа пользователю). */
+    @Volatile var lastError: String? = null
+
     fun start(serverUrl: String, id: String, name: String, token: String) {
         stop()
         running = true
+        lastError = null
         url = serverUrl.trim()
         hello = JSONObject().put("type", "hello").put("id", id).put("name", name).put("token", token)
         connect()
@@ -91,7 +95,10 @@ class Signaling(private val scope: CoroutineScope) {
                 }
                 lost(webSocket)
             }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost(webSocket)
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket == socket) lastError = response?.let { "HTTP ${it.code}" } ?: (t.message ?: t.javaClass.simpleName)
+                lost(webSocket)
+            }
         })
     }
 

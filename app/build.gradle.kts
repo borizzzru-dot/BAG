@@ -14,8 +14,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        // Адрес сервера сигналинга по умолчанию (можно сменить в приложении: Ещё → Настройки → Сервер)
-        buildConfigField("String", "DEFAULT_SERVER", "\"wss://bag.example.com\"")
+        // Адрес сервера по умолчанию пустой: пользователь вводит свой при регистрации (Ещё → Настройки → Сервер)
+        buildConfigField("String", "DEFAULT_SERVER", "\"\"")
         // Публичный STUN нужен только для обнаружения внешнего адреса; медиа идёт напрямую между устройствами
         buildConfigField("String", "STUN_URL", "\"stun:stun.l.google.com:19302\"")
     }

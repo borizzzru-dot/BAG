@@ -27,12 +27,8 @@
 
 ## Быстрый старт
 
-1. **Сервер** (нужен публичный адрес с TLS, например за nginx/Caddy; в приложении используйте `wss://`):
-   ```bash
-   cd server && npm install && npm start      # PORT=8080
-   # или: docker build -t bag-signaling server && docker run -p 8080:8080 -v bag-data:/data bag-signaling
-   ```
-2. **Приложение**: откройте проект в Android Studio или соберите `./gradlew assembleDebug`. Адрес сервера задаётся при регистрации («Дополнительно: сервер») или в `app/build.gradle.kts` (`DEFAULT_SERVER`). APK из CI: вкладка *Actions → Android CI → Artifacts*.
+1. **Сервер** — без него приложение не работает. Пошаговая инструкция (бесплатный Render или свой компьютер): [docs/SERVER.md](docs/SERVER.md). Адрес вводится в приложении при регистрации.
+2. **Приложение**: откройте проект в Android Studio или соберите `./gradlew assembleDebug`. Адрес сервера вводится при регистрации или в «Ещё → Настройки → Сервер». APK из CI: вкладка *Actions → Android CI → Artifacts*.
 3. Зарегистрируйтесь с именем и BAG ID на двух устройствах, добавьте друг друга по ID и звоните.
 
 ## Честные ограничения (что дальше)

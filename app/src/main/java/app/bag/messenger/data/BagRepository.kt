@@ -83,28 +83,32 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun connectIfReady() {
         val s = _state.value
         val p = s.profile ?: return
-        if (signaling.state.value != ConnState.OFFLINE) return
+        if (signaling.state.value != ConnState.OFFLINE || s.settings.serverUrl.isBlank()) return
         signaling.start(s.settings.serverUrl, p.id, p.name, p.token)
     }
 
     fun reconnect() {
         val s = _state.value
         val p = s.profile ?: return
+        if (s.settings.serverUrl.isBlank()) return
         signaling.start(s.settings.serverUrl, p.id, p.name, p.token)
     }
 
     /** Регистрация: создаёт профиль и ждёт подтверждения от сервера. */
     suspend fun register(name: String, id: String, bio: String, serverUrl: String): Result<Unit> {
+        val url = normalizeServerUrl(serverUrl)
+        if (url.isEmpty()) return Result.failure(IllegalStateException("no-url"))
         val profile = Profile(name.trim(), id.trim().lowercase(), bio.trim(), UUID.randomUUID().toString())
         helloWaiter = CompletableDeferred()
-        signaling.start(serverUrl, profile.id, profile.name, profile.token)
-        val code = withTimeoutOrNull(10_000) { helloWaiter?.await() } ?: "timeout"
+        signaling.start(url, profile.id, profile.name, profile.token)
+        val code = withTimeoutOrNull(12_000) { helloWaiter?.await() } ?: "timeout"
         helloWaiter = null
         if (code != "ok") {
+            val reason = signaling.lastError
             signaling.stop()
-            return Result.failure(IllegalStateException(code))
+            return Result.failure(IllegalStateException(if (code == "network" && reason != null) "network:$reason" else code))
         }
-        mutate { it.copy(profile = profile, settings = it.settings.copy(serverUrl = serverUrl.trim())) }
+        mutate { it.copy(profile = profile, settings = it.settings.copy(serverUrl = url)) }
         return Result.success(Unit)
     }
 
