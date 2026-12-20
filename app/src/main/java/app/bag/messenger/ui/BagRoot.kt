@@ -60,6 +60,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.bag.messenger.call.Phase
+import app.bag.messenger.ui.theme.LocalGlass
+import app.bag.messenger.ui.theme.glassPanel
 import app.bag.messenger.ui.call.CallScreen
 import app.bag.messenger.ui.chat.ChatScreen
 import app.bag.messenger.ui.chat.ContactProfileScreen
@@ -198,9 +200,11 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 @Composable
 private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
     Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+        val glass = LocalGlass.current != null
         Surface(
-            Modifier.fillMaxWidth(), shape = RoundedCornerShape(32.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp, shadowElevation = 14.dp,
+            Modifier.fillMaxWidth().glassPanel(RoundedCornerShape(32.dp)), shape = RoundedCornerShape(32.dp),
+            color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = if (glass) 0.dp else 6.dp, shadowElevation = if (glass) 0.dp else 14.dp,
         ) {
             Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 tabs.forEach { t ->

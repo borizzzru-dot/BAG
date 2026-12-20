@@ -127,6 +127,7 @@ import app.bag.messenger.ui.common.dayLabel
 import app.bag.messenger.ui.common.dayOf
 import app.bag.messenger.ui.common.timeText
 import kotlin.math.roundToInt
+import app.bag.messenger.ui.theme.glassPanel
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
@@ -277,7 +278,12 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             )
         },
         bottomBar = {
-            Column(Modifier.imePadding().navigationBarsPadding().background(MaterialTheme.colorScheme.surface)) {
+            val glassOn = app.bag.messenger.ui.theme.LocalGlass.current != null
+            Column(
+                Modifier.imePadding().navigationBarsPadding().then(
+                    if (glassOn) Modifier.padding(horizontal = 8.dp, vertical = 4.dp).glassPanel(RoundedCornerShape(30.dp)) else Modifier.background(MaterialTheme.colorScheme.surface)
+                )
+            ) {
                 reply?.let { r ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.width(3.dp).height(32.dp).background(MaterialTheme.colorScheme.primary))

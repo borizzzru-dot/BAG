@@ -229,7 +229,7 @@ private fun ChatsSection() {
         }
     }
     if (s.palette == "glass") Text(
-        "Liquid Glass: полупрозрачные «стеклянные» панели на градиентном фоне. Настоящее размытие фона (библиотека Haze) потребует обновления Compose и Kotlin — пока используется оптимизированное стекло без размытия.",
+        "Liquid Glass: плавающие панели (нижняя панель, поле ввода в чате) размывают фон под собой, на светящемся градиентном фоне.",
         Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Header("Размер текста в чатах")

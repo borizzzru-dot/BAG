@@ -15,6 +15,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.runtime.CompositionLocalProvider
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
@@ -121,7 +126,18 @@ fun BagTheme(dark: Boolean = isSystemInDarkTheme(), palette: String = "dynamic",
         }
     }
     MaterialTheme(colorScheme = scheme, shapes = BagShapes) {
-        if (palette == "glass") Box(Modifier.fillMaxSize().background(glassBackground(dark)), content = { content() })
-        else content()
+        if (palette == "glass") {
+            val haze = rememberHazeState()
+            Box(Modifier.fillMaxSize()) {
+                // фон со светящимися пятнами — именно его размывают стеклянные панели
+                Box(Modifier.fillMaxSize().hazeSource(haze).background(glassBackground(dark)).drawBehind {
+                    val a = if (dark) 0.55f else 0.35f
+                    drawCircle(Brush.radialGradient(listOf(GlassAccent.copy(alpha = a), Color.Transparent), Offset(size.width * 0.85f, size.height * 0.18f), size.minDimension * 0.7f), size.minDimension * 0.7f, Offset(size.width * 0.85f, size.height * 0.18f))
+                    drawCircle(Brush.radialGradient(listOf(Color(0xFFB04CFF).copy(alpha = a), Color.Transparent), Offset(size.width * 0.1f, size.height * 0.55f), size.minDimension * 0.8f), size.minDimension * 0.8f, Offset(size.width * 0.1f, size.height * 0.55f))
+                    drawCircle(Brush.radialGradient(listOf(Color(0xFF19E6E0).copy(alpha = a * 0.8f), Color.Transparent), Offset(size.width * 0.7f, size.height * 0.92f), size.minDimension * 0.7f), size.minDimension * 0.7f, Offset(size.width * 0.7f, size.height * 0.92f))
+                })
+                CompositionLocalProvider(LocalGlass provides GlassEnv(haze, dark)) { content() }
+            }
+        } else content()
     }
 }
