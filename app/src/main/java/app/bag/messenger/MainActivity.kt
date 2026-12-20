@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import app.bag.messenger.call.Phase
 import app.bag.messenger.data.ThemeMode
 import app.bag.messenger.ui.BagRoot
 import app.bag.messenger.ui.common.Actions
@@ -46,7 +47,7 @@ class MainActivity : ComponentActivity() {
             app.calls.session.collect { sess ->
                 if (Build.VERSION.SDK_INT >= 27) {
                     setShowWhenLocked(sess != null)
-                    setTurnScreenOn(sess?.incoming == true && sess.phase == app.bag.messenger.call.Phase.RINGING)
+                    setTurnScreenOn(sess?.incoming == true && sess.phase == Phase.RINGING)
                 }
             }
         }
