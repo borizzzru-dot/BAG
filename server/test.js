@@ -79,6 +79,72 @@ server.listen(0, async () => {
     a.j({ type: 'lookup', id: 'dave_dd' });
     assert((await a.next((m) => m.type === 'lookup-result')).online === false);
 
+    const b2 = await client(port);
+    b2.j({ type: 'hello', id: 'bob_two', name: 'Bob2', token: 't-b2' });
+    await b2.next((m) => m.type === 'hello-ok');
+    const PUB = 'B'.repeat(130);
+    const a1 = await client(port);
+    a1.j({ type: 'hello', id: 'multi_u', name: 'Multi', token: 'tok-1', device: 'Телефон', pub: PUB });
+    const ok1 = await a1.next((m) => m.type === 'hello-ok');
+    assert.strictEqual(ok1.pub, PUB);
+
+    // чужое устройство без кода не входит
+    const bad = await client(port);
+    bad.j({ type: 'hello', id: 'multi_u', name: 'x', token: 'tok-2' });
+    assert.strictEqual((await bad.next((m) => m.type === 'error')).code, 'id-taken');
+
+    // старое устройство открывает код привязки
+    const lid = 'a'.repeat(64);
+    a1.j({ type: 'link-open', lid, blob: 'ENCRYPTED-BLOB' });
+    await a1.next((m) => m.type === 'link-opened');
+    const wrong = await client(port);
+    wrong.j({ type: 'link-join', lid: 'b'.repeat(64), token: 'tok-2' });
+    assert.strictEqual((await wrong.next((m) => m.type === 'link-fail')).code, 'bad-code');
+    const a2 = await client(port);
+    a2.j({ type: 'link-join', lid, token: 'tok-2', device: 'Планшет' });
+    const joined = await a2.next((m) => m.type === 'link-ok');
+    assert(joined.id === 'multi_u' && joined.blob === 'ENCRYPTED-BLOB' && joined.pub === PUB);
+    await a1.next((m) => m.type === 'devices-changed');
+    // код одноразовый
+    const again = await client(port);
+    again.j({ type: 'link-join', lid, token: 'tok-3' });
+    assert.strictEqual((await again.next((m) => m.type === 'link-fail')).code, 'bad-code');
+
+    a2.j({ type: 'hello', id: 'multi_u', name: 'Multi', token: 'tok-2' });
+    await a2.next((m) => m.type === 'hello-ok');
+
+    // сообщение Бобу-адресату доходит до обоих устройств
+    b2.j({ type: 'msg', to: 'multi_u', id: 'mm1', enc: 'x' });
+    assert.strictEqual((await a1.next((m) => m.type === 'msg')).id, 'mm1');
+    assert.strictEqual((await a2.next((m) => m.type === 'msg')).id, 'mm1');
+
+    // sync «себе» уходит только на другие устройства
+    a1.j({ type: 'sync', to: 'multi_u', id: 's1', enc: 'y' });
+    assert.strictEqual((await a2.next((m) => m.type === 'sync')).id, 's1');
+
+    // список устройств
+    a1.j({ type: 'devices' });
+    const dl = await a1.next((m) => m.type === 'devices');
+    assert(dl.list.length === 2 && dl.list.filter((x) => x.current).length === 1 && dl.list.every((x) => x.online));
+
+    // очередь на каждое устройство отдельно
+    a2.close();
+    await new Promise((r) => setTimeout(r, 100));
+    b2.j({ type: 'msg', to: 'multi_u', id: 'mm2', enc: 'z' });
+    assert.strictEqual((await a1.next((m) => m.type === 'msg')).id, 'mm2');
+    const a2b = await client(port);
+    a2b.j({ type: 'hello', id: 'multi_u', name: 'Multi', token: 'tok-2' });
+    await a2b.next((m) => m.type === 'hello-ok');
+    assert.strictEqual((await a2b.next((m) => m.type === 'msg')).id, 'mm2');
+
+    // отзыв устройства
+    const other = dl.list.find((x) => !x.current).d;
+    a1.j({ type: 'device-revoke', d: other });
+    await a2b.next((m) => m.type === 'revoked');
+    const rev = await client(port);
+    rev.j({ type: 'hello', id: 'multi_u', name: 'Multi', token: 'tok-2' });
+    assert.strictEqual((await rev.next((m) => m.type === 'error')).code, 'id-taken');
+
     console.log('OK: все проверки сервера пройдены');
     process.exit(0);
   } catch (e) { console.error('FAIL', e); process.exit(1); }

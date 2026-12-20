@@ -4,9 +4,11 @@
  *
  * Медиа звонков (аудио/видео) через сервер НЕ проходит — это прямое WebRTC-соединение между устройствами.
  * Сервер делает только три вещи:
- *   1. регистрирует BAG ID (id -> секретный токен устройства) и отдаёт присутствие (в сети / не в сети);
+ *   1. регистрирует BAG ID (id -> токены устройств, публичный ключ аккаунта) и отдаёт присутствие;
  *   2. пересылает служебные сообщения звонков (call-offer / call-answer / ice / call-end ...);
- *   3. пересылает текстовые сообщения, статусы и «печатает…» онлайн-получателю (без хранения истории).
+ *   3. пересылает сообщения (они зашифрованы на устройствах — сервер видит только адресатов и размер)
+ *      всем устройствам получателя; для устройств не в сети хранит их до 3 дней;
+ *   4. помогает привязать новое устройство к аккаунту (одноразовый код, зашифрованный пакет ключей).
  */
 const http = require('http');
 const fs = require('fs');
@@ -19,9 +21,11 @@ const USERS_FILE = process.env.USERS_FILE || path.join(__dirname, 'users.json');
 const ID_RE = /^[a-z0-9_]{4,20}$/;
 const MAX_FRAME = Number(process.env.MAX_FRAME || 3 * 1024 * 1024); // вложения идут base64 внутри сообщения
 const RELAY_TYPES = new Set([
-  'msg', 'ack', 'typing', 'vote',
-  'call-offer', 'call-sdp', 'call-answer', 'ice', 'call-end', 'call-reject',
+  'msg', 'ack', 'typing', 'vote', 'sync',
+  'call-offer', 'call-sdp', 'call-answer', 'ice', 'call-end', 'call-reject', 'call-taken',
 ]);
+const MAX_DEVICES = 5;
+const LINK_TTL_MS = 10 * 60 * 1000;
 
 // ---- TURN: временные учётные данные (схема coturn use-auth-secret) ----
 // TURN_SECRET и TURN_URLS ("turn:host:3478?transport=udp,turn:host:3478?transport=tcp") задаёт install-turn.sh.
@@ -37,6 +41,13 @@ function turnCredentials(id) {
 // ---- реестр пользователей (id -> {name, tokenHash}) ----
 let users = {};
 try { users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { users = {}; }
+// миграция: раньше у аккаунта был один tokenHash, теперь список устройств
+for (const rec of Object.values(users)) {
+  if (!rec.devices) {
+    rec.devices = rec.tokenHash ? [{ h: rec.tokenHash, name: 'Устройство', added: Date.now(), seen: 0 }] : [];
+    delete rec.tokenHash;
+  }
+}
 let saveTimer = null;
 function saveUsers() {
   if (saveTimer) return;
@@ -47,10 +58,10 @@ function saveUsers() {
 }
 // ---- очередь для тех, кто не в сети (msg/ack/vote доставляются при следующем входе) ----
 const PENDING_FILE = process.env.PENDING_FILE || (USERS_FILE + '.pending');
-const QUEUE_TYPES = new Set(['msg', 'ack', 'vote']);
+const QUEUE_TYPES = new Set(['msg', 'ack', 'vote', 'sync']);
 const QUEUE_MAX_ITEMS = 300;
 const QUEUE_MAX_BYTES = 12 * 1024 * 1024;
-const QUEUE_TTL_MS = 7 * 24 * 3600 * 1000;
+const QUEUE_TTL_MS = 3 * 24 * 3600 * 1000;
 let pending = {};                // id -> [{ ts, bytes, out }]
 try { pending = JSON.parse(fs.readFileSync(PENDING_FILE, 'utf8')); } catch (_) { pending = {}; }
 let pendingTimer = null;
@@ -71,10 +82,12 @@ function enqueue(to, out) {
   while (list.length > QUEUE_MAX_ITEMS || total > QUEUE_MAX_BYTES) total -= list.shift().bytes;
   savePending();
 }
+const qkey = (id, h) => id + '#' + h;
 function flushPending(ws) {
-  const list = pending[ws.id];
+  const key = qkey(ws.id, ws.dev);
+  const list = pending[key];
   if (!list || !list.length) return;
-  delete pending[ws.id];
+  delete pending[key];
   savePending();
   const now = Date.now();
   for (const it of list) if (now - it.ts <= QUEUE_TTL_MS) send(ws, it.out);
@@ -83,20 +96,23 @@ function flushPending(ws) {
 const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 
 // ---- онлайн-соединения и подписки на присутствие ----
-const online = new Map();        // id -> ws
+const online = new Map();        // id -> Map<devHash, ws>   (у аккаунта может быть несколько устройств)
 const watchers = new Map();      // id -> Set<ws>  (кто следит за этим id)
+const links = new Map();         // lid -> { id, blob, exp }  одноразовые коды привязки устройств
 
 function send(ws, obj) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
 }
-// «в сети» с учётом того, что пользователь может скрыть своё присутствие
-const visibleOnline = (id) => { const w = online.get(id); return !!w && !w.hidden; };
+const conns = (id) => Array.from((online.get(id) || new Map()).values());
+// «в сети» — если хотя бы одно устройство в сети и не скрыло присутствие
+const visibleOnline = (id) => conns(id).some((w) => !w.hidden);
 function notifyPresence(id) {
   const set = watchers.get(id);
   if (!set) return;
   const v = visibleOnline(id);
   for (const w of set) send(w, { type: 'presence', id, online: v });
 }
+const shortId = (h) => h.slice(0, 12);
 
 const handler = (req, res) => {
   if (req.url === '/health') { res.writeHead(200); res.end('ok'); return; }
@@ -127,19 +143,50 @@ wss.on('connection', (ws) => {
     if (m.type === 'hello') {
       const id = String(m.id || '').toLowerCase();
       if (!ID_RE.test(id) || !m.token) { send(ws, { type: 'error', code: 'bad-id' }); return; }
-      const rec = users[id];
-      if (rec && rec.tokenHash !== hash(m.token)) { send(ws, { type: 'error', code: 'id-taken' }); return; }
-      if (!rec) users[id] = { tokenHash: hash(m.token), name: String(m.name || id).slice(0, 40) };
-      else if (m.name) rec.name = String(m.name).slice(0, 40);
+      const h = hash(m.token);
+      let rec = users[id];
+      if (!rec) {
+        rec = users[id] = { name: String(m.name || id).slice(0, 40), devices: [{ h, name: String(m.device || 'Устройство').slice(0, 40), added: Date.now(), seen: Date.now() }] };
+      } else {
+        const dev = rec.devices.find((d) => d.h === h);
+        if (!dev) { send(ws, { type: 'error', code: 'id-taken' }); return; }
+        dev.seen = Date.now();
+        if (m.name) rec.name = String(m.name).slice(0, 40);
+      }
+      // открытый ключ аккаунта фиксируется первым устройством и дальше не меняется
+      if (!rec.pub && typeof m.pub === 'string' && m.pub.length >= 80 && m.pub.length <= 200) rec.pub = m.pub;
       saveUsers();
-      const prev = online.get(id);
+      const devs = online.get(id) || new Map();
+      const prev = devs.get(h);
       if (prev && prev !== ws) { try { prev.close(4000, 'replaced'); } catch (_) {} }
-      ws.id = id;
-      online.set(id, ws);
+      devs.set(h, ws);
+      online.set(id, devs);
+      ws.id = id; ws.dev = h;
       ws.hidden = !!m.hidden;
-      send(ws, { type: 'hello-ok', id, turn: turnCredentials(id) });
+      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null });
       flushPending(ws);
       notifyPresence(id);
+      return;
+    }
+
+    if (m.type === 'link-join') {
+      // новое устройство (ещё без авторизации) присоединяется по коду, созданному на старом устройстве
+      ws.badLinks = ws.badLinks || 0;
+      const link = links.get(String(m.lid || ''));
+      if (!link || link.exp < Date.now() || !m.token) {
+        if (++ws.badLinks >= 5) { try { ws.close(4002, 'too many attempts'); } catch (_) {} return; }
+        send(ws, { type: 'link-fail', code: 'bad-code' });
+        return;
+      }
+      const rec = users[link.id];
+      if (!rec) { send(ws, { type: 'link-fail', code: 'bad-code' }); return; }
+      if (rec.devices.length >= MAX_DEVICES) { send(ws, { type: 'link-fail', code: 'too-many' }); return; }
+      links.delete(m.lid);
+      const h = hash(m.token);
+      if (!rec.devices.some((d) => d.h === h)) rec.devices.push({ h, name: String(m.device || 'Устройство').slice(0, 40), added: Date.now(), seen: 0 });
+      saveUsers();
+      send(ws, { type: 'link-ok', id: link.id, blob: link.blob, pub: rec.pub || null });
+      for (const w of conns(link.id)) send(w, { type: 'devices-changed' });
       return;
     }
 
@@ -149,7 +196,7 @@ wss.on('connection', (ws) => {
       case 'lookup': {
         const id = String(m.id || '').toLowerCase();
         const rec = users[id];
-        send(ws, { type: 'lookup-result', id, found: !!rec, name: rec ? rec.name : null, online: visibleOnline(id) });
+        send(ws, { type: 'lookup-result', id, found: !!rec, name: rec ? rec.name : null, online: visibleOnline(id), pub: rec ? rec.pub || null : null });
         return;
       }
       case 'subscribe': {
@@ -160,8 +207,51 @@ wss.on('connection', (ws) => {
           watchers.get(id).add(ws);
           ws.subs.add(id);
           send(ws, { type: 'presence', id, online: visibleOnline(id) });
+          if (users[id] && users[id].pub) send(ws, { type: 'pubkey', id, pub: users[id].pub });
           if (users[id] && users[id].avatar) send(ws, { type: 'avatar', id, data: users[id].avatar });
         }
+        return;
+      }
+      case 'link-open': {
+        const lid = String(m.lid || '');
+        const blob = String(m.blob || '');
+        if (!/^[a-f0-9]{64}$/.test(lid) || !blob || blob.length > 200000) return;
+        const nowMs = Date.now();
+        for (const [k, v] of links) if (v.exp < nowMs || (v.id === ws.id && links.size > 50)) links.delete(k);
+        let mine = 0;
+        for (const v of links.values()) if (v.id === ws.id) mine++;
+        if (mine >= 3) { send(ws, { type: 'link-fail', code: 'too-many-codes' }); return; }
+        links.set(lid, { id: ws.id, blob, exp: nowMs + LINK_TTL_MS });
+        send(ws, { type: 'link-opened', lid, ttl: LINK_TTL_MS });
+        return;
+      }
+      case 'link-cancel': {
+        const l = links.get(String(m.lid || ''));
+        if (l && l.id === ws.id) links.delete(m.lid);
+        return;
+      }
+      case 'devices': {
+        const rec = users[ws.id];
+        const list = rec.devices.map((d) => ({
+          d: shortId(d.h), name: d.name, added: d.added, seen: d.seen,
+          online: online.has(ws.id) && online.get(ws.id).has(d.h), current: d.h === ws.dev,
+        }));
+        send(ws, { type: 'devices', list });
+        return;
+      }
+      case 'device-revoke': {
+        const rec = users[ws.id];
+        const d = rec.devices.find((x) => shortId(x.h) === String(m.d || ''));
+        if (!d) return;
+        rec.devices = rec.devices.filter((x) => x !== d);
+        delete pending[qkey(ws.id, d.h)];
+        savePending(); saveUsers();
+        const target = online.get(ws.id) && online.get(ws.id).get(d.h);
+        if (target) {
+          send(target, { type: 'revoked' });
+          try { target.close(4001, 'revoked'); } catch (_) {}
+        }
+        for (const w of conns(ws.id)) if (w !== target) send(w, { type: 'devices-changed' });
         return;
       }
       case 'privacy': {
@@ -189,25 +279,35 @@ wss.on('connection', (ws) => {
       default: {
         if (!RELAY_TYPES.has(m.type)) return;
         const to = String(m.to || '').toLowerCase();
-        const target = online.get(to);
+        const self = to === ws.id;               // «себе» = другим своим устройствам (синхронизация)
         const out = Object.assign({}, m, { from: ws.id, to });
         delete out.token;
         if (QUEUE_TYPES.has(m.type)) out.ts = Date.now();
-        if (!target) {
-          if (QUEUE_TYPES.has(m.type) && users[to]) { enqueue(to, out); send(ws, { type: 'queued', to, kind: m.type, id: m.id }); return; }
-          send(ws, { type: 'undelivered', to, kind: m.type, id: m.id });
-          return;
+        const rec = users[to];
+        if (!rec) { send(ws, { type: 'undelivered', to, kind: m.type, id: m.id }); return; }
+        const live = online.get(to) || new Map();
+        let delivered = 0, queued = 0;
+        for (const d of rec.devices) {
+          if (self && d.h === ws.dev) continue;
+          const w = live.get(d.h);
+          if (w) { send(w, out); delivered++; }
+          else if (QUEUE_TYPES.has(m.type)) { enqueue(qkey(to, d.h), out); queued++; }
         }
-        send(target, out);
+        if (!delivered && !queued && !self) { send(ws, { type: 'undelivered', to, kind: m.type, id: m.id }); return; }
+        if (!delivered && queued) send(ws, { type: 'queued', to, kind: m.type, id: m.id });
       }
     }
   });
 
   ws.on('close', () => {
     for (const id of ws.subs) { const s = watchers.get(id); if (s) { s.delete(ws); if (!s.size) watchers.delete(id); } }
-    if (ws.id && online.get(ws.id) === ws) {
-      online.delete(ws.id);
-      notifyPresence(ws.id);
+    if (ws.id) {
+      const devs = online.get(ws.id);
+      if (devs && devs.get(ws.dev) === ws) {
+        devs.delete(ws.dev);
+        if (!devs.size) online.delete(ws.id);
+        notifyPresence(ws.id);
+      }
     }
   });
   ws.on('error', () => {});
