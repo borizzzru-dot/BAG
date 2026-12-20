@@ -10,6 +10,11 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
@@ -44,14 +49,79 @@ private val BagShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
+/** Тема оформления: ключ хранится в настройках. */
+class PaletteInfo(val key: String, val title: String, val swatch: Color)
+
+val Palettes = listOf(
+    PaletteInfo("dynamic", "Как в системе", Color(0xFF6750A4)),
+    PaletteInfo("bag", "BAG", BagViolet),
+    PaletteInfo("glass", "Liquid Glass", Color(0xFF4C8DFF)),
+    PaletteInfo("ocean", "Океан", Color(0xFF0A7FC2)),
+    PaletteInfo("forest", "Лес", Color(0xFF2E7D32)),
+    PaletteInfo("sunset", "Закат", Color(0xFFE65100)),
+    PaletteInfo("rose", "Роза", Color(0xFFC2185B)),
+    PaletteInfo("graphite", "Графит", Color(0xFF546E7A)),
+)
+
+private fun seeded(primaryL: Long, primaryD: Long, containerL: Long, containerD: Long, bgL: Long, bgD: Long, surfL: Long, surfD: Long, dark: Boolean) =
+    if (dark) darkColorScheme(
+        primary = Color(primaryD), onPrimary = Color(0xFF101014), primaryContainer = Color(containerD), onPrimaryContainer = Color(0xFFF2F2F7),
+        secondary = Color(primaryD), tertiary = Color(primaryD),
+        background = Color(bgD), surface = Color(bgD), surfaceVariant = Color(surfD), onSurfaceVariant = Color(0xFFCFCFD6),
+    ) else lightColorScheme(
+        primary = Color(primaryL), onPrimary = Color.White, primaryContainer = Color(containerL), onPrimaryContainer = Color(0xFF101014),
+        secondary = Color(primaryL), tertiary = Color(primaryL),
+        background = Color(bgL), surface = Color(bgL), surfaceVariant = Color(surfL), onSurfaceVariant = Color(0xFF45464F),
+    )
+
+/** Акцент Liquid Glass. */
+val GlassAccent = Color(0xFF4C8DFF)
+
+private fun glassScheme(dark: Boolean) = if (dark) darkColorScheme(
+    primary = Color(0xFF8DB8FF), onPrimary = Color(0xFF06142E),
+    primaryContainer = GlassAccent.copy(alpha = 0.50f), onPrimaryContainer = Color.White,
+    secondary = Color(0xFF8DB8FF), tertiary = Color(0xFF7FE0FF),
+    background = Color.Transparent, surface = Color.Transparent, onSurface = Color(0xFFF1F4FB), onBackground = Color(0xFFF1F4FB),
+    surfaceVariant = Color.White.copy(alpha = 0.12f), onSurfaceVariant = Color(0xFFC9D2E6),
+    surfaceContainer = Color.White.copy(alpha = 0.10f), surfaceContainerLow = Color.White.copy(alpha = 0.06f),
+    surfaceContainerHigh = Color(0xF2171C2B), surfaceContainerHighest = Color(0xF21C2233),
+    outline = Color.White.copy(alpha = 0.30f), outlineVariant = Color.White.copy(alpha = 0.16f),
+) else lightColorScheme(
+    primary = Color(0xFF1F63E0), onPrimary = Color.White,
+    primaryContainer = GlassAccent.copy(alpha = 0.75f), onPrimaryContainer = Color.White,
+    secondary = Color(0xFF1F63E0), tertiary = Color(0xFF008FB8),
+    background = Color.Transparent, surface = Color.Transparent, onSurface = Color(0xFF111827), onBackground = Color(0xFF111827),
+    surfaceVariant = Color.White.copy(alpha = 0.60f), onSurfaceVariant = Color(0xFF3B4558),
+    surfaceContainer = Color.White.copy(alpha = 0.55f), surfaceContainerLow = Color.White.copy(alpha = 0.40f),
+    surfaceContainerHigh = Color(0xF2F4F8FF), surfaceContainerHighest = Color(0xF2FFFFFF),
+    outline = Color.Black.copy(alpha = 0.25f), outlineVariant = Color.Black.copy(alpha = 0.12f),
+)
+
+private fun glassBackground(dark: Boolean) = Brush.verticalGradient(
+    if (dark) listOf(Color(0xFF0B0D12), Color(0xFF151A27), Color(0xFF0B0D12))
+    else listOf(Color(0xFFE3EEFF), Color(0xFFF4F7FC), Color(0xFFE8F0FE))
+)
+
 @Composable
-fun BagTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun BagTheme(dark: Boolean = isSystemInDarkTheme(), palette: String = "dynamic", content: @Composable () -> Unit) {
     val ctx = LocalContext.current
-    val scheme = when {
-        Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(ctx)
-        Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(ctx)
-        dark -> Dark
-        else -> Light
+    val scheme = when (palette) {
+        "glass" -> glassScheme(dark)
+        "bag" -> if (dark) Dark else Light
+        "ocean" -> seeded(0xFF0A6CAA, 0xFF8CCBFF, 0xFFCDE5FF, 0xFF0B4F7C, 0xFFF8FBFF, 0xFF0B1319, 0xFFE0EAF3, 0xFF1D2A35, dark)
+        "forest" -> seeded(0xFF2E7D32, 0xFF9AD79D, 0xFFD2EDD3, 0xFF245A28, 0xFFF8FCF7, 0xFF0D140D, 0xFFE0EBDF, 0xFF1F2B1F, dark)
+        "sunset" -> seeded(0xFFC74600, 0xFFFFB58C, 0xFFFFDBC8, 0xFF8A3200, 0xFFFFFBF8, 0xFF16100C, 0xFFF0E1D9, 0xFF2E2019, dark)
+        "rose" -> seeded(0xFFB0124F, 0xFFFFB0CB, 0xFFFFD9E4, 0xFF8A0F3E, 0xFFFFFBFC, 0xFF170D11, 0xFFF1DFE5, 0xFF2D1D24, dark)
+        "graphite" -> seeded(0xFF455A64, 0xFFB0BEC5, 0xFFD6DEE2, 0xFF37474F, 0xFFFAFBFC, 0xFF0F1214, 0xFFE3E7EA, 0xFF22282C, dark)
+        else -> when {
+            Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(ctx)
+            Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(ctx)
+            dark -> Dark
+            else -> Light
+        }
     }
-    MaterialTheme(colorScheme = scheme, shapes = BagShapes, content = content)
+    MaterialTheme(colorScheme = scheme, shapes = BagShapes) {
+        if (palette == "glass") Box(Modifier.fillMaxSize().background(glassBackground(dark)), content = { content() })
+        else content()
+    }
 }

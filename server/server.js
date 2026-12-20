@@ -19,7 +19,7 @@ const { WebSocketServer } = require('ws');
 const PORT = Number(process.env.PORT || 8080);
 const USERS_FILE = process.env.USERS_FILE || path.join(__dirname, 'users.json');
 const ID_RE = /^[a-z0-9_]{4,20}$/;
-const MAX_FRAME = Number(process.env.MAX_FRAME || 3 * 1024 * 1024); // вложения идут base64 внутри сообщения
+const MAX_FRAME = Number(process.env.MAX_FRAME || 6 * 1024 * 1024); // вложения идут base64 внутри сообщения
 const RELAY_TYPES = new Set([
   'msg', 'ack', 'typing', 'vote', 'sync',
   'call-offer', 'call-sdp', 'call-answer', 'ice', 'call-end', 'call-reject', 'call-taken',

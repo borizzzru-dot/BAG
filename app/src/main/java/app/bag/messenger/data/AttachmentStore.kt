@@ -93,6 +93,16 @@ class AttachmentStore(private val ctx: Context) {
         Attachment(kind, cleanName(name), mime, bytes.size.toLong(), f.path)
     }.getOrNull()
 
+    /** Записанный файл (голос / видеокружок) переносится в хранилище вложений. */
+    fun adopt(msgId: String, kind: String, src: File, name: String, mime: String): Attachment? = runCatching {
+        if (!src.exists() || src.length() > MAX_BYTES) { src.delete(); return null }
+        val f = fileFor(msgId, name)
+        src.copyTo(f, overwrite = true)
+        val size = f.length()
+        src.delete()
+        Attachment(kind, cleanName(name), mime, size, f.path)
+    }.getOrNull()
+
     fun sizeBytes(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
 
     fun clear() { dir.listFiles()?.forEach { it.delete() } }

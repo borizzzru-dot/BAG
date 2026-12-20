@@ -72,6 +72,15 @@ fun ContactProfileScreen(peerId: String, onBack: () -> Unit, onOpenChat: (String
                 FilledTonalButton({ actions.startCall(peerId, true) }, Modifier.weight(1f)) { Icon(Icons.Default.Videocam, null); Spacer(Modifier.width(6.dp)); Text("Видео") }
             }
             Spacer(Modifier.height(16.dp))
+            repo.safetyNumber(peerId)?.let { num ->
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Номер безопасности", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(num, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
+                    Text("Сравните с номером в профиле собеседника: если совпадает, переписка не перехвачена.",
+                        Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(16.dp))
+            }
             HorizontalDivider()
             Item(if (contact?.favorite == true) Icons.Default.Star else Icons.Default.StarBorder, if (contact?.favorite == true) "Убрать из избранного" else "В избранное") { repo.toggleFavorite(peerId) }
             Item(Icons.Default.NotificationsOff, if (chat?.muted == true) "Включить уведомления" else "Отключить уведомления") { repo.toggleMute(peerId) }

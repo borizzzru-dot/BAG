@@ -124,7 +124,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         p.createOffer(object : SdpAdapter() {
             override fun onCreateSuccess(d: SessionDescription) {
                 p.setLocalDescription(SdpAdapter(), d)
-                if (!repo.signaling.send(JSONObject().put("type", "call-offer").put("to", peerId).put("sdp", d.description).put("video", video))) {
+                if (!repo.sendCall(JSONObject().put("type", "call-offer").put("to", peerId).put("sdp", d.description).put("video", video))) {
                     scope.launch { finish("Нет соединения с сервером", CallResult.FAILED) }
                 }
             }
@@ -140,6 +140,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         if (!s.incoming || s.phase != Phase.RINGING) return
         stopRingtone(); Notifier.cancelIncomingCall(app)
         timeoutJob?.cancel()
+        notifyOtherDevices(s.peerId)
         _session.value = s.copy(phase = Phase.CONNECTING, camOn = s.video)
         startConnectTimeout()
         prepareAudio()
@@ -152,7 +153,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 p.createAnswer(object : SdpAdapter() {
                     override fun onCreateSuccess(d: SessionDescription) {
                         p.setLocalDescription(SdpAdapter(), d)
-                        repo.signaling.send(JSONObject().put("type", "call-answer").put("to", s.peerId).put("sdp", d.description))
+                        repo.sendCall(JSONObject().put("type", "call-answer").put("to", s.peerId).put("sdp", d.description))
                     }
                 }, MediaConstraints())
             }
@@ -162,14 +163,15 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
     fun decline() {
         val s = _session.value ?: return
-        repo.signaling.send(JSONObject().put("type", "call-reject").put("to", s.peerId))
+        repo.sendCall(JSONObject().put("type", "call-reject").put("to", s.peerId))
+        if (s.incoming && s.phase == Phase.RINGING) notifyOtherDevices(s.peerId)
         scope.launch { finish(null, CallResult.DECLINED) }
     }
 
     fun hangUp(note: String? = null, result: CallResult = CallResult.DONE) {
         val s = _session.value ?: return
         if (s.incoming && s.phase == Phase.RINGING) { decline(); return }
-        repo.signaling.send(JSONObject().put("type", "call-end").put("to", s.peerId))
+        repo.sendCall(JSONObject().put("type", "call-end").put("to", s.peerId))
         scope.launch { finish(note, if (s.startedAt != null) CallResult.DONE else result) }
     }
 
@@ -196,12 +198,28 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     }
 
     // ------------------------------------------------------------------ сигналинг
+    /** Звонок принят/отклонён здесь — на остальных моих устройствах звонок прекращает звонить. */
+    private fun notifyOtherDevices(peer: String) {
+        val me = repo.myId ?: return
+        repo.sendCall(JSONObject().put("type", "call-taken").put("to", me).put("peer", peer))
+    }
+
     private fun onSignal(m: JSONObject) {
         val from = m.optString("from")
         when (m.optString("type")) {
+            "call-taken" -> {
+                if (from != repo.myId) return
+                val s = _session.value ?: return
+                if (s.incoming && s.phase == Phase.RINGING && s.peerId == m.optString("peer")) {
+                    timeoutJob?.cancel()
+                    stopRingtone(); Notifier.cancelIncomingCall(app)
+                    pendingOfferSdp = null
+                    _session.value = null
+                }
+            }
             "call-offer" -> {
                 if (!repo.state.value.settings.webrtcCalls) {
-                    repo.signaling.send(JSONObject().put("type", "call-reject").put("to", from).put("reason", "disabled"))
+                    if (repo.devices.value.size <= 1) repo.sendCall(JSONObject().put("type", "call-reject").put("to", from).put("reason", "disabled"))
                     return
                 }
                 var glare = false
@@ -214,7 +232,8 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                     _session.value = null
                     glare = true
                 } else if (cur != null) {
-                    repo.signaling.send(JSONObject().put("type", "call-reject").put("to", from).put("reason", "busy"))
+                    // при нескольких устройствах ответить может другое — не отбиваем звонок
+                    if (repo.devices.value.size <= 1) repo.sendCall(JSONObject().put("type", "call-reject").put("to", from).put("reason", "busy"))
                     return
                 }
                 val video = m.optBoolean("video")
@@ -250,7 +269,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                             p.createAnswer(object : SdpAdapter() {
                                 override fun onCreateSuccess(d: SessionDescription) {
                                     p.setLocalDescription(SdpAdapter(), d)
-                                    repo.signaling.send(JSONObject().put("type", "call-sdp").put("to", s.peerId).put("sdpType", "answer").put("sdp", d.description))
+                                    repo.sendCall(JSONObject().put("type", "call-sdp").put("to", s.peerId).put("sdpType", "answer").put("sdp", d.description))
                                 }
                             }, MediaConstraints())
                         }
@@ -365,7 +384,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private val observer = object : PeerConnection.Observer {
         override fun onIceCandidate(c: IceCandidate) {
             val peerId = _session.value?.peerId ?: return
-            repo.signaling.send(
+            repo.sendCall(
                 JSONObject().put("type", "ice").put("to", peerId).put("sdpMid", c.sdpMid)
                     .put("sdpMLineIndex", c.sdpMLineIndex).put("candidate", c.sdp)
             )
@@ -443,7 +462,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         p.createOffer(object : SdpAdapter() {
             override fun onCreateSuccess(d: SessionDescription) {
                 p.setLocalDescription(SdpAdapter(), d)
-                repo.signaling.send(JSONObject().put("type", "call-sdp").put("to", s.peerId).put("sdpType", "offer").put("sdp", d.description))
+                repo.sendCall(JSONObject().put("type", "call-sdp").put("to", s.peerId).put("sdpType", "offer").put("sdp", d.description))
             }
         }, c)
     }

@@ -55,6 +55,7 @@ fun OnboardingScreen(onFinished: () -> Unit) {
     var id by remember { mutableStateOf("") }
     var bio by remember { mutableStateOf("") }
     var server by remember { mutableStateOf(repo.state.value.settings.serverUrl) }
+    var linkCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -79,6 +80,47 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                         )
                         Spacer(Modifier.height(48.dp))
                         Button(onClick = { step = 1 }, Modifier.fillMaxWidth().height(52.dp)) { Text("Начать") }
+                        OutlinedButton(onClick = { step = 4 }, Modifier.fillMaxWidth().padding(top = 8.dp).height(52.dp)) { Text("У меня уже есть аккаунт") }
+                    }
+                    4 -> {
+                        BagLogo(size = 72.dp, animated = false)
+                        Text("Вход на новом устройстве", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 16.dp))
+                        Text(
+                            "На устройстве, где вы уже вошли, откройте Настройки → Устройства → «Подключить устройство» и введите показанный код. Ключи шифрования передаются только в зашифрованном виде.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        OutlinedTextField(
+                            linkCode, { linkCode = it.uppercase().take(24); error = null },
+                            label = { Text("Код привязки") }, placeholder = { Text("XXXX-XXXX-XXXX-XXXX-XXXX") }, singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
+                        Spacer(Modifier.height(16.dp))
+                        Button(
+                            enabled = !busy && app.bag.messenger.crypto.Crypto.isValidCode(linkCode),
+                            onClick = {
+                                busy = true; error = null
+                                scope.launch {
+                                    repo.linkDevice(server, linkCode).fold(
+                                        onSuccess = { repo.reconnect(); step = 2 },
+                                        onFailure = {
+                                            val m = it.message.orEmpty()
+                                            error = when {
+                                                m == "bad-code" -> "Код неверный или устарел (он действует 10 минут и только один раз)."
+                                                m == "too-many" -> "К аккаунту уже подключено максимум устройств."
+                                                m == "timeout" -> "Сервер не ответил. Проверьте интернет и повторите."
+                                                m.startsWith("network:") -> "Не удалось подключиться к серверу (${m.removePrefix("network:")})."
+                                                else -> "Не удалось подключить устройство. Создайте новый код и повторите."
+                                            }
+                                        },
+                                    )
+                                    busy = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                        ) { if (busy) CircularProgressIndicator(Modifier.height(24.dp)) else Text("Подключить") }
+                        TextButton(onClick = { step = 0; error = null }, Modifier.padding(top = 8.dp)) { Text("Назад") }
                     }
                     1 -> {
                         BagLogo(size = 72.dp, animated = false)

@@ -5,6 +5,9 @@ import app.bag.messenger.BuildConfig
 import app.bag.messenger.net.ConnState
 import app.bag.messenger.net.Signaling
 import app.bag.messenger.Notifier
+import app.bag.messenger.crypto.Crypto
+import app.bag.messenger.crypto.KeyVault
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,13 +28,24 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-data class LookupResult(val id: String, val found: Boolean, val name: String?, val online: Boolean)
+data class LookupResult(val id: String, val found: Boolean, val name: String?, val online: Boolean, val pub: String? = null)
+
+/** Устройство аккаунта (список в «Настройки → Устройства»). */
+data class DeviceInfo(val id: String, val name: String, val added: Long, val seen: Long, val online: Boolean, val current: Boolean)
 
 /** Единый источник данных: состояние, хранение в файле, обмен через сервер сигналинга. */
 class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     val signaling = Signaling(scope)
     val avatars = Avatars(ctx)
     val attachments = AttachmentStore(ctx)
+    private val vault = KeyVault(ctx)
+    @Volatile private var privB64: String? = vault.load()
+    private val keyCache = ConcurrentHashMap<String, ByteArray>()
+    private val strangerPubs = ConcurrentHashMap<String, String>()
+    private val _devices = MutableStateFlow<List<DeviceInfo>>(emptyList())
+    val devices: StateFlow<List<DeviceInfo>> = _devices.asStateFlow()
+    private var linkWaiter: CompletableDeferred<Boolean>? = null
+    private var joinWaiter: CompletableDeferred<JSONObject?>? = null
 
     private val file = File(ctx.filesDir, "bag_state.json")
     private val _state = MutableStateFlow(load())
@@ -86,7 +100,23 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val s = _state.value
         val p = s.profile ?: return
         if (signaling.state.value != ConnState.OFFLINE || s.settings.serverUrl.isBlank()) return
-        signaling.start(s.settings.serverUrl, p.id, p.name, p.token)
+        startSignaling(s.settings.serverUrl, ensureAccountKeys(p) ?: p)
+    }
+
+    private fun deviceName(): String = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
+        .filter { !it.isNullOrBlank() }.joinToString(" ").take(40).ifBlank { "Android" }
+
+    private fun startSignaling(url: String, p: Profile) = signaling.start(url, p.id, p.name, p.token, deviceName(), p.pub)
+
+    /** Аккаунты, созданные до появления шифрования, получают ключ при первом подключении. */
+    private fun ensureAccountKeys(p: Profile): Profile? {
+        if (p.pub.isNotBlank()) return p
+        if (privB64 != null) return null
+        val kp = Crypto.generateKeyPair()
+        vault.save(kp.priv); privB64 = kp.priv
+        val np = p.copy(pub = kp.pub)
+        mutate { it.copy(profile = np) }
+        return np
     }
 
     fun disconnect() { signaling.stop(); _online.value = emptySet() }
@@ -95,16 +125,17 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val s = _state.value
         val p = s.profile ?: return
         if (s.settings.serverUrl.isBlank()) return
-        signaling.start(s.settings.serverUrl, p.id, p.name, p.token)
+        startSignaling(s.settings.serverUrl, ensureAccountKeys(p) ?: p)
     }
 
     /** Регистрация: создаёт профиль и ждёт подтверждения от сервера. */
     suspend fun register(name: String, id: String, bio: String, serverUrl: String): Result<Unit> {
         val url = normalizeServerUrl(serverUrl)
         if (url.isEmpty()) return Result.failure(IllegalStateException("no-url"))
-        val profile = Profile(name.trim(), id.trim().lowercase(), bio.trim(), UUID.randomUUID().toString())
+        val kp = Crypto.generateKeyPair()
+        val profile = Profile(name.trim(), id.trim().lowercase(), bio.trim(), UUID.randomUUID().toString(), kp.pub)
         helloWaiter = CompletableDeferred()
-        signaling.start(url, profile.id, profile.name, profile.token)
+        startSignaling(url, profile)
         val code = withTimeoutOrNull(12_000) { helloWaiter?.await() } ?: "timeout"
         helloWaiter = null
         if (code != "ok") {
@@ -112,9 +143,155 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             signaling.stop()
             return Result.failure(IllegalStateException(if (code == "network" && reason != null) "network:$reason" else code))
         }
+        vault.save(kp.priv); privB64 = kp.priv; keyCache.clear()
         mutate { it.copy(profile = profile, settings = it.settings.copy(serverUrl = url)) }
         return Result.success(Unit)
     }
+
+    // ---------------- ключи и шифрование ----------------
+    private fun learnPub(id: String, pub: String?) {
+        if (pub.isNullOrBlank() || id == myId) return
+        val c = _state.value.contacts.find { it.id == id }
+        if (c == null) { strangerPubs.putIfAbsent(id, pub); return }
+        if (c.pub.isBlank()) {
+            keyCache.remove(id)
+            mutate { s -> s.copy(contacts = s.contacts.map { if (it.id == id) it.copy(pub = pub) else it }) }
+        } else if (c.pub != pub && c.pendingPub != pub) {
+            mutate { s -> s.copy(contacts = s.contacts.map { if (it.id == id) it.copy(keyChanged = true, pendingPub = pub) else it }) }
+        }
+    }
+
+    private fun pubOf(id: String): String? {
+        val s = _state.value
+        if (id == s.profile?.id) return s.profile?.pub?.ifBlank { null }
+        return s.contacts.find { it.id == id }?.pub?.ifBlank { null } ?: strangerPubs[id]
+    }
+
+    /** Общий ключ с собеседником (или с самим собой для синхронизации устройств); null — открытый ключ ещё неизвестен. */
+    private fun keyFor(id: String): ByteArray? {
+        keyCache[id]?.let { return it }
+        val priv = privB64 ?: return null
+        val pub = pubOf(id) ?: return null
+        val k = runCatching { Crypto.sharedKey(priv, pub) }.getOrNull() ?: return null
+        keyCache[id] = k
+        return k
+    }
+
+    private suspend fun ensurePeerKey(id: String): ByteArray? {
+        keyFor(id)?.let { return it }
+        lookup(id)
+        return keyFor(id)
+    }
+
+    /** Принять новый ключ собеседника (после предупреждения о смене). */
+    fun acceptNewKey(id: String) {
+        keyCache.remove(id)
+        mutate { s -> s.copy(contacts = s.contacts.map { if (it.id == id && it.pendingPub.isNotBlank()) it.copy(pub = it.pendingPub, pendingPub = "", keyChanged = false) else it }) }
+    }
+
+    /** Номер безопасности: сверьте его с собеседником лично или по другому каналу. */
+    fun safetyNumber(id: String): String? {
+        val mine = _state.value.profile?.pub?.ifBlank { null } ?: return null
+        val theirs = pubOf(id) ?: return null
+        return Crypto.safetyNumber(mine, theirs)
+    }
+
+    private fun aad(kind: String, from: String, to: String, id: String) = "$kind|$from|$to|$id"
+
+    /** Сигналы звонка: тип остаётся открытым (для маршрутизации), содержимое шифруется. */
+    fun sendCall(o: JSONObject): Boolean {
+        val me = myId ?: return false
+        if (signaling.state.value != ConnState.ONLINE) return false
+        val to = o.getString("to"); val type = o.getString("type")
+        fun go(k: ByteArray): Boolean {
+            val body = JSONObject(o.toString()).apply { remove("type"); remove("to"); put("t", System.currentTimeMillis()) }
+            val enc = Crypto.sealText(k, aad("call-$type", me, to, ""), body.toString())
+            return signaling.send(JSONObject().put("type", type).put("to", to).put("enc", enc))
+        }
+        val k = keyFor(to)
+        if (k != null) return go(k)
+        scope.launch { ensurePeerKey(to)?.let { go(it) } }
+        return true
+    }
+
+    private fun decryptCall(m: JSONObject): JSONObject? {
+        val me = myId ?: return null
+        val from = m.optString("from"); val type = m.optString("type")
+        val k = keyFor(from) ?: return null
+        val plain = Crypto.openText(k, aad("call-$type", from, me, ""), m.optString("enc")) ?: return null
+        val body = runCatching { JSONObject(plain) }.getOrNull() ?: return null
+        if (Math.abs(System.currentTimeMillis() - body.optLong("t")) > 3 * 60_000L && type == "call-offer") return null
+        return body.put("type", type).put("from", from).put("to", me)
+    }
+
+    private fun onCallSignal(m: JSONObject) {
+        val d = decryptCall(m)
+        if (d != null) { _callSignals.tryEmit(d); return }
+        if (keyFor(m.optString("from")) == null) scope.launch {
+            ensurePeerKey(m.optString("from"))
+            decryptCall(m)?.let { _callSignals.tryEmit(it) }
+        }
+    }
+
+    // ---------------- несколько устройств ----------------
+    /** Старое устройство: создаёт одноразовый код (действует 10 минут) для подключения нового. null — не удалось. */
+    suspend fun createLinkCode(): String? {
+        val p = _state.value.profile ?: return null
+        val priv = privB64 ?: return null
+        if (p.pub.isBlank()) return null
+        val code = Crypto.newLinkCode()
+        val lk = Crypto.linkKeys(code)
+        val blob = JSONObject().put("priv", priv).put("pub", p.pub).put("name", p.name).put("bio", p.bio)
+            .put("contacts", JSONArray(_state.value.contacts.map { JSONObject().put("id", it.id).put("name", it.name).put("fav", it.favorite).put("pub", it.pub) }))
+        val sealed = Crypto.sealText(lk.key, "bag-link", blob.toString())
+        val w = CompletableDeferred<Boolean>()
+        linkWaiter = w
+        if (!signaling.send(JSONObject().put("type", "link-open").put("lid", lk.lid).put("blob", sealed))) { linkWaiter = null; return null }
+        val ok = withTimeoutOrNull(6000) { w.await() } ?: false
+        linkWaiter = null
+        return if (ok) code else null
+    }
+
+    fun cancelLinkCode(code: String) {
+        signaling.send(JSONObject().put("type", "link-cancel").put("lid", Crypto.linkKeys(code).lid))
+    }
+
+    /** Новое устройство: подключается к существующему аккаунту по коду. */
+    suspend fun linkDevice(serverUrl: String, code: String): Result<Unit> {
+        val url = normalizeServerUrl(serverUrl)
+        if (url.isEmpty()) return Result.failure(IllegalStateException("no-url"))
+        if (!Crypto.isValidCode(code)) return Result.failure(IllegalStateException("bad-code"))
+        val lk = Crypto.linkKeys(code)
+        val token = UUID.randomUUID().toString()
+        val w = CompletableDeferred<JSONObject?>()
+        joinWaiter = w
+        signaling.startRaw(url, JSONObject().put("type", "link-join").put("lid", lk.lid).put("token", token).put("device", deviceName()))
+        val r = withTimeoutOrNull(12_000) { w.await() }
+        val reason = signaling.lastError
+        joinWaiter = null
+        signaling.stop()
+        if (r == null) return Result.failure(IllegalStateException(if (reason != null) "network:$reason" else "timeout"))
+        if (r.optString("type") != "link-ok") return Result.failure(IllegalStateException(r.optString("code", "bad-code")))
+        val plain = Crypto.openText(lk.key, "bag-link", r.optString("blob"))
+            ?: return Result.failure(IllegalStateException("bad-code"))
+        val b = runCatching { JSONObject(plain) }.getOrNull() ?: return Result.failure(IllegalStateException("bad-code"))
+        val pub = b.optString("pub"); val priv = b.optString("priv")
+        if (pub.isBlank() || priv.isBlank() || (r.optString("pub").isNotBlank() && r.optString("pub") != pub)) {
+            return Result.failure(IllegalStateException("bad-code"))
+        }
+        val contacts = b.optJSONArray("contacts")?.mapObjectsSafe { Contact(it.getString("id"), it.getString("name"), it.optBoolean("fav"), it.optString("pub")) }.orEmpty()
+        vault.save(priv); privB64 = priv; keyCache.clear()
+        val profile = Profile(b.optString("name"), r.getString("id"), b.optString("bio"), token, pub)
+        mutate { s -> s.copy(profile = profile, contacts = contacts, chats = contacts.map { Chat(it.id) }, settings = s.settings.copy(serverUrl = url)) }
+        return Result.success(Unit)
+    }
+
+    private fun <T> JSONArray.mapObjectsSafe(f: (JSONObject) -> T): List<T> =
+        (0 until length()).mapNotNull { runCatching { f(getJSONObject(it)) }.getOrNull() }
+
+    fun refreshDevices() { signaling.send(JSONObject().put("type", "devices")) }
+
+    fun revokeDevice(id: String) { signaling.send(JSONObject().put("type", "device-revoke").put("d", id)) }
 
     fun updateProfile(name: String, bio: String) {
         mutate { s -> s.copy(profile = s.profile?.copy(name = name.trim(), bio = bio.trim())) }
@@ -149,6 +326,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         when (m.optString("type")) {
             "hello-ok" -> {
                 turn = m.optJSONObject("turn")
+                refreshDevices()
                 helloWaiter?.complete("ok")
                 subscribeAll()
                 sendMyAvatar()
@@ -161,17 +339,32 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             "disconnected" -> {
                 _online.value = emptySet()
                 helloWaiter?.complete("network")
+                joinWaiter?.complete(null)
             }
             "presence" -> {
                 val id = m.getString("id")
                 _online.update { if (m.optBoolean("online")) it + id else it - id }
             }
-            "lookup-result" -> lookups.remove(m.getString("id"))?.complete(
-                LookupResult(m.getString("id"), m.optBoolean("found"), m.optString("name").ifBlank { null }, m.optBoolean("online"))
-            )
+            "lookup-result" -> {
+                val pub = m.optString("pub").ifBlank { null }
+                learnPub(m.getString("id"), pub)
+                lookups.remove(m.getString("id"))?.complete(
+                    LookupResult(m.getString("id"), m.optBoolean("found"), m.optString("name").ifBlank { null }, m.optBoolean("online"), pub)
+                )
+            }
+            "pubkey" -> learnPub(m.optString("id"), m.optString("pub"))
+            "link-opened" -> linkWaiter?.complete(true)
+            "link-ok" -> joinWaiter?.complete(m)
+            "link-fail" -> { linkWaiter?.complete(false); joinWaiter?.complete(m) }
+            "devices" -> _devices.value = (m.optJSONArray("list") ?: JSONArray()).mapObjectsSafe {
+                DeviceInfo(it.getString("d"), it.optString("name"), it.optLong("added"), it.optLong("seen"), it.optBoolean("online"), it.optBoolean("current"))
+            }
+            "devices-changed" -> refreshDevices()
+            "revoked" -> logout()
             "avatar" -> avatars.saveBase64(m.getString("id"), m.getString("data"))
-            "msg" -> onIncomingMessage(m)
-            "vote" -> onVote(m)
+            "msg" -> scope.launch { onIncomingMessage(m) }
+            "vote" -> scope.launch { onVote(m) }
+            "sync" -> scope.launch { onSync(m) }
             "queued" -> {}
             "ack" -> setStatus(m.getString("from"), m.getString("id"), MsgStatus.DELIVERED)
             "typing" -> onTyping(m.getString("from"))
@@ -182,29 +375,35 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 else if (kind == "ack" || kind == "vote") {}
                 else if (kind.startsWith("call") || kind == "ice") _callSignals.tryEmit(m)
             }
-            "call-offer", "call-sdp", "call-answer", "ice", "call-end", "call-reject" -> _callSignals.tryEmit(m)
+            "call-offer", "call-sdp", "call-answer", "ice", "call-end", "call-reject", "call-taken" -> onCallSignal(m)
         }
     }
 
-    private fun onIncomingMessage(m: JSONObject) {
-        val from = m.getString("from")
-        val me = from.lowercase()
-        val id = m.getString("id")
-        val att = m.optJSONObject("att")?.let { a ->
-            when (val k = a.optString("kind")) {
-                "photo", "file", "music" ->
-                    attachments.saveIncoming(id, k, a.optString("name", "file"), a.optString("mime"), a.optString("data"))
-                        ?: Attachment(k, a.optString("name", "file"), a.optString("mime"), 0, null)
-                "contact", "poll" -> Attachment(k, extra = a.optString("extra"))
-                else -> null
-            }
+    private fun parseAtt(id: String, a: JSONObject?): Attachment? = a?.let {
+        when (val k = it.optString("kind")) {
+            "photo", "file", "music", "voice", "vnote" ->
+                attachments.saveIncoming(id, k, it.optString("name", "file"), it.optString("mime"), it.optString("data"))
+                    ?: Attachment(k, it.optString("name", "file"), it.optString("mime"), 0, null)
+            "contact", "poll" -> Attachment(k, extra = it.optString("extra"))
+            else -> null
         }
+    }
+
+    private suspend fun onIncomingMessage(m: JSONObject) {
+        val me0 = myId ?: return
+        val from = m.getString("from").lowercase()
+        val id = m.getString("id")
+        val key = ensurePeerKey(from) ?: return
+        val plain = Crypto.openText(key, aad("msg", from, me0, id), m.optString("enc")) ?: return
+        val p = runCatching { JSONObject(plain) }.getOrNull() ?: return
+        val me = from
+        val att = parseAtt(id, p.optJSONObject("att"))
         val msg = Message(
-            id = id, chatId = me, fromMe = false, text = m.optString("text"),
+            id = id, chatId = me, fromMe = false, text = p.optString("text"),
             time = m.optLong("ts", 0L).takeIf { it > 0 } ?: System.currentTimeMillis(), status = MsgStatus.DELIVERED,
-            replyText = m.optString("reply").ifBlank { null }, att = att,
+            replyText = p.optString("reply").ifBlank { null }, att = att,
         )
-        ensureContact(me, m.optString("name").ifBlank { me })
+        ensureContact(me, p.optString("name").ifBlank { me })
         val reading = openChatId == me && appInForeground
         var added = false
         mutate { s ->
@@ -226,11 +425,44 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
     }
 
-    private fun onVote(m: JSONObject) {
+    private suspend fun onVote(m: JSONObject) {
+        val me = myId ?: return
         val from = m.getString("from").lowercase()
         val id = m.getString("id")
-        val opt = m.optInt("opt", -1)
+        val key = ensurePeerKey(from) ?: return
+        val plain = Crypto.openText(key, aad("vote", from, me, id), m.optString("enc")) ?: return
+        val opt = runCatching { JSONObject(plain).optInt("opt", -1) }.getOrDefault(-1)
         updateMessage(from, id) { msg -> applyVote(msg, from, opt) }
+    }
+
+    /** Копия, пришедшая с другого моего устройства: отправленное сообщение или голос. */
+    private fun onSync(m: JSONObject) {
+        val me = myId ?: return
+        if (m.optString("from").lowercase() != me) return
+        val key = keyFor(me) ?: return
+        val sid = m.optString("id")
+        val p = runCatching { JSONObject(Crypto.openText(key, aad("sync", me, me, sid), m.optString("enc")) ?: return) }.getOrNull() ?: return
+        val peer = p.optString("peer").lowercase().ifBlank { return }
+        val mid = p.optString("mid")
+        when (p.optString("k")) {
+            "vote" -> updateMessage(peer, mid) { applyVote(it, me, p.optInt("opt", -1)) }
+            "msg" -> {
+                val att = parseAtt(mid, p.optJSONObject("att"))
+                val msg = Message(
+                    mid, peer, true, p.optString("text"), p.optLong("ts", System.currentTimeMillis()),
+                    if (peer == me) MsgStatus.DELIVERED else MsgStatus.SENT, p.optString("reply").ifBlank { null }, att,
+                )
+                if (peer != me) ensureContact(peer, nameOf(peer))
+                mutate { s ->
+                    if (s.messages[peer].orEmpty().any { it.id == mid }) return@mutate s
+                    val chat = s.chats.find { it.id == peer } ?: Chat(peer)
+                    s.copy(
+                        messages = s.messages + (peer to (s.messages[peer].orEmpty() + msg).sortedBy { it.time }),
+                        chats = upsertChat(s.chats, chat.copy(lastTime = maxOf(chat.lastTime, msg.time))),
+                    )
+                }
+            }
+        }
     }
 
     private fun applyVote(msg: Message, voter: String, opt: Int): Message {
@@ -286,7 +518,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     private fun ensureContact(id: String, name: String) {
         if (id == myId || _state.value.contacts.any { it.id == id }) return
-        mutate { it.copy(contacts = it.contacts + Contact(id, name)) }
+        mutate { it.copy(contacts = it.contacts + Contact(id, name, pub = strangerPubs[id].orEmpty())) }
         signaling.send(JSONObject().put("type", "subscribe").put("ids", JSONArray(listOf(id))))
     }
 
@@ -308,10 +540,9 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun sendMessage(peer: String, text: String, replyText: String? = null, att: Attachment? = null, id: String = UUID.randomUUID().toString()) {
         val t = text.trim()
         if (t.isEmpty() && att == null) return
-        val self = peer == myId
         val msg = Message(
             id, peer, true, t, System.currentTimeMillis(),
-            if (self) MsgStatus.DELIVERED else MsgStatus.SENDING, replyText, att,
+            MsgStatus.SENDING, replyText, att,
         )
         mutate { s ->
             val chat = s.chats.find { it.id == peer } ?: Chat(peer)
@@ -320,7 +551,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 chats = upsertChat(s.chats, chat.copy(lastTime = msg.time, archived = false)),
             )
         }
-        if (!self) resend(msg)
+        resend(msg)
     }
 
     /** Фото из галереи. Возвращает false, если не удалось подготовить файл. */
@@ -344,6 +575,22 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         sendMessage(peer, "", null, Attachment("contact", extra = c.toString()))
     }
 
+    /** Контакт из телефонной книги: имя и номер (в BAG-аккаунт не превращается). */
+    fun sendPhoneContact(peer: String, name: String, phone: String) {
+        if (phone.isBlank()) return
+        val c = JSONObject().put("name", name.ifBlank { phone }).put("phone", phone)
+        sendMessage(peer, "", null, Attachment("contact", extra = c.toString()))
+    }
+
+    /** Записанное голосовое («voice») или видеокружок («vnote»). */
+    fun sendRecorded(peer: String, file: File, kind: String): Boolean {
+        val id = UUID.randomUUID().toString()
+        val (name, mime) = if (kind == "voice") "voice.m4a" to "audio/mp4" else "vnote.mp4" to "video/mp4"
+        val a = attachments.adopt(id, kind, file, name, mime) ?: return false
+        sendMessage(peer, "", null, a, id)
+        return true
+    }
+
     fun sendPoll(peer: String, question: String, options: List<String>) {
         val o = JSONObject().put("q", question.trim()).put("opts", JSONArray(options.map { it.trim() })).put("votes", JSONObject())
         sendMessage(peer, "", null, Attachment("poll", extra = o.toString()))
@@ -352,26 +599,58 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun vote(chat: String, msgId: String, opt: Int) {
         val me = myId ?: return
         updateMessage(chat, msgId) { applyVote(it, me, opt) }
-        if (chat != me) signaling.send(JSONObject().put("type", "vote").put("to", chat).put("id", msgId).put("opt", opt))
+        val own = keyFor(me)
+        if (own != null) {
+            val sid = UUID.randomUUID().toString()
+            val body = JSONObject().put("k", "vote").put("peer", chat).put("mid", msgId).put("opt", opt)
+            signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid).put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
+        }
+        if (chat != me) scope.launch {
+            val key = ensurePeerKey(chat) ?: return@launch
+            val enc = Crypto.sealText(key, aad("vote", me, chat, msgId), JSONObject().put("opt", opt).toString())
+            signaling.send(JSONObject().put("type", "vote").put("to", chat).put("id", msgId).put("enc", enc))
+        }
     }
 
     private fun resend(m: Message) {
-        val o = JSONObject().put("type", "msg").put("to", m.chatId).put("id", m.id).put("text", m.text)
-            .put("name", _state.value.profile?.name.orEmpty()).put("reply", m.replyText.orEmpty())
+        val me = myId ?: return
+        val self = m.chatId == me
+        val key = keyFor(m.chatId)
+        if (key == null) {
+            // открытый ключ собеседника ещё не известен: запросим его у сервера
+            if (signaling.state.value != ConnState.ONLINE) return   // повторим после подключения
+            scope.launch { if (ensurePeerKey(m.chatId) != null) resend(m) else setStatus(m.chatId, m.id, MsgStatus.FAILED) }
+            return
+        }
+        val payload = JSONObject().put("text", m.text).put("reply", m.replyText.orEmpty())
+            .put("name", _state.value.profile?.name.orEmpty())
         m.att?.let { a ->
             val ao = JSONObject().put("kind", a.kind)
             when (a.kind) {
-                "photo", "file", "music" -> {
+                "photo", "file", "music", "voice", "vnote" -> {
                     val data = attachments.base64(a)
                     if (data == null) { setStatus(m.chatId, m.id, MsgStatus.FAILED); return }
                     ao.put("name", a.name).put("mime", a.mime).put("data", data)
                 }
                 else -> ao.put("extra", a.extra.orEmpty())
             }
-            o.put("att", ao)
+            payload.put("att", ao)
         }
-        val ok = signaling.send(o)
-        if (ok) setStatus(m.chatId, m.id, MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
+        var ok = true
+        if (!self) {
+            val enc = Crypto.sealText(key, aad("msg", me, m.chatId, m.id), payload.toString())
+            ok = signaling.send(JSONObject().put("type", "msg").put("to", m.chatId).put("id", m.id).put("enc", enc))
+        }
+        if (ok) {
+            // копия для моих остальных устройств
+            keyFor(me)?.let { own ->
+                val sid = "s-" + m.id
+                val body = JSONObject(payload.toString()).put("k", "msg").put("peer", m.chatId).put("mid", m.id).put("ts", m.time)
+                ok = signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid)
+                    .put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
+            }
+        }
+        if (ok) setStatus(m.chatId, m.id, if (self) MsgStatus.DELIVERED else MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
         else if (m.status != MsgStatus.SENDING) setStatus(m.chatId, m.id, MsgStatus.SENDING)
     }
 
@@ -448,6 +727,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun logout() {
         signaling.stop()
         attachments.clear(); avatars.clear()
+        vault.clear(); privB64 = null; keyCache.clear(); strangerPubs.clear(); _devices.value = emptyList()
         runCatching { file.delete() }
         _online.value = emptySet(); _typing.value = emptySet()
         _state.value = AppState(settings = Settings(serverUrl = BuildConfig.DEFAULT_SERVER))

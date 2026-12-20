@@ -17,7 +17,7 @@ object Notifier {
     const val CH_MESSAGES = "messages"
     const val CH_CALLS = "calls"
     const val CH_ONGOING = "ongoing"
-    const val CH_ONLINE = "online"
+    const val CH_ONLINE = "online_v2"
     const val ID_ONLINE = 7003
     const val ID_CALL = 7001
     const val ID_ONGOING = 7002
@@ -27,10 +27,11 @@ object Notifier {
     fun createChannels(ctx: Context) {
         if (Build.VERSION.SDK_INT < 26) return
         val nm = ctx.getSystemService(NotificationManager::class.java)
+        runCatching { nm.deleteNotificationChannel("online") }   // прежний канал был «минимальным» и значка не показывал
         nm.createNotificationChannel(NotificationChannel(CH_MESSAGES, "Сообщения", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_CALLS, "Входящие звонки", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_ONGOING, "Текущий звонок", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(CH_ONLINE, "Соединение в фоне", NotificationManager.IMPORTANCE_MIN))
+        nm.createNotificationChannel(NotificationChannel(CH_ONLINE, "Соединение в фоне", NotificationManager.IMPORTANCE_LOW))
     }
 
     private fun allowed(ctx: Context) =
@@ -46,7 +47,7 @@ object Notifier {
     fun message(ctx: Context, chatId: String, name: String, text: String, silent: Boolean = false) {
         if (!allowed(ctx)) return
         val n = NotificationCompat.Builder(ctx, CH_MESSAGES)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_bag)
             .setContentTitle(name).setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -57,16 +58,16 @@ object Notifier {
     }
 
     fun onlineNotification(ctx: Context) = NotificationCompat.Builder(ctx, CH_ONLINE)
-        .setSmallIcon(android.R.drawable.stat_notify_chat)
+        .setSmallIcon(R.drawable.ic_stat_bag)
         .setContentTitle("BAG на связи").setContentText("Сообщения и звонки приходят в фоне")
-        .setOngoing(true).setPriority(NotificationCompat.PRIORITY_MIN).setSilent(true)
+        .setOngoing(true).setPriority(NotificationCompat.PRIORITY_LOW).setSilent(true).setShowWhen(false)
         .setContentIntent(openIntent(ctx, null, 5))
         .build()
 
     fun incomingCall(ctx: Context, name: String, video: Boolean) {
         if (!allowed(ctx)) return
         val n = NotificationCompat.Builder(ctx, CH_CALLS)
-            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setSmallIcon(R.drawable.ic_stat_bag)
             .setContentTitle(name).setContentText(if (video) "Входящий видеозвонок" else "Входящий звонок")
             .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true).setOnlyAlertOnce(true)

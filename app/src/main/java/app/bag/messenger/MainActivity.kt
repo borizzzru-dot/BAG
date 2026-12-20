@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
                 )
                 onDispose {}
             }
-            BagTheme(dark) {
+            BagTheme(dark, state.settings.palette) {
                 CompositionLocalProvider(
                     LocalRepo provides app.repo,
                     LocalCalls provides app.calls,

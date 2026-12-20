@@ -69,6 +69,15 @@ import app.bag.messenger.data.normalizeServerUrl
 import app.bag.messenger.net.ConnState
 import app.bag.messenger.ui.common.Avatar
 import app.bag.messenger.ui.common.ConfirmDialog
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import app.bag.messenger.data.DeviceInfo
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import app.bag.messenger.ui.theme.Palettes
+import androidx.compose.ui.unit.sp
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.LocalRepo
 
@@ -209,6 +218,20 @@ private fun ChatsSection() {
             FilterChip(selected = s.theme == m, onClick = { repo.updateSettings { it.copy(theme = m) } }, label = { Text(l) })
         }
     }
+    Header("Цветовая тема")
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Palettes.forEach { pl ->
+            FilterChip(
+                selected = s.palette == pl.key, onClick = { repo.updateSettings { it.copy(palette = pl.key) } },
+                label = { Text(pl.title) },
+                leadingIcon = { Box(Modifier.size(14.dp).background(pl.swatch, CircleShape)) },
+            )
+        }
+    }
+    if (s.palette == "glass") Text(
+        "Liquid Glass: полупрозрачные «стеклянные» панели на градиентном фоне. Настоящее размытие фона (библиотека Haze) потребует обновления Compose и Kotlin — пока используется оптимизированное стекло без размытия.",
+        Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     Header("Размер текста в чатах")
     Slider(s.textScale, { v -> repo.updateSettings { it.copy(textScale = v) } }, valueRange = 0.85f..1.3f, modifier = Modifier.padding(horizontal = 16.dp))
     Surface(Modifier.padding(16.dp).fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primaryContainer) {
@@ -230,7 +253,7 @@ private fun PrivacySection() {
     SwitchRow("Отчёты о доставке", "Отправитель увидит две галочки, когда сообщение дошло", s.sendReceipts) { v -> repo.updateSettings { it.copy(sendReceipts = v) } }
     HorizontalDivider(Modifier.padding(vertical = 12.dp))
     Text(
-        "Аудио и видео звонков идут напрямую между устройствами и шифруются (DTLS-SRTP). Сообщения и вложения пересылаются через ваш сервер; пока получатель не в сети, сервер хранит их не дольше 7 дней. Сквозное шифрование текста пока не реализовано — используйте только wss://.",
+        "Аудио и видео звонков идут напрямую между устройствами и шифруются (DTLS-SRTP). Сообщения и вложения пересылаются через ваш сервер; пока получатель не в сети, сервер хранит их не дольше 3 дней. Сообщения, вложения и сигналы звонков шифруются сквозным шифрованием (ключ аккаунта есть только на ваших устройствах); сервер видит, кто с кем общается, и размеры сообщений. Используйте только wss://.",
         Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
@@ -287,20 +310,76 @@ private fun DataSection() {
 @Composable
 private fun DevicesSection() {
     val repo = LocalRepo.current
+    val actions = LocalActions.current
+    val ctx = LocalContext.current
+    val clip = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     val conn by repo.connection.collectAsStateWithLifecycle()
-    Header("Это устройство")
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}", style = MaterialTheme.typography.titleMedium)
-        Text("Android ${Build.VERSION.RELEASE} · BAG ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val devices by repo.devices.collectAsStateWithLifecycle()
+    var code by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var revoke by remember { mutableStateOf<DeviceInfo?>(null) }
+    androidx.compose.runtime.LaunchedEffect(conn) { if (conn == ConnState.ONLINE) repo.refreshDevices() }
+
+    Header("Мои устройства")
+    if (devices.isEmpty()) {
         Text(
-            when (conn) { ConnState.ONLINE -> "Сеанс активен"; ConnState.CONNECTING -> "Подключение…"; ConnState.OFFLINE -> "Нет соединения" },
-            color = if (conn == ConnState.ONLINE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            when (conn) { ConnState.ONLINE -> "Загрузка…"; ConnState.CONNECTING -> "Подключение…"; ConnState.OFFLINE -> "Нет соединения" },
+            Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    devices.forEach { d ->
+        Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(d.name + if (d.current) " (это устройство)" else "", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (d.online) "В сети" else if (d.seen > 0) "Был(а) " + android.text.format.DateUtils.getRelativeTimeSpanString(d.seen).toString() else "Не в сети",
+                    color = if (d.online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (!d.current) TextButton({ revoke = d }) { Text("Отключить", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+    Header("Подключить новое устройство")
     Text(
-        "Один BAG ID работает на одном устройстве: если войти с другого, сеанс на этом устройстве завершится. Привязка к устройству защищает аккаунт от перехвата.",
+        "Установите BAG на другом устройстве, выберите «У меня уже есть аккаунт» и введите код. Код одноразовый и действует 10 минут. Максимум 5 устройств.",
+        Modifier.padding(16.dp, 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    val c = code
+    if (c == null) {
+        Button(
+            enabled = !busy && conn == ConnState.ONLINE,
+            onClick = {
+                busy = true
+                scope.launch {
+                    code = repo.createLinkCode()
+                    if (code == null) actions.toast("Не удалось создать код. Проверьте соединение.")
+                    busy = false
+                }
+            },
+            modifier = Modifier.padding(16.dp),
+        ) { Text("Подключить устройство") }
+    } else {
+        Text(c, Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Row(Modifier.padding(horizontal = 8.dp)) {
+            TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(c)); actions.toast("Код скопирован") }) { Text("Копировать") }
+            TextButton({
+                ctx.startActivity(android.content.Intent.createChooser(
+                    android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "Код для входа в BAG: $c"), null))
+            }) { Text("Поделиться") }
+            TextButton({ repo.cancelLinkCode(c); code = null }) { Text("Отменить код") }
+        }
+    }
+    Text(
+        "Сообщения шифруются сквозным шифрованием: ключ аккаунта хранится только на ваших устройствах и передаётся новому устройству зашифрованным кодом, который сервер не знает. " +
+            "Ограничения: история переписки на новое устройство не переносится; ключ долговременный (нет «прямой секретности»); сервер видит, кто с кем общается, и размеры сообщений.",
         Modifier.padding(16.dp, 20.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    revoke?.let { d ->
+        ConfirmDialog("Отключить устройство?", "${d.name} потеряет доступ к аккаунту, локальные данные на нём будут удалены.", "Отключить",
+            { repo.revokeDevice(d.id); revoke = null }, { revoke = null })
+    }
 }
 
 @Composable

@@ -127,6 +127,26 @@ import app.bag.messenger.ui.common.dayLabel
 import app.bag.messenger.ui.common.dayOf
 import app.bag.messenger.ui.common.timeText
 import kotlin.math.roundToInt
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import app.bag.messenger.ui.common.LocalCalls
+import kotlinx.coroutines.delay
 
 @Composable
 fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Unit) {
@@ -140,6 +160,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val name = repo.nameOf(peerId)
     val msgs = state.messages[peerId].orEmpty()
     val chat = state.chats.find { it.id == peerId }
+    val contact = state.contacts.find { it.id == peerId }
 
     var text by remember { mutableStateOf("") }
     var reply by remember { mutableStateOf<Message?>(null) }
@@ -163,6 +184,36 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         scope.launch {
             val ok = withContext(Dispatchers.IO) { job() }
             if (!ok) actions.toast("Не удалось отправить: файл больше 2 МБ или недоступен")
+        }
+    }
+    // ---- запись голоса и видеокружков (по удержанию кнопки) ----
+    val calls = LocalCalls.current
+    val voiceRec = remember { VoiceRecorder(ctx) }
+    var recMode by remember { mutableStateOf<String?>(null) }
+    var recSec by remember { mutableIntStateOf(0) }
+    var dragDx by remember { mutableFloatStateOf(0f) }
+    var vctl by remember { mutableStateOf<VideoNoteController?>(null) }
+    val cancelPx = with(LocalDensity.current) { 90.dp.toPx() }
+    val permLauncher = rememberLauncherForActivityResult(RequestMultiplePermissions()) { granted ->
+        actions.toast(if (granted.values.all { it }) "Доступ разрешён — теперь удерживайте кнопку для записи" else "Без разрешения запись невозможна")
+    }
+    fun has(p: String) = ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED
+    DisposableEffect(Unit) { onDispose { voiceRec.stop(true); vctl?.stop(true) } }
+    LaunchedEffect(recMode) {
+        recSec = 0
+        while (recMode == "voice") { delay(1000); recSec++ }
+    }
+    val sendRecorded: (java.io.File, String) -> Unit = { f, kind ->
+        sendAsync { repo.sendRecorded(peerId, f, kind) }
+    }
+    val phonePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val uri = r.data?.data
+        if (r.resultCode == android.app.Activity.RESULT_OK && uri != null) {
+            runCatching {
+                ctx.contentResolver.query(uri, arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, null)?.use {
+                    if (it.moveToFirst()) repo.sendPhoneContact(peerId, it.getString(0).orEmpty(), it.getString(1).orEmpty())
+                }
+            }.onFailure { actions.toast("Не удалось прочитать контакт") }
         }
     }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -237,42 +288,127 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         IconButton({ reply = null }) { Icon(Icons.Default.Close, "Отменить ответ") }
                     }
                 }
-                if (attach) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton({ attach = false }, Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Закрыть", Modifier.size(20.dp)) }
-                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            AttachItem(Icons.Outlined.Image, "Фото") { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-                            AttachItem(Icons.Outlined.Description, "Файл") { filePicker.launch(arrayOf("*/*")) }
-                            AttachItem(Icons.Outlined.Poll, "Опрос") { attach = false; dialog = "poll" }
-                            AttachItem(Icons.Outlined.Person, "Контакт") { attach = false; dialog = "contact" }
-                            AttachItem(Icons.Outlined.MusicNote, "Музыка") { musicPicker.launch(arrayOf("audio/*")) }
+                contact?.takeIf { it.keyChanged }?.let { c ->
+                    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ключ шифрования собеседника изменился. Сверьте номер безопасности в профиле, прежде чем принять.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                        TextButton({ repo.acceptNewKey(c.id) }) { Text("Принять") }
+                    }
+                }
+                AnimatedContent(
+                    targetState = attach, label = "inputBar",
+                    transitionSpec = {
+                        // старая панель уезжает справа налево, затем слева направо выезжает новая такого же размера
+                        (slideInHorizontally(tween(300, delayMillis = 220, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(220, delayMillis = 220)))
+                            .togetherWith(slideOutHorizontally(tween(220, easing = FastOutLinearInEasing)) { -it } + fadeOut(tween(180)))
+                            .using(SizeTransform(clip = true) { _, _ -> snap() })
+                    },
+                ) { showAttach ->
+                    if (showAttach) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton({ attach = false }, Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Закрыть", Modifier.size(20.dp)) }
+                            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                AttachItem(Icons.Outlined.Image, "Фото") { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                                AttachItem(Icons.Outlined.Description, "Файл") { filePicker.launch(arrayOf("*/*")) }
+                                AttachItem(Icons.Outlined.Poll, "Опрос") { attach = false; dialog = "poll" }
+                                AttachItem(Icons.Outlined.Person, "Контакт") { attach = false; dialog = "contact" }
+                                AttachItem(Icons.Outlined.MusicNote, "Музыка") { musicPicker.launch(arrayOf("audio/*")) }
+                            }
+                        }
+                    } else Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.Bottom) {
+                        IconButton({ attach = true }, enabled = recMode == null) { Icon(Icons.Outlined.AttachFile, "Прикрепить") }
+                        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.weight(1f)) {
+                            if (recMode != null) {
+                                val cancelling = dragDx < -cancelPx
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(10.dp).background(MaterialTheme.colorScheme.error, CircleShape))
+                                    Text(
+                                        durationText(if (recMode == "video") (vctl?.seconds?.intValue ?: 0) else recSec),
+                                        Modifier.padding(start = 8.dp), fontWeight = FontWeight.Medium,
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        if (cancelling) "Отпустите для отмены" else "← влево — отмена",
+                                        Modifier.offset { IntOffset(dragDx.coerceIn(-cancelPx, 0f).roundToInt() / 3, 0) },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (cancelling) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            } else Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                if (text.isEmpty()) Text("Сообщение", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                BasicTextField(
+                                    text, { text = it.take(4000); if (it.isNotEmpty()) repo.sendTyping(peerId) },
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                    maxLines = 6, modifier = Modifier.fillMaxWidth(),
+                                    keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        if (text.isNotBlank()) {
+                            FilledIconButton(
+                                onClick = { repo.sendMessage(peerId, text, reply?.text); text = ""; reply = null },
+                                modifier = Modifier.size(48.dp),
+                            ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить") }
+                        } else {
+                            // голос и видеокружок: запись идёт, пока кнопка удерживается; сдвиг влево — отмена
+                            val voiceActive = recMode == "voice"
+                            val videoActive = recMode == "video"
+                            Box(
+                                Modifier.size(48.dp).background(if (voiceActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondaryContainer, CircleShape)
+                                    .holdToRecord(cancelPx,
+                                        onStart = {
+                                            when {
+                                                recMode != null -> false
+                                                calls.session.value != null -> { actions.toast("Нельзя записывать во время звонка"); false }
+                                                !has(Manifest.permission.RECORD_AUDIO) -> { permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); false }
+                                                voiceRec.start() -> { dragDx = 0f; recMode = "voice"; true }
+                                                else -> { actions.toast("Не удалось начать запись"); false }
+                                            }
+                                        },
+                                        onDrag = { dragDx = it },
+                                        onEnd = { cancel ->
+                                            recMode = null
+                                            val r = voiceRec.stop(cancel)
+                                            if (r != null) sendRecorded(r.first, "voice") else if (!cancel) actions.toast("Удерживайте кнопку, чтобы записать голосовое")
+                                        }),
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(Icons.Default.Mic, "Голосовое сообщение", tint = if (voiceActive) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondaryContainer) }
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                Modifier.size(48.dp).background(if (videoActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondaryContainer, CircleShape)
+                                    .holdToRecord(cancelPx,
+                                        onStart = {
+                                            when {
+                                                recMode != null -> false
+                                                calls.session.value != null -> { actions.toast("Нельзя записывать во время звонка"); false }
+                                                !has(Manifest.permission.RECORD_AUDIO) || !has(Manifest.permission.CAMERA) -> {
+                                                    permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)); false
+                                                }
+                                                else -> {
+                                                    dragDx = 0f
+                                                    val c = VideoNoteController(ctx)
+                                                    c.onResult = { f ->
+                                                        recMode = null; vctl = null
+                                                        if (f != null) sendRecorded(f, "vnote")
+                                                    }
+                                                    vctl = c; recMode = "video"; true
+                                                }
+                                            }
+                                        },
+                                        onDrag = { dragDx = it },
+                                        onEnd = { cancel -> vctl?.stop(cancel) }),
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(Icons.Default.Videocam, "Видеокружок", tint = if (videoActive) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondaryContainer) }
                         }
                     }
-                } else Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.Bottom) {
-                    IconButton({ attach = true }) { Icon(Icons.Outlined.AttachFile, "Прикрепить") }
-                    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.weight(1f)) {
-                        Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            if (text.isEmpty()) Text("Сообщение", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            BasicTextField(
-                                text, { text = it.take(4000); if (it.isNotEmpty()) repo.sendTyping(peerId) },
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                maxLines = 6, modifier = Modifier.fillMaxWidth(),
-                                keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    FilledIconButton(
-                        onClick = { repo.sendMessage(peerId, text, reply?.text); text = ""; reply = null },
-                        enabled = text.isNotBlank(), modifier = Modifier.size(48.dp),
-                    ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить") }
                 }
             }
         },
     ) { pad ->
-        if (msgs.isEmpty()) EmptyState("Напишите первое сообщение", if (self) "Сохраняйте здесь заметки и ссылки" else "Здесь появится ваша переписка с $name", Modifier.padding(pad))
-        else LazyColumn(Modifier.padding(pad).fillMaxSize(), state = listState, reverseLayout = true, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+      Box(Modifier.padding(pad).fillMaxSize()) {
+        if (msgs.isEmpty()) EmptyState("Напишите первое сообщение", if (self) "Сохраняйте здесь заметки и ссылки" else "Здесь появится ваша переписка с $name")
+        else LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
             itemsIndexed(rev, key = { _, m -> m.id }) { i, m ->
                 val older = rev.getOrNull(i + 1)
                 val newer = rev.getOrNull(i - 1)
@@ -286,6 +422,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 }
             }
         }
+        vctl?.let { c ->
+            val owner = ctx as? LifecycleOwner
+            if (owner != null && recMode == "video") VideoNotePreview(c, owner, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+        }
+      }
     }
 
     when (dialog) {
@@ -302,6 +443,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         "contact" -> ContactPickDialog(
             contacts = state.contacts.filter { it.id != peerId }.map { it.id to it.name },
             onDismiss = { dialog = null }, onPick = { repo.sendContact(peerId, it); dialog = null },
+            onPhone = { dialog = null; phonePicker.launch(Intent(Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) },
         )
     }
 
@@ -368,12 +510,14 @@ private fun PollDialog(onDismiss: () -> Unit, onCreate: (String, List<String>) -
 }
 
 @Composable
-private fun ContactPickDialog(contacts: List<Pair<String, String>>, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+private fun ContactPickDialog(contacts: List<Pair<String, String>>, onDismiss: () -> Unit, onPick: (String) -> Unit, onPhone: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text("Отправить контакт") },
         text = {
-            if (contacts.isEmpty()) Text("В списке контактов пока никого нет")
-            else LazyColumn(Modifier.heightIn(max = 360.dp)) {
+            Column {
+            OutlinedButton(onPhone, Modifier.fillMaxWidth()) { Text("Из контактов телефона") }
+            if (contacts.isEmpty()) Text("В списке BAG пока никого нет", Modifier.padding(top = 12.dp))
+            else LazyColumn(Modifier.heightIn(max = 320.dp).padding(top = 8.dp)) {
                 items(contacts) { (id, name) ->
                     Row(Modifier.fillMaxWidth().clickable { onPick(id) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(name, id, 40.dp)
@@ -381,6 +525,7 @@ private fun ContactPickDialog(contacts: List<Pair<String, String>>, onDismiss: (
                         Column { Text(name, fontWeight = FontWeight.Medium); Text("@$id", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
+            }
             }
         },
         confirmButton = { TextButton(onDismiss) { Text("Закрыть") } },
@@ -427,16 +572,28 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
                 Text(if (a.path == null || java.io.File(a.path).exists()) sizeText(a.size) else "файл удалён", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        "voice" -> VoiceBubble(a) { actions.toast("Файл недоступен") }
+        "vnote" -> VideoNoteBubble(a) { actions.toast("Файл недоступен") }
         "contact" -> {
             val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
             val id = o?.optString("id").orEmpty()
-            val name = o?.optString("name").orEmpty().ifBlank { id }
+            val phone = o?.optString("phone").orEmpty()
+            val name = o?.optString("name").orEmpty().ifBlank { id.ifBlank { phone } }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Avatar(name, id, 44.dp)
+                Avatar(name, id.ifBlank { phone }, 44.dp)
                 Column(Modifier.padding(start = 10.dp)) {
                     Text(name, fontWeight = FontWeight.Medium)
-                    Text("@$id", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (id.isNotBlank()) "@$id" else phone, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+            if (phone.isNotBlank()) {
+                TextButton({
+                    runCatching {
+                        ctx.startActivity(Intent(android.provider.ContactsContract.Intents.Insert.ACTION).setType(android.provider.ContactsContract.Contacts.CONTENT_TYPE)
+                            .putExtra(android.provider.ContactsContract.Intents.Insert.NAME, name)
+                            .putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, phone).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure { actions.toast("Не удалось открыть контакты") }
+                }, contentPadding = PaddingValues(0.dp)) { Text("Сохранить в телефон") }
             }
             if (id.isNotEmpty() && id != repo.myId) {
                 if (inContacts) Text("Уже в контактах", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)

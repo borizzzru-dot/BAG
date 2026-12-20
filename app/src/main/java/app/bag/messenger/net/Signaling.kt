@@ -44,12 +44,18 @@ class Signaling(private val scope: CoroutineScope) {
     /** Причина последнего сбоя соединения (для показа пользователю). */
     @Volatile var lastError: String? = null
 
-    fun start(serverUrl: String, id: String, name: String, token: String) {
+    fun start(serverUrl: String, id: String, name: String, token: String, device: String = "", pub: String = "") {
+        startRaw(serverUrl, JSONObject().put("type", "hello").put("id", id).put("name", name).put("token", token)
+            .put("device", device).put("pub", pub))
+    }
+
+    /** Подключение с произвольным первым сообщением (привязка устройства по коду: link-join). */
+    fun startRaw(serverUrl: String, first: JSONObject) {
         stop()
         running = true
         lastError = null
         url = serverUrl.trim()
-        hello = JSONObject().put("type", "hello").put("id", id).put("name", name).put("token", token)
+        hello = first
         connect()
     }
 
@@ -89,9 +95,14 @@ class Signaling(private val scope: CoroutineScope) {
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (code == 4000 && webSocket == socket) {
-                    // этот аккаунт открыт на другом устройстве — не воюем за соединение
+                    // это устройство вытеснено другим сеансом того же устройства — не воюем за соединение
                     running = false
                     _events.tryEmit(JSONObject().put("type", "replaced"))
+                }
+                if (code == 4001 && webSocket == socket) {
+                    // устройство отключено владельцем аккаунта
+                    running = false
+                    _events.tryEmit(JSONObject().put("type", "revoked"))
                 }
                 lost(webSocket)
             }

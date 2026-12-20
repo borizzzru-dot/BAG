@@ -3,14 +3,22 @@ package app.bag.messenger.data
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Profile(val name: String, val id: String, val bio: String, val token: String)
+data class Profile(val name: String, val id: String, val bio: String, val token: String, val pub: String = "")
 
-data class Contact(val id: String, val name: String, val favorite: Boolean = false)
+/** pub — открытый ключ собеседника (запоминается при первом знакомстве); keyChanged — сервер прислал другой ключ. */
+data class Contact(
+    val id: String,
+    val name: String,
+    val favorite: Boolean = false,
+    val pub: String = "",
+    val keyChanged: Boolean = false,
+    val pendingPub: String = "",
+)
 
 enum class MsgStatus { SENDING, SENT, DELIVERED, FAILED }
 
 /**
- * Вложение сообщения. kind: photo | file | music | contact | poll.
+ * Вложение сообщения. kind: photo | file | music | voice | vnote | contact | poll.
  * Для photo/file/music файл лежит локально (path); для contact/poll данные в extra (JSON).
  */
 data class Attachment(
@@ -39,6 +47,8 @@ data class Message(
             "photo" -> if (text.isBlank()) "Фото" else "Фото: $text"
             "file" -> "Файл: ${a.name}"
             "music" -> "Музыка: ${a.name}"
+            "voice" -> "Голосовое сообщение"
+            "vnote" -> "Видеосообщение"
             "contact" -> "Контакт"
             "poll" -> "Опрос: " + runCatching { JSONObject(a.extra.orEmpty()).optString("q") }.getOrDefault("")
             else -> text
@@ -77,6 +87,8 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 data class Settings(
     val serverUrl: String,
     val theme: ThemeMode = ThemeMode.SYSTEM,
+    /** Цветовая тема: dynamic | bag | glass | ocean | forest | sunset | rose | graphite. */
+    val palette: String = "dynamic",
     val notifyMessages: Boolean = true,
     val notifyCalls: Boolean = true,
     val autoUpdate: Boolean = true,
@@ -109,10 +121,11 @@ private fun <T> JSONArray.mapObjects(f: (JSONObject) -> T): List<T> =
 
 fun AppState.toJson(): JSONObject = JSONObject().apply {
     put("profile", profile?.let {
-        JSONObject().put("name", it.name).put("id", it.id).put("bio", it.bio).put("token", it.token)
+        JSONObject().put("name", it.name).put("id", it.id).put("bio", it.bio).put("token", it.token).put("pub", it.pub)
     })
     put("contacts", JSONArray(contacts.map {
-        JSONObject().put("id", it.id).put("name", it.name).put("fav", it.favorite)
+        JSONObject().put("id", it.id).put("name", it.name).put("fav", it.favorite).put("pub", it.pub)
+            .put("kc", it.keyChanged).put("pp", it.pendingPub)
     }))
     put("chats", JSONArray(chats.map {
         JSONObject().put("id", it.id).put("pin", it.pinned).put("mute", it.muted)
@@ -138,7 +151,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         JSONObject().put("p", it.peerId).put("in", it.incoming).put("v", it.video)
             .put("r", it.result.name).put("t", it.time).put("d", it.durationSec)
     }))
-    put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name)
+    put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name).put("pal", settings.palette)
         .put("nm", settings.notifyMessages).put("nc", settings.notifyCalls).put("au", settings.autoUpdate)
         .put("wr", settings.webrtcCalls).put("np", settings.notifyPreview).put("ts", settings.textScale.toDouble())
         .put("st", settings.sendTyping).put("sr", settings.sendReceipts).put("ho", settings.hideOnline).put("ka", settings.keepAlive))
@@ -149,6 +162,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
     val settings = Settings(
         serverUrl = s?.optString("server").orEmpty().ifBlank { defaultServer },
         theme = runCatching { ThemeMode.valueOf(s?.optString("theme").orEmpty()) }.getOrDefault(ThemeMode.SYSTEM),
+        palette = s?.optString("pal").orEmpty().ifBlank { "dynamic" },
         notifyMessages = s?.optBoolean("nm", true) ?: true,
         notifyCalls = s?.optBoolean("nc", true) ?: true,
         autoUpdate = s?.optBoolean("au", true) ?: true,
@@ -181,9 +195,9 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
     } ?: emptyMap()
     return AppState(
         profile = o.optJSONObject("profile")?.let {
-            Profile(it.getString("name"), it.getString("id"), it.optString("bio"), it.getString("token"))
+            Profile(it.getString("name"), it.getString("id"), it.optString("bio"), it.getString("token"), it.optString("pub"))
         },
-        contacts = o.optJSONArray("contacts")?.mapObjects { Contact(it.getString("id"), it.getString("name"), it.optBoolean("fav")) }.orEmpty(),
+        contacts = o.optJSONArray("contacts")?.mapObjects { Contact(it.getString("id"), it.getString("name"), it.optBoolean("fav"), it.optString("pub"), it.optBoolean("kc"), it.optString("pp")) }.orEmpty(),
         chats = o.optJSONArray("chats")?.mapObjects {
             Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optLong("mu"), it.optBoolean("si"), it.optInt("unread"), it.optLong("t"))
         }.orEmpty(),
