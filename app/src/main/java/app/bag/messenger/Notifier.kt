@@ -17,6 +17,8 @@ object Notifier {
     const val CH_MESSAGES = "messages"
     const val CH_CALLS = "calls"
     const val CH_ONGOING = "ongoing"
+    const val CH_ONLINE = "online"
+    const val ID_ONLINE = 7003
     const val ID_CALL = 7001
     const val ID_ONGOING = 7002
     const val EXTRA_CHAT = "chat"
@@ -28,6 +30,7 @@ object Notifier {
         nm.createNotificationChannel(NotificationChannel(CH_MESSAGES, "Сообщения", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_CALLS, "Входящие звонки", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_ONGOING, "Текущий звонок", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_ONLINE, "Соединение в фоне", NotificationManager.IMPORTANCE_MIN))
     }
 
     private fun allowed(ctx: Context) =
@@ -40,18 +43,25 @@ object Notifier {
         return PendingIntent.getActivity(ctx, requestCode, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    fun message(ctx: Context, chatId: String, name: String, text: String) {
+    fun message(ctx: Context, chatId: String, name: String, text: String, silent: Boolean = false) {
         if (!allowed(ctx)) return
         val n = NotificationCompat.Builder(ctx, CH_MESSAGES)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(name).setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setGroup("bag_messages").setAutoCancel(true)
+            .setGroup("bag_messages").setAutoCancel(true).setSilent(silent)
             .setContentIntent(openIntent(ctx, chatId, chatId.hashCode()))
             .build()
         runCatching { NotificationManagerCompat.from(ctx).notify(chatId.hashCode(), n) }
     }
+
+    fun onlineNotification(ctx: Context) = NotificationCompat.Builder(ctx, CH_ONLINE)
+        .setSmallIcon(android.R.drawable.stat_notify_chat)
+        .setContentTitle("BAG на связи").setContentText("Сообщения и звонки приходят в фоне")
+        .setOngoing(true).setPriority(NotificationCompat.PRIORITY_MIN).setSilent(true)
+        .setContentIntent(openIntent(ctx, null, 5))
+        .build()
 
     fun incomingCall(ctx: Context, name: String, video: Boolean) {
         if (!allowed(ctx)) return
@@ -60,6 +70,7 @@ object Notifier {
             .setContentTitle(name).setContentText(if (video) "Входящий видеозвонок" else "Входящий звонок")
             .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true).setOnlyAlertOnce(true)
+            .setFullScreenIntent(openIntent(ctx, null, 4), true)
             .setContentIntent(openIntent(ctx, null, 1))
             .build()
         runCatching { NotificationManagerCompat.from(ctx).notify(ID_CALL, n) }

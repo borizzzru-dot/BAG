@@ -9,6 +9,19 @@ data class Contact(val id: String, val name: String, val favorite: Boolean = fal
 
 enum class MsgStatus { SENDING, SENT, DELIVERED, FAILED }
 
+/**
+ * Вложение сообщения. kind: photo | file | music | contact | poll.
+ * Для photo/file/music файл лежит локально (path); для contact/poll данные в extra (JSON).
+ */
+data class Attachment(
+    val kind: String,
+    val name: String = "",
+    val mime: String = "",
+    val size: Long = 0,
+    val path: String? = null,
+    val extra: String? = null,
+)
+
 data class Message(
     val id: String,
     val chatId: String,
@@ -17,13 +30,31 @@ data class Message(
     val time: Long,
     val status: MsgStatus,
     val replyText: String? = null,
-)
+    val att: Attachment? = null,
+) {
+    /** Короткая подпись для списка чатов и уведомлений. */
+    fun preview(): String {
+        val a = att ?: return text
+        return when (a.kind) {
+            "photo" -> if (text.isBlank()) "Фото" else "Фото: $text"
+            "file" -> "Файл: ${a.name}"
+            "music" -> "Музыка: ${a.name}"
+            "contact" -> "Контакт"
+            "poll" -> "Опрос: " + runCatching { JSONObject(a.extra.orEmpty()).optString("q") }.getOrDefault("")
+            else -> text
+        }
+    }
+}
 
 data class Chat(
     val id: String,
     val pinned: Boolean = false,
     val muted: Boolean = false,
     val archived: Boolean = false,
+    /** Уведомления отключены до этого времени (мс); 0 — не отключены. */
+    val muteUntil: Long = 0L,
+    /** Уведомления приходят без звука. */
+    val silent: Boolean = false,
     val unread: Int = 0,
     val lastTime: Long = 0L,
 )
@@ -49,6 +80,16 @@ data class Settings(
     val notifyMessages: Boolean = true,
     val notifyCalls: Boolean = true,
     val autoUpdate: Boolean = true,
+    /** Разрешены ли звонки по WebRTC (исходящие и входящие). */
+    val webrtcCalls: Boolean = true,
+    val notifyPreview: Boolean = true,
+    /** Масштаб текста в чатах. */
+    val textScale: Float = 1f,
+    val sendTyping: Boolean = true,
+    val sendReceipts: Boolean = true,
+    val hideOnline: Boolean = false,
+    /** Держать соединение в фоне (уведомление «BAG на связи»). */
+    val keepAlive: Boolean = true,
 )
 
 data class AppState(
@@ -76,12 +117,17 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
     put("chats", JSONArray(chats.map {
         JSONObject().put("id", it.id).put("pin", it.pinned).put("mute", it.muted)
             .put("arch", it.archived).put("unread", it.unread).put("t", it.lastTime)
+            .put("mu", it.muteUntil).put("si", it.silent)
     }))
     put("messages", JSONObject().also { o ->
         messages.forEach { (chat, list) ->
             o.put(chat, JSONArray(list.takeLast(500).map { m ->
                 JSONObject().put("id", m.id).put("me", m.fromMe).put("text", m.text).put("t", m.time)
                     .put("st", m.status.name).put("re", m.replyText)
+                    .put("att", m.att?.let { a ->
+                        JSONObject().put("k", a.kind).put("n", a.name).put("m", a.mime).put("s", a.size)
+                            .put("p", a.path).put("x", a.extra)
+                    })
             }))
         }
     })
@@ -93,7 +139,9 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
             .put("r", it.result.name).put("t", it.time).put("d", it.durationSec)
     }))
     put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name)
-        .put("nm", settings.notifyMessages).put("nc", settings.notifyCalls).put("au", settings.autoUpdate))
+        .put("nm", settings.notifyMessages).put("nc", settings.notifyCalls).put("au", settings.autoUpdate)
+        .put("wr", settings.webrtcCalls).put("np", settings.notifyPreview).put("ts", settings.textScale.toDouble())
+        .put("st", settings.sendTyping).put("sr", settings.sendReceipts).put("ho", settings.hideOnline).put("ka", settings.keepAlive))
 }
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
@@ -104,6 +152,13 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         notifyMessages = s?.optBoolean("nm", true) ?: true,
         notifyCalls = s?.optBoolean("nc", true) ?: true,
         autoUpdate = s?.optBoolean("au", true) ?: true,
+        webrtcCalls = s?.optBoolean("wr", true) ?: true,
+        notifyPreview = s?.optBoolean("np", true) ?: true,
+        textScale = (s?.optDouble("ts", 1.0) ?: 1.0).toFloat().coerceIn(0.8f, 1.4f),
+        sendTyping = s?.optBoolean("st", true) ?: true,
+        sendReceipts = s?.optBoolean("sr", true) ?: true,
+        hideOnline = s?.optBoolean("ho", false) ?: false,
+        keepAlive = s?.optBoolean("ka", true) ?: true,
     )
     val msgs = o.optJSONObject("messages")?.let { mo ->
         mo.keys().asSequence().associateWith { chat ->
@@ -114,6 +169,12 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
                     status = runCatching { MsgStatus.valueOf(m.getString("st")) }.getOrDefault(MsgStatus.SENT)
                         .let { if (it == MsgStatus.SENDING) MsgStatus.FAILED else it },
                     replyText = if (m.isNull("re")) null else m.getString("re"),
+                    att = m.optJSONObject("att")?.let { a ->
+                        Attachment(
+                            a.optString("k"), a.optString("n"), a.optString("m"), a.optLong("s"),
+                            if (a.isNull("p")) null else a.optString("p"), if (a.isNull("x")) null else a.optString("x"),
+                        )
+                    },
                 )
             }
         }
@@ -124,7 +185,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         },
         contacts = o.optJSONArray("contacts")?.mapObjects { Contact(it.getString("id"), it.getString("name"), it.optBoolean("fav")) }.orEmpty(),
         chats = o.optJSONArray("chats")?.mapObjects {
-            Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optInt("unread"), it.optLong("t"))
+            Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optLong("mu"), it.optBoolean("si"), it.optInt("unread"), it.optLong("t"))
         }.orEmpty(),
         messages = msgs,
         stories = o.optJSONArray("stories")?.mapObjects { Story(it.getString("sid"), it.getString("a"), it.getString("text"), it.optInt("c"), it.getLong("t")) }.orEmpty(),

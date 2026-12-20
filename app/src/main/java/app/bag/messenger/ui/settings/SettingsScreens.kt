@@ -1,0 +1,351 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package app.bag.messenger.ui.settings
+
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings as AndroidSettings
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.bag.messenger.BuildConfig
+import app.bag.messenger.data.ThemeMode
+import app.bag.messenger.data.normalizeServerUrl
+import app.bag.messenger.net.ConnState
+import app.bag.messenger.ui.common.Avatar
+import app.bag.messenger.ui.common.ConfirmDialog
+import app.bag.messenger.ui.common.LocalActions
+import app.bag.messenger.ui.common.LocalRepo
+
+/** Разделы настроек: ключ маршрута, название, значок. */
+private data class Section(val key: String, val title: String, val icon: ImageVector)
+
+private val sections = listOf(
+    Section("account", "Аккаунт", Icons.Default.Person),
+    Section("chats", "Настройка чатов", Icons.AutoMirrored.Filled.Chat),
+    Section("privacy", "Конфиденциальность", Icons.Default.Lock),
+    Section("notify", "Уведомления", Icons.Default.Notifications),
+    Section("data", "Данные и память", Icons.Default.Storage),
+    Section("devices", "Устройства", Icons.Default.Devices),
+    Section("power", "Энергосбережение", Icons.Default.BatterySaver),
+    Section("language", "Язык", Icons.Default.Language),
+    Section("about", "О приложении", Icons.Default.Info),
+)
+
+fun sectionTitle(key: String): String = sections.firstOrNull { it.key == key }?.title ?: "Настройки"
+
+@Composable
+fun SettingsHomeScreen(onOpen: (String) -> Unit) {
+    val repo = LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val s = state.settings
+    Scaffold(topBar = { TopAppBar(title = { Text("Настройки", fontWeight = FontWeight.SemiBold) }) }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            Surface(
+                Modifier.fillMaxWidth().padding(16.dp, 8.dp), shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Row(Modifier.clickable { repo.updateSettings { it.copy(webrtcCalls = !s.webrtcCalls) } }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Call, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Звонки по WebRTC", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text(
+                            if (s.webrtcCalls) "Включено: аудио и видео напрямую между устройствами" else "Выключено: звонки недоступны",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Switch(s.webrtcCalls, { v -> repo.updateSettings { it.copy(webrtcCalls = v) } })
+                }
+            }
+            sections.forEach { sec ->
+                Row(Modifier.fillMaxWidth().clickable { onOpen(sec.key) }.padding(20.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(sec.icon, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(18.dp))
+                    Text(sec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Text(
+                "BAG — Blocked Access Guard", Modifier.fillMaxWidth().padding(top = 28.dp),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+fun SettingsSectionScreen(section: String, onBack: () -> Unit, onEditProfile: () -> Unit) {
+    Scaffold(topBar = {
+        TopAppBar(title = { Text(sectionTitle(section)) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } })
+    }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            when (section) {
+                "account" -> AccountSection(onEditProfile)
+                "chats" -> ChatsSection()
+                "privacy" -> PrivacySection()
+                "notify" -> NotifySection()
+                "data" -> DataSection()
+                "devices" -> DevicesSection()
+                "power" -> PowerSection()
+                "language" -> LanguageSection()
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountSection(onEditProfile: () -> Unit) {
+    val repo = LocalRepo.current
+    val actions = LocalActions.current
+    val clip = LocalClipboardManager.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val conn by repo.connection.collectAsStateWithLifecycle()
+    val me = state.profile
+    val s = state.settings
+    var server by remember { mutableStateOf(s.serverUrl) }
+    var confirmLogout by remember { mutableStateOf(false) }
+
+    if (me != null) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Avatar(me.name, me.id, 64.dp)
+            Column(Modifier.padding(start = 16.dp)) {
+                Text(me.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("@${me.id}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (me.bio.isNotBlank()) Text(me.bio, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onEditProfile) { Text("Изменить профиль") }
+            OutlinedButton({ clip.setText(AnnotatedString("@${me.id}")); actions.toast("BAG ID скопирован") }) { Text("Копировать ID") }
+        }
+    }
+    Header("Сервер (для опытных)")
+    Text(
+        when (conn) { ConnState.ONLINE -> "Подключено"; ConnState.CONNECTING -> "Подключение…"; ConnState.OFFLINE -> "Нет соединения" },
+        Modifier.padding(horizontal = 16.dp), color = if (conn == ConnState.ONLINE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+    )
+    OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера сигналинга") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(16.dp, 8.dp))
+    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            enabled = server.isNotBlank() && normalizeServerUrl(server) != s.serverUrl,
+            onClick = { val u = normalizeServerUrl(server); server = u; repo.updateSettings { it.copy(serverUrl = u) }; repo.reconnect() },
+        ) { Text("Сохранить и переподключить") }
+        TextButton({ repo.reconnect() }) { Text("Повторить") }
+    }
+    Header("Выход")
+    TextButton({ confirmLogout = true }, Modifier.padding(horizontal = 8.dp)) { Text("Выйти из аккаунта", color = MaterialTheme.colorScheme.error) }
+    if (confirmLogout) ConfirmDialog(
+        "Выйти из аккаунта?",
+        "Переписка, контакты и вложения будут удалены с этого устройства. Ваш BAG ID останется закреплён за этим устройством и вернуть его на другом будет нельзя.",
+        "Выйти", { repo.logout() }, { confirmLogout = false },
+    )
+}
+
+@Composable
+private fun ChatsSection() {
+    val repo = LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val s = state.settings
+    Header("Тема")
+    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(ThemeMode.SYSTEM to "Системная", ThemeMode.LIGHT to "Светлая", ThemeMode.DARK to "Тёмная").forEach { (m, l) ->
+            FilterChip(selected = s.theme == m, onClick = { repo.updateSettings { it.copy(theme = m) } }, label = { Text(l) })
+        }
+    }
+    Header("Размер текста в чатах")
+    Slider(s.textScale, { v -> repo.updateSettings { it.copy(textScale = v) } }, valueRange = 0.85f..1.3f, modifier = Modifier.padding(horizontal = 16.dp))
+    Surface(Modifier.padding(16.dp).fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+        val st = MaterialTheme.typography.bodyLarge
+        Text(
+            "Так будут выглядеть сообщения", Modifier.padding(14.dp),
+            style = st.copy(fontSize = st.fontSize * s.textScale), color = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+    }
+}
+
+@Composable
+private fun PrivacySection() {
+    val repo = LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val s = state.settings
+    SwitchRow("Скрывать, что я в сети", "Другие будут видеть «не в сети»", s.hideOnline) { repo.setHideOnline(it) }
+    SwitchRow("Показывать «печатает…»", "Собеседник видит, что вы набираете текст", s.sendTyping) { v -> repo.updateSettings { it.copy(sendTyping = v) } }
+    SwitchRow("Отчёты о доставке", "Отправитель увидит две галочки, когда сообщение дошло", s.sendReceipts) { v -> repo.updateSettings { it.copy(sendReceipts = v) } }
+    HorizontalDivider(Modifier.padding(vertical = 12.dp))
+    Text(
+        "Аудио и видео звонков идут напрямую между устройствами и шифруются (DTLS-SRTP). Сообщения и вложения пересылаются через ваш сервер; пока получатель не в сети, сервер хранит их не дольше 7 дней. Сквозное шифрование текста пока не реализовано — используйте только wss://.",
+        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun NotifySection() {
+    val repo = LocalRepo.current
+    val actions = LocalActions.current
+    val ctx = LocalContext.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val s = state.settings
+    SwitchRow("Сообщения", "Уведомления о новых сообщениях", s.notifyMessages) { v -> repo.updateSettings { it.copy(notifyMessages = v) }; if (v) actions.requestNotifications() }
+    SwitchRow("Звонки", "Рингтон и уведомление о входящем звонке", s.notifyCalls) { v -> repo.updateSettings { it.copy(notifyCalls = v) } }
+    SwitchRow("Показывать текст в уведомлениях", "Если выключить, будет «Новое сообщение»", s.notifyPreview) { v -> repo.updateSettings { it.copy(notifyPreview = v) } }
+    Text("Звук и отключение для отдельного чата — в меню «⋮» внутри чата.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    TextButton({
+        runCatching {
+            ctx.startActivity(Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(AndroidSettings.EXTRA_APP_PACKAGE, ctx.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }, Modifier.padding(horizontal = 8.dp)) { Text("Системные настройки уведомлений") }
+}
+
+private fun sizeText(b: Long): String = when {
+    b >= 1_000_000 -> "%.1f МБ".format(b / 1_000_000.0)
+    b >= 1000 -> "${b / 1000} КБ"
+    else -> "$b Б"
+}
+
+@Composable
+private fun DataSection() {
+    val repo = LocalRepo.current
+    val actions = LocalActions.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    var used by remember { mutableStateOf(repo.storageBytes()) }
+    var confirm by remember { mutableStateOf<String?>(null) }
+    Header("Память")
+    Text("Занято приложением: ${sizeText(used)}", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyLarge)
+    Text(
+        "Сообщения: ${state.messages.values.sumOf { it.size }}, чатов: ${state.chats.size}, звонков в истории: ${state.calls.size}. Размер одного вложения — до 2 МБ.",
+        Modifier.padding(16.dp, 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ confirm = "att" }) { Text("Удалить вложения") }
+        OutlinedButton({ confirm = "calls" }) { Text("Очистить звонки") }
+    }
+    when (confirm) {
+        "att" -> ConfirmDialog("Удалить вложения?", "Фото, файлы и музыка будут удалены с этого устройства. Сообщения останутся.", "Удалить",
+            { repo.clearAttachments(); used = repo.storageBytes(); actions.toast("Вложения удалены") }, { confirm = null })
+        "calls" -> ConfirmDialog("Очистить историю звонков?", "Записи о звонках будут удалены.", "Очистить",
+            { repo.clearCallLog(); used = repo.storageBytes() }, { confirm = null })
+    }
+}
+
+@Composable
+private fun DevicesSection() {
+    val repo = LocalRepo.current
+    val conn by repo.connection.collectAsStateWithLifecycle()
+    Header("Это устройство")
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}", style = MaterialTheme.typography.titleMedium)
+        Text("Android ${Build.VERSION.RELEASE} · BAG ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            when (conn) { ConnState.ONLINE -> "Сеанс активен"; ConnState.CONNECTING -> "Подключение…"; ConnState.OFFLINE -> "Нет соединения" },
+            color = if (conn == ConnState.ONLINE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        )
+    }
+    Text(
+        "Один BAG ID работает на одном устройстве: если войти с другого, сеанс на этом устройстве завершится. Привязка к устройству защищает аккаунт от перехвата.",
+        Modifier.padding(16.dp, 20.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun PowerSection() {
+    val repo = LocalRepo.current
+    val ctx = LocalContext.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val s = state.settings
+    SwitchRow(
+        "Держать соединение в фоне",
+        "Сообщения и звонки приходят, даже когда приложение свёрнуто. Показывается постоянное уведомление «BAG на связи».",
+        s.keepAlive,
+    ) { v -> repo.updateSettings { it.copy(keepAlive = v) } }
+    Text(
+        "Если выключить, соединение закрывается при сворачивании приложения: батарея и трафик экономятся, но сообщения придут только после открытия BAG.",
+        Modifier.padding(16.dp, 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    TextButton({
+        runCatching { ctx.startActivity(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }, Modifier.padding(horizontal = 8.dp)) { Text("Не ограничивать батарею для BAG") }
+}
+
+@Composable
+private fun LanguageSection() {
+    Header("Язык приложения")
+    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Русский", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+    }
+    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("English", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("скоро", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun Header(t: String) = Text(t, Modifier.padding(16.dp, 20.dp, 16.dp, 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+
+@Composable
+private fun SwitchRow(title: String, subtitle: String, v: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!v) }.padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(v, onChange)
+    }
+}

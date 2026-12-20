@@ -38,6 +38,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import android.content.res.Configuration
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -95,18 +105,33 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         onDispose { hostView.keepScreenOn = false }
     }
     val videoShown = s.video && remote != null
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF3A1A86), Color(0xFF1B0B3A), Color(0xFF12032E)))).pointerInput(Unit) { detectTapGestures { } }) {
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var remoteAspect by remember { mutableFloatStateOf(0f) }
+    var drag by remember { mutableStateOf(Offset.Zero) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var previewSize by remember { mutableStateOf(IntSize.Zero) }
+    Box(Modifier.fillMaxSize().onSizeChanged { boxSize = it }.background(Brush.verticalGradient(listOf(Color(0xFF3A1A86), Color(0xFF1B0B3A), Color(0xFF12032E)))).pointerInput(Unit) { detectTapGestures { } }) {
         // слой с аватаром виден всегда: пока нет первого кадра видео, экран не «чёрный»
         Column(Modifier.fillMaxSize().statusBarsPadding().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(name, s.peerId, 144.dp)
             Text(name, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 24.dp))
             Text(status, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+            if (s.phase == Phase.ACTIVE && s.route.isNotEmpty()) {
+                Text(if (s.route == "relay") "Через TURN-сервер" else "Прямое соединение (P2P)", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+            }
             if (s.phase != Phase.ACTIVE && s.ice.isNotEmpty()) {
                 Text("Соединение: ${s.ice}", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
         }
         if (videoShown) {
-            VideoView(remote, calls.eglBase, mirror = false, Modifier.fillMaxSize())
+            // в альбомной ориентации собеседника показываем целиком (без обрезки), в портретной — на весь экран
+            if (landscape && remoteAspect > 0f) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    VideoView(remote, calls.eglBase, mirror = false, Modifier.aspectRatio(remoteAspect)) { w, h -> remoteAspect = w / h.toFloat() }
+                }
+            } else {
+                VideoView(remote, calls.eglBase, mirror = false, Modifier.fillMaxSize()) { w, h -> remoteAspect = w / h.toFloat() }
+            }
             Column(Modifier.statusBarsPadding().padding(start = 72.dp, top = 12.dp)) {
                 Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Text(status, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
@@ -114,7 +139,23 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         }
         // своё видео — маленькое окно
         if (s.video && local != null && s.camOn) {
-            Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp).width(110.dp).aspectRatio(0.62f).clip(RoundedCornerShape(16.dp))) {
+            // своё видео можно перетаскивать пальцем в любое место экрана
+            Box(
+                Modifier.align(Alignment.TopEnd)
+                    .offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
+                    .statusBarsPadding().padding(12.dp)
+                    .width(if (landscape) 160.dp else 110.dp).aspectRatio(if (landscape) 1.6f else 0.62f)
+                    .onSizeChanged { previewSize = it }
+                    .clip(RoundedCornerShape(16.dp))
+                    .pointerInput(landscape) {
+                        detectDragGestures { change, amount ->
+                            change.consume()
+                            val maxX = (boxSize.width - previewSize.width).coerceAtLeast(0).toFloat()
+                            val maxY = (boxSize.height - previewSize.height).coerceAtLeast(0).toFloat()
+                            drag = Offset((drag.x + amount.x).coerceIn(-maxX, 0f), (drag.y + amount.y).coerceIn(0f, maxY))
+                        }
+                    },
+            ) {
                 VideoView(local, calls.eglBase, mirror = true, Modifier.fillMaxSize())
             }
         }
@@ -157,10 +198,10 @@ private fun Toggle(icon: ImageVector, desc: String, active: Boolean, onClick: ()
 }
 
 @Composable
-fun VideoView(track: VideoTrack?, egl: EglBase, mirror: Boolean, modifier: Modifier) {
+fun VideoView(track: VideoTrack?, egl: EglBase, mirror: Boolean, modifier: Modifier, onSize: ((Int, Int) -> Unit)? = null) {
     val view = remember { mutableStateOf<TextureVideoView?>(null) }
     AndroidView(
-        factory = { c -> TextureVideoView(c).apply { start(egl.eglBaseContext, mirror) }.also { view.value = it } },
+        factory = { c -> TextureVideoView(c).apply { start(egl.eglBaseContext, mirror); onFrameSize = onSize }.also { view.value = it } },
         modifier = modifier,
         onRelease = { it.stop() },
     )

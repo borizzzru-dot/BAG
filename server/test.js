@@ -58,6 +58,27 @@ server.listen(0, async () => {
     a.j({ type: 'call-offer', to: 'bob_user', sdp: 'x' });
     assert((await a.next((m) => m.type === 'undelivered')).kind === 'call-offer');
 
+    // очередь: сообщение офлайн-получателю доставляется при следующем входе
+    const d = await client(port);
+    d.j({ type: 'hello', id: 'carol_cc', name: 'Carol', token: 't-c' });
+    await d.next((m) => m.type === 'hello-ok');
+    d.close();
+    await new Promise((r) => setTimeout(r, 100));
+    a.j({ type: 'msg', to: 'carol_cc', id: 'q1', text: 'в очередь', att: { kind: 'file', name: 'x.txt', data: 'QUJD' } });
+    assert((await a.next((m) => m.type === 'queued')).id === 'q1');
+    const d2 = await client(port);
+    d2.j({ type: 'hello', id: 'carol_cc', name: 'Carol', token: 't-c' });
+    await d2.next((m) => m.type === 'hello-ok');
+    const q = await d2.next((m) => m.type === 'msg');
+    assert(q.id === 'q1' && q.from === 'alice_1' && q.att.data === 'QUJD' && q.ts > 0);
+
+    // скрытие присутствия
+    const e = await client(port);
+    e.j({ type: 'hello', id: 'dave_dd', name: 'Dave', token: 't-d', hidden: true });
+    await e.next((m) => m.type === 'hello-ok');
+    a.j({ type: 'lookup', id: 'dave_dd' });
+    assert((await a.next((m) => m.type === 'lookup-result')).online === false);
+
     console.log('OK: все проверки сервера пройдены');
     process.exit(0);
   } catch (e) { console.error('FAIL', e); process.exit(1); }

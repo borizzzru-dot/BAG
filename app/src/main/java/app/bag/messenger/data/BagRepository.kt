@@ -31,6 +31,7 @@ data class LookupResult(val id: String, val found: Boolean, val name: String?, v
 class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     val signaling = Signaling(scope)
     val avatars = Avatars(ctx)
+    val attachments = AttachmentStore(ctx)
 
     private val file = File(ctx.filesDir, "bag_state.json")
     private val _state = MutableStateFlow(load())
@@ -87,6 +88,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (signaling.state.value != ConnState.OFFLINE || s.settings.serverUrl.isBlank()) return
         signaling.start(s.settings.serverUrl, p.id, p.name, p.token)
     }
+
+    fun disconnect() { signaling.stop(); _online.value = emptySet() }
 
     fun reconnect() {
         val s = _state.value
@@ -149,6 +152,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 helloWaiter?.complete("ok")
                 subscribeAll()
                 sendMyAvatar()
+                if (_state.value.settings.hideOnline) signaling.send(JSONObject().put("type", "privacy").put("hideOnline", true))
                 // повторная отправка неотправленных
                 _state.value.messages.values.flatten().filter { it.fromMe && it.status == MsgStatus.SENDING }
                     .forEach { resend(it) }
@@ -167,43 +171,86 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             )
             "avatar" -> avatars.saveBase64(m.getString("id"), m.getString("data"))
             "msg" -> onIncomingMessage(m)
+            "vote" -> onVote(m)
+            "queued" -> {}
             "ack" -> setStatus(m.getString("from"), m.getString("id"), MsgStatus.DELIVERED)
             "typing" -> onTyping(m.getString("from"))
             "status" -> onStatus(m)
             "undelivered" -> {
                 val kind = m.optString("kind")
                 if (kind == "msg") setStatus(m.getString("to"), m.optString("id"), MsgStatus.FAILED)
+                else if (kind == "ack" || kind == "vote") {}
                 else if (kind.startsWith("call") || kind == "ice") _callSignals.tryEmit(m)
             }
-            "call-offer", "call-answer", "ice", "call-end", "call-reject" -> _callSignals.tryEmit(m)
+            "call-offer", "call-sdp", "call-answer", "ice", "call-end", "call-reject" -> _callSignals.tryEmit(m)
         }
     }
 
     private fun onIncomingMessage(m: JSONObject) {
         val from = m.getString("from")
         val me = from.lowercase()
+        val id = m.getString("id")
+        val att = m.optJSONObject("att")?.let { a ->
+            when (val k = a.optString("kind")) {
+                "photo", "file", "music" ->
+                    attachments.saveIncoming(id, k, a.optString("name", "file"), a.optString("mime"), a.optString("data"))
+                        ?: Attachment(k, a.optString("name", "file"), a.optString("mime"), 0, null)
+                "contact", "poll" -> Attachment(k, extra = a.optString("extra"))
+                else -> null
+            }
+        }
         val msg = Message(
-            id = m.getString("id"), chatId = me, fromMe = false, text = m.getString("text"),
-            time = System.currentTimeMillis(), status = MsgStatus.DELIVERED,
-            replyText = m.optString("reply").ifBlank { null },
+            id = id, chatId = me, fromMe = false, text = m.optString("text"),
+            time = m.optLong("ts", 0L).takeIf { it > 0 } ?: System.currentTimeMillis(), status = MsgStatus.DELIVERED,
+            replyText = m.optString("reply").ifBlank { null }, att = att,
         )
         ensureContact(me, m.optString("name").ifBlank { me })
         val reading = openChatId == me && appInForeground
+        var added = false
         mutate { s ->
             if (s.messages[me].orEmpty().any { it.id == msg.id }) return@mutate s
+            added = true
             val chat = s.chats.find { it.id == me } ?: Chat(me)
             s.copy(
-                messages = s.messages + (me to (s.messages[me].orEmpty() + msg)),
-                chats = upsertChat(s.chats, chat.copy(unread = if (reading) 0 else chat.unread + 1, lastTime = msg.time)),
+                messages = s.messages + (me to (s.messages[me].orEmpty() + msg).sortedBy { it.time }),
+                chats = upsertChat(s.chats, chat.copy(unread = if (reading) 0 else chat.unread + 1, lastTime = maxOf(chat.lastTime, msg.time))),
             )
         }
-        signaling.send(JSONObject().put("type", "ack").put("to", me).put("id", msg.id))
+        if (_state.value.settings.sendReceipts) signaling.send(JSONObject().put("type", "ack").put("to", me).put("id", msg.id))
         _typing.update { it - me }
-        val chat = _state.value.chats.find { it.id == me }
-        if (!reading && !appInForeground && _state.value.settings.notifyMessages && chat?.muted != true) {
-            Notifier.message(ctx, me, nameOf(me), msg.text)
+        val st = _state.value
+        val chat = st.chats.find { it.id == me }
+        if (added && !reading && !appInForeground && st.settings.notifyMessages && !isMuted(chat)) {
+            val text = if (st.settings.notifyPreview) msg.preview() else "Новое сообщение"
+            Notifier.message(ctx, me, nameOf(me), text, silent = chat?.silent == true)
         }
     }
+
+    private fun onVote(m: JSONObject) {
+        val from = m.getString("from").lowercase()
+        val id = m.getString("id")
+        val opt = m.optInt("opt", -1)
+        updateMessage(from, id) { msg -> applyVote(msg, from, opt) }
+    }
+
+    private fun applyVote(msg: Message, voter: String, opt: Int): Message {
+        val a = msg.att ?: return msg
+        if (a.kind != "poll") return msg
+        val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull() ?: return msg
+        val n = o.optJSONArray("opts")?.length() ?: 0
+        if (opt !in 0 until n) return msg
+        val votes = o.optJSONObject("votes") ?: JSONObject().also { o.put("votes", it) }
+        votes.put(voter, opt)
+        return msg.copy(att = a.copy(extra = o.toString()))
+    }
+
+    private fun updateMessage(chat: String, id: String, f: (Message) -> Message) = mutate { s ->
+        val list = s.messages[chat] ?: return@mutate s
+        if (list.none { it.id == id }) return@mutate s
+        s.copy(messages = s.messages + (chat to list.map { if (it.id == id) f(it) else it }))
+    }
+
+    fun isMuted(chat: Chat?): Boolean = chat != null && (chat.muted || chat.muteUntil > System.currentTimeMillis())
 
     private fun onTyping(from: String) {
         _typing.update { it + from }
@@ -258,13 +305,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private fun upsertChat(list: List<Chat>, chat: Chat): List<Chat> =
         if (list.any { it.id == chat.id }) list.map { if (it.id == chat.id) chat else it } else list + chat
 
-    fun sendMessage(peer: String, text: String, replyText: String? = null) {
+    fun sendMessage(peer: String, text: String, replyText: String? = null, att: Attachment? = null, id: String = UUID.randomUUID().toString()) {
         val t = text.trim()
-        if (t.isEmpty()) return
+        if (t.isEmpty() && att == null) return
         val self = peer == myId
         val msg = Message(
-            UUID.randomUUID().toString(), peer, true, t, System.currentTimeMillis(),
-            if (self) MsgStatus.DELIVERED else MsgStatus.SENDING, replyText,
+            id, peer, true, t, System.currentTimeMillis(),
+            if (self) MsgStatus.DELIVERED else MsgStatus.SENDING, replyText, att,
         )
         mutate { s ->
             val chat = s.chats.find { it.id == peer } ?: Chat(peer)
@@ -276,11 +323,54 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (!self) resend(msg)
     }
 
+    /** Фото из галереи. Возвращает false, если не удалось подготовить файл. */
+    fun sendPhoto(peer: String, uri: android.net.Uri, caption: String = ""): Boolean {
+        val id = UUID.randomUUID().toString()
+        val a = attachments.importPhoto(id, uri) ?: return false
+        sendMessage(peer, caption, null, a, id)
+        return true
+    }
+
+    /** Файл или музыка (до 2 МБ). Возвращает false, если файл слишком большой или не читается. */
+    fun sendFile(peer: String, uri: android.net.Uri, kind: String): Boolean {
+        val id = UUID.randomUUID().toString()
+        val a = attachments.importFile(id, uri, kind) ?: return false
+        sendMessage(peer, "", null, a, id)
+        return true
+    }
+
+    fun sendContact(peer: String, contactId: String) {
+        val c = JSONObject().put("id", contactId).put("name", nameOf(contactId))
+        sendMessage(peer, "", null, Attachment("contact", extra = c.toString()))
+    }
+
+    fun sendPoll(peer: String, question: String, options: List<String>) {
+        val o = JSONObject().put("q", question.trim()).put("opts", JSONArray(options.map { it.trim() })).put("votes", JSONObject())
+        sendMessage(peer, "", null, Attachment("poll", extra = o.toString()))
+    }
+
+    fun vote(chat: String, msgId: String, opt: Int) {
+        val me = myId ?: return
+        updateMessage(chat, msgId) { applyVote(it, me, opt) }
+        if (chat != me) signaling.send(JSONObject().put("type", "vote").put("to", chat).put("id", msgId).put("opt", opt))
+    }
+
     private fun resend(m: Message) {
-        val ok = signaling.send(
-            JSONObject().put("type", "msg").put("to", m.chatId).put("id", m.id).put("text", m.text)
-                .put("name", _state.value.profile?.name.orEmpty()).put("reply", m.replyText.orEmpty())
-        )
+        val o = JSONObject().put("type", "msg").put("to", m.chatId).put("id", m.id).put("text", m.text)
+            .put("name", _state.value.profile?.name.orEmpty()).put("reply", m.replyText.orEmpty())
+        m.att?.let { a ->
+            val ao = JSONObject().put("kind", a.kind)
+            when (a.kind) {
+                "photo", "file", "music" -> {
+                    val data = attachments.base64(a)
+                    if (data == null) { setStatus(m.chatId, m.id, MsgStatus.FAILED); return }
+                    ao.put("name", a.name).put("mime", a.mime).put("data", data)
+                }
+                else -> ao.put("extra", a.extra.orEmpty())
+            }
+            o.put("att", ao)
+        }
+        val ok = signaling.send(o)
         if (ok) setStatus(m.chatId, m.id, MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
         else if (m.status != MsgStatus.SENDING) setStatus(m.chatId, m.id, MsgStatus.SENDING)
     }
@@ -313,7 +403,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun sendTyping(peer: String) {
         val now = System.currentTimeMillis()
-        if (peer == myId || now - lastTypingSent < 2500) return
+        if (peer == myId || !_state.value.settings.sendTyping || now - lastTypingSent < 2500) return
         lastTypingSent = now
         signaling.send(JSONObject().put("type", "typing").put("to", peer))
     }
@@ -333,7 +423,35 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         return true
     }
 
-    fun toggleMute(id: String) = updateChat(id) { it.copy(muted = !it.muted) }
+    fun toggleMute(id: String) = updateChat(id) { it.copy(muted = !(isMuted(it)), muteUntil = 0L, silent = false) }
+
+    /** Режимы уведомлений чата: звук включён / без звука / на 3 часа / отключены. */
+    fun setChatNotify(id: String, mode: String) = updateChat(id) {
+        when (mode) {
+            "on" -> it.copy(muted = false, muteUntil = 0L, silent = false)
+            "silent" -> it.copy(muted = false, muteUntil = 0L, silent = true)
+            "3h" -> it.copy(muted = false, muteUntil = System.currentTimeMillis() + 3 * 3600_000L, silent = false)
+            else -> it.copy(muted = true, muteUntil = 0L, silent = false)
+        }
+    }
+
+    fun setHideOnline(v: Boolean) {
+        updateSettings { it.copy(hideOnline = v) }
+        signaling.send(JSONObject().put("type", "privacy").put("hideOnline", v))
+    }
+
+    fun storageBytes(): Long = (if (file.exists()) file.length() else 0L) + attachments.sizeBytes() + avatars.sizeBytes()
+
+    fun clearAttachments() = attachments.clear()
+
+    /** Выход из аккаунта на этом устройстве: все локальные данные удаляются. */
+    fun logout() {
+        signaling.stop()
+        attachments.clear(); avatars.clear()
+        runCatching { file.delete() }
+        _online.value = emptySet(); _typing.value = emptySet()
+        _state.value = AppState(settings = Settings(serverUrl = BuildConfig.DEFAULT_SERVER))
+    }
     fun setArchived(id: String, v: Boolean) = updateChat(id) { it.copy(archived = v, pinned = if (v) false else it.pinned) }
 
     // ---------------- статусы ----------------

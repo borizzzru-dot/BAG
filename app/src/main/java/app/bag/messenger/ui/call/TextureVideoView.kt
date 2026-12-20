@@ -17,6 +17,11 @@ import java.util.concurrent.CountDownLatch
 class TextureVideoView(context: Context) : TextureView(context), VideoSink, TextureView.SurfaceTextureListener {
     private val renderer = EglRenderer("bag-video-" + System.identityHashCode(this))
     private var started = false
+    private var lastW = 0
+    private var lastH = 0
+
+    /** Вызывается в главном потоке, когда меняется размер кадра (для расчёта пропорций). */
+    var onFrameSize: ((Int, Int) -> Unit)? = null
 
     init {
         surfaceTextureListener = this
@@ -37,7 +42,14 @@ class TextureVideoView(context: Context) : TextureView(context), VideoSink, Text
     }
 
     override fun onFrame(frame: VideoFrame) {
-        if (started) renderer.onFrame(frame)
+        if (!started) return
+        renderer.onFrame(frame)
+        val w = frame.rotatedWidth
+        val h = frame.rotatedHeight
+        if (w != lastW || h != lastH) {
+            lastW = w; lastH = h
+            post { onFrameSize?.invoke(w, h) }
+        }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {

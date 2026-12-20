@@ -17,10 +17,10 @@ const { WebSocketServer } = require('ws');
 const PORT = Number(process.env.PORT || 8080);
 const USERS_FILE = process.env.USERS_FILE || path.join(__dirname, 'users.json');
 const ID_RE = /^[a-z0-9_]{4,20}$/;
-const MAX_FRAME = 64 * 1024;
+const MAX_FRAME = Number(process.env.MAX_FRAME || 3 * 1024 * 1024); // вложения идут base64 внутри сообщения
 const RELAY_TYPES = new Set([
-  'msg', 'ack', 'typing',
-  'call-offer', 'call-answer', 'ice', 'call-end', 'call-reject',
+  'msg', 'ack', 'typing', 'vote',
+  'call-offer', 'call-sdp', 'call-answer', 'ice', 'call-end', 'call-reject',
 ]);
 
 // ---- TURN: временные учётные данные (схема coturn use-auth-secret) ----
@@ -29,7 +29,7 @@ function turnCredentials(id) {
   const secret = process.env.TURN_SECRET;
   const urls = String(process.env.TURN_URLS || '').split(',').map((x) => x.trim()).filter(Boolean);
   if (!secret || !urls.length) return null;
-  const username = (Math.floor(Date.now() / 1000) + 24 * 3600) + ':' + id;
+  const username = (Math.floor(Date.now() / 1000) + 7 * 24 * 3600) + ':' + id;
   const credential = crypto.createHmac('sha1', secret).update(username).digest('base64');
   return { urls, username, credential };
 }
@@ -45,6 +45,41 @@ function saveUsers() {
     fs.writeFile(USERS_FILE, JSON.stringify(users), () => {});
   }, 300);
 }
+// ---- очередь для тех, кто не в сети (msg/ack/vote доставляются при следующем входе) ----
+const PENDING_FILE = process.env.PENDING_FILE || (USERS_FILE + '.pending');
+const QUEUE_TYPES = new Set(['msg', 'ack', 'vote']);
+const QUEUE_MAX_ITEMS = 300;
+const QUEUE_MAX_BYTES = 12 * 1024 * 1024;
+const QUEUE_TTL_MS = 7 * 24 * 3600 * 1000;
+let pending = {};                // id -> [{ ts, bytes, out }]
+try { pending = JSON.parse(fs.readFileSync(PENDING_FILE, 'utf8')); } catch (_) { pending = {}; }
+let pendingTimer = null;
+function savePending() {
+  if (pendingTimer) return;
+  pendingTimer = setTimeout(() => {
+    pendingTimer = null;
+    fs.writeFile(PENDING_FILE, JSON.stringify(pending), () => {});
+  }, 2000);
+}
+function enqueue(to, out) {
+  const list = pending[to] || (pending[to] = []);
+  const now = Date.now();
+  while (list.length && now - list[0].ts > QUEUE_TTL_MS) list.shift();
+  const bytes = JSON.stringify(out).length;
+  list.push({ ts: now, bytes, out });
+  let total = list.reduce((a, x) => a + x.bytes, 0);
+  while (list.length > QUEUE_MAX_ITEMS || total > QUEUE_MAX_BYTES) total -= list.shift().bytes;
+  savePending();
+}
+function flushPending(ws) {
+  const list = pending[ws.id];
+  if (!list || !list.length) return;
+  delete pending[ws.id];
+  savePending();
+  const now = Date.now();
+  for (const it of list) if (now - it.ts <= QUEUE_TTL_MS) send(ws, it.out);
+}
+
 const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 
 // ---- онлайн-соединения и подписки на присутствие ----
@@ -54,10 +89,13 @@ const watchers = new Map();      // id -> Set<ws>  (кто следит за э�
 function send(ws, obj) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
 }
-function notifyPresence(id, isOnline) {
+// «в сети» с учётом того, что пользователь может скрыть своё присутствие
+const visibleOnline = (id) => { const w = online.get(id); return !!w && !w.hidden; };
+function notifyPresence(id) {
   const set = watchers.get(id);
   if (!set) return;
-  for (const w of set) send(w, { type: 'presence', id, online: isOnline });
+  const v = visibleOnline(id);
+  for (const w of set) send(w, { type: 'presence', id, online: v });
 }
 
 const handler = (req, res) => {
@@ -98,8 +136,10 @@ wss.on('connection', (ws) => {
       if (prev && prev !== ws) { try { prev.close(4000, 'replaced'); } catch (_) {} }
       ws.id = id;
       online.set(id, ws);
+      ws.hidden = !!m.hidden;
       send(ws, { type: 'hello-ok', id, turn: turnCredentials(id) });
-      notifyPresence(id, true);
+      flushPending(ws);
+      notifyPresence(id);
       return;
     }
 
@@ -109,7 +149,7 @@ wss.on('connection', (ws) => {
       case 'lookup': {
         const id = String(m.id || '').toLowerCase();
         const rec = users[id];
-        send(ws, { type: 'lookup-result', id, found: !!rec, name: rec ? rec.name : null, online: online.has(id) });
+        send(ws, { type: 'lookup-result', id, found: !!rec, name: rec ? rec.name : null, online: visibleOnline(id) });
         return;
       }
       case 'subscribe': {
@@ -119,9 +159,14 @@ wss.on('connection', (ws) => {
           if (!watchers.has(id)) watchers.set(id, new Set());
           watchers.get(id).add(ws);
           ws.subs.add(id);
-          send(ws, { type: 'presence', id, online: online.has(id) });
+          send(ws, { type: 'presence', id, online: visibleOnline(id) });
           if (users[id] && users[id].avatar) send(ws, { type: 'avatar', id, data: users[id].avatar });
         }
+        return;
+      }
+      case 'privacy': {
+        ws.hidden = !!m.hideOnline;
+        notifyPresence(ws.id);
         return;
       }
       case 'avatar': {
@@ -145,9 +190,14 @@ wss.on('connection', (ws) => {
         if (!RELAY_TYPES.has(m.type)) return;
         const to = String(m.to || '').toLowerCase();
         const target = online.get(to);
-        if (!target) { send(ws, { type: 'undelivered', to, kind: m.type, id: m.id }); return; }
         const out = Object.assign({}, m, { from: ws.id, to });
         delete out.token;
+        if (QUEUE_TYPES.has(m.type)) out.ts = Date.now();
+        if (!target) {
+          if (QUEUE_TYPES.has(m.type) && users[to]) { enqueue(to, out); send(ws, { type: 'queued', to, kind: m.type, id: m.id }); return; }
+          send(ws, { type: 'undelivered', to, kind: m.type, id: m.id });
+          return;
+        }
         send(target, out);
       }
     }
@@ -157,7 +207,7 @@ wss.on('connection', (ws) => {
     for (const id of ws.subs) { const s = watchers.get(id); if (s) { s.delete(ws); if (!s.size) watchers.delete(id); } }
     if (ws.id && online.get(ws.id) === ws) {
       online.delete(ws.id);
-      notifyPresence(ws.id, false);
+      notifyPresence(ws.id);
     }
   });
   ws.on('error', () => {});

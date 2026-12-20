@@ -1,6 +1,13 @@
 package app.bag.messenger
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import app.bag.messenger.net.ConnState
+import app.bag.messenger.net.ConnectionService
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -28,7 +35,37 @@ class BagApp : Application() {
                 repo.appInForeground = true
                 repo.connectIfReady()
             }
-            override fun onStop(owner: LifecycleOwner) { repo.appInForeground = false }
+            override fun onStop(owner: LifecycleOwner) {
+                repo.appInForeground = false
+                // режим энергосбережения: без фонового соединения закрываем сокет, когда приложение свёрнуто
+                if (!repo.state.value.settings.keepAlive && calls.session.value == null) repo.disconnect()
+            }
         })
+
+        // служба «BAG на связи» включается и выключается настройкой «Держать соединение в фоне»
+        scope.launch {
+            repo.state.map { it.settings.keepAlive && it.profile != null }.distinctUntilChanged().collect { on ->
+                if (on) ConnectionService.start(this@BagApp) else ConnectionService.stop(this@BagApp)
+            }
+        }
+
+        // быстрый возврат связи при смене сети (Wi‑Fi ↔ мобильная) и после потери интернета
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            var last: Network? = null
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val changed = last != null && last != network
+                    last = network
+                    scope.launch {
+                        val wanted = repo.appInForeground || repo.state.value.settings.keepAlive
+                        if (!wanted) return@launch
+                        val st = repo.connection.value
+                        if (st == ConnState.OFFLINE) repo.connectIfReady()
+                        else if (changed) repo.reconnect()
+                    }
+                }
+            })
+        }
     }
 }

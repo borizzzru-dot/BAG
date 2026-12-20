@@ -227,12 +227,12 @@ fun ChatRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val typingNow = chat.id in typing
                     Text(
-                        if (typingNow) "печатает…" else last?.let { (if (it.fromMe) "Вы: " else "") + it.text } ?: "Нет сообщений",
+                        if (typingNow) "печатает…" else last?.let { (if (it.fromMe) "Вы: " else "") + it.preview() } ?: "Нет сообщений",
                         color = if (typingNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    if (chat.muted) Icon(Icons.Default.NotificationsOff, null, Modifier.size(16.dp).padding(start = 4.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (repo.isMuted(chat)) Icon(Icons.Default.NotificationsOff, null, Modifier.size(16.dp).padding(start = 4.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (chat.pinned) Icon(Icons.Default.PushPin, null, Modifier.size(16.dp).padding(start = 4.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (chat.unread > 0) Badge(Modifier.padding(start = 6.dp)) { Text(chat.unread.toString()) }
                 }
@@ -247,7 +247,7 @@ private fun SearchResults(query: String, modifier: Modifier, onOpenChat: (String
     val state by repo.state.collectAsStateWithLifecycle()
     val q = query.trim().lowercase()
     val people = state.contacts.filter { it.name.lowercase().contains(q) || it.id.contains(q.removePrefix("@")) }
-    val msgs: List<Message> = state.messages.values.flatten().filter { it.text.lowercase().contains(q) }.sortedByDescending { it.time }.take(50)
+    val msgs: List<Message> = state.messages.values.flatten().filter { it.preview().lowercase().contains(q) }.sortedByDescending { it.time }.take(50)
     LazyColumn(modifier.fillMaxSize()) {
         if (people.isNotEmpty()) {
             item { Text("Чаты и контакты", Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
@@ -262,7 +262,7 @@ private fun SearchResults(query: String, modifier: Modifier, onOpenChat: (String
             items(msgs, key = { "m" + it.id }) { m ->
                 Column(Modifier.fillMaxWidth().clickable { onOpenChat(m.chatId) }.padding(16.dp, 8.dp)) {
                     Text(repo.nameOf(m.chatId), fontWeight = FontWeight.SemiBold)
-                    Text(m.text, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(m.preview(), maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 HorizontalDivider()
             }

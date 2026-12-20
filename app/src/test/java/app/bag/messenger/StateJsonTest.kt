@@ -24,6 +24,23 @@ class StateJsonTest {
         assertEquals(s, back)
     }
 
+    @Test fun attachmentsAndMuteSurviveRoundTrip() {
+        val poll = Attachment("poll", extra = """{"q":"Идём?","opts":["да","нет"],"votes":{"a":0}}""")
+        val photo = Attachment("photo", "photo.jpg", "image/jpeg", 1234L, "/data/att/x.jpg")
+        val s = AppState(
+            chats = listOf(Chat("a", muteUntil = 99L, silent = true)),
+            messages = mapOf("a" to listOf(
+                Message("1", "a", false, "", 1L, MsgStatus.DELIVERED, att = poll),
+                Message("2", "a", true, "подпись", 2L, MsgStatus.SENT, att = photo),
+            )),
+            settings = settings.copy(webrtcCalls = false, hideOnline = true, textScale = 1.2f, keepAlive = false),
+        )
+        val back = appStateFromJson(JSONObject(s.toJson().toString()), "d")
+        assertEquals(s, back)
+        assertEquals("Опрос: Идём?", back.messages["a"]!![0].preview())
+        assertEquals("Фото: подпись", back.messages["a"]!![1].preview())
+    }
+
     @Test fun sendingMessagesBecomeFailedAfterRestart() {
         val s = AppState(messages = mapOf("a" to listOf(Message("1", "a", true, "t", 1L, MsgStatus.SENDING))), settings = settings)
         val back = appStateFromJson(JSONObject(s.toJson().toString()), "d")

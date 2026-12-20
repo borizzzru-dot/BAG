@@ -3,6 +3,15 @@
 package app.bag.messenger.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -66,7 +75,8 @@ import app.bag.messenger.ui.more.EditProfileScreen
 import app.bag.messenger.ui.more.AboutScreen
 import app.bag.messenger.ui.more.ProfileScreen
 import app.bag.messenger.ui.more.rememberInstallAction
-import app.bag.messenger.ui.more.SettingsScreen
+import app.bag.messenger.ui.settings.SettingsHomeScreen
+import app.bag.messenger.ui.settings.SettingsSectionScreen
 import app.bag.messenger.ui.onboarding.OnboardingScreen
 import app.bag.messenger.ui.status.StatusesScreen
 import kotlinx.coroutines.delay
@@ -118,23 +128,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             bottomBar = {
-                if (tabs.any { it.route == route }) {
-                    NavigationBar {
-                        tabs.forEach { t ->
-                            NavigationBarItem(
-                                selected = route == t.route,
-                                onClick = {
-                                    nav.navigate(t.route) {
-                                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                        launchSingleTop = true; restoreState = true
-                                    }
-                                },
-                                icon = { Icon(if (route == t.route) t.selected else t.icon, t.label) },
-                                label = { Text(t.label) },
-                            )
-                        }
-                    }
-                }
+                if (tabs.any { it.route == route }) FloatingNavBar(route) { goTab(it) }
             },
         ) { pad ->
             Column(Modifier.padding(pad).consumeWindowInsets(pad)) {
@@ -174,7 +168,12 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                     composable("archive") { ArchiveScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
                     composable("calls") { CallHistoryScreen(onBack = { nav.popBackStack() }) }
                     composable("editprofile") { EditProfileScreen(onBack = { nav.popBackStack() }) }
-                    composable("settings") { SettingsScreen(onBack = null, onAbout = { nav.navigate("about") }) }
+                    composable("settings") {
+                        SettingsHomeScreen(onOpen = { key -> nav.navigate(if (key == "about") "about" else "set/$key") })
+                    }
+                    composable("set/{key}") { e ->
+                        SettingsSectionScreen(e.arguments?.getString("key").orEmpty(), onBack = { nav.popBackStack() }, onEditProfile = { nav.navigate("editprofile") })
+                    }
                 }
             }
         }
@@ -192,6 +191,31 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
         // экран звонка — поверх всего
         AnimatedVisibility(session != null && !minimized) {
             session?.let { CallScreen(it, onMinimize = { minimized = true }) }
+        }
+    }
+}
+
+@Composable
+private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            Modifier.fillMaxWidth(), shape = RoundedCornerShape(32.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp, shadowElevation = 14.dp,
+        ) {
+            Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                tabs.forEach { t ->
+                    val sel = route == t.route
+                    val bg by animateColorAsState(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, label = "tabBg")
+                    val fg by animateColorAsState(if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant, label = "tabFg")
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(26.dp)).background(bg).clickable { onSelect(t.route) }.padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(24.dp), tint = fg)
+                        Text(t.label, fontSize = 11.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+            }
         }
     }
 }

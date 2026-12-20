@@ -29,6 +29,9 @@ class Avatars(private val ctx: Context) {
         _version.value++
     }
 
+    fun sizeBytes(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
+    fun clear() { dir.listFiles()?.forEach { it.delete() }; _version.value++ }
+
     fun base64(id: String): String? =
         file(id).takeIf { it.exists() }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
 

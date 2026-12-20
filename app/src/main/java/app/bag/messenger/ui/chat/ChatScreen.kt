@@ -22,9 +22,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -44,8 +41,45 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.outlined.EmojiEmotions
-import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Poll
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import android.content.Intent
+import android.graphics.BitmapFactory
+import androidx.core.content.FileProvider
+import app.bag.messenger.data.Attachment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -94,13 +128,6 @@ import app.bag.messenger.ui.common.dayOf
 import app.bag.messenger.ui.common.timeText
 import kotlin.math.roundToInt
 
-private val EMOJI = ("😀😃😄😁😆😅😂🤣😊😇🙂😉😍🥰😘😋😎🤩🥳😏😒😞😔😢😭😤😡🤯😱😨🤔🤗🤫😴🙄😬🤝👍👎👏🙌🙏💪👋✌️🤞👌❤️🧡💛💚💙💜🖤💔🔥✨⭐🎉🎁☕🍕🍔🍰🍻🌹🌞🌙⚡🚀💯✅❌❓❗")
-    .let { s -> val out = mutableListOf<String>(); val it = s.codePoints().toArray(); var i = 0
-        while (i < it.size) { val sb = StringBuilder().appendCodePoint(it[i]); i++
-            while (i < it.size && (it[i] == 0xFE0F || it[i] == 0x200D)) { sb.appendCodePoint(it[i]); i++ }
-            out.add(sb.toString()) }
-        out }
-
 @Composable
 fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Unit) {
     val repo = LocalRepo.current
@@ -116,7 +143,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
 
     var text by remember { mutableStateOf("") }
     var reply by remember { mutableStateOf<Message?>(null) }
-    var emoji by remember { mutableStateOf(false) }
+    var attach by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val webrtc = state.settings.webrtcCalls
+    val scale = state.settings.textScale
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
@@ -128,7 +159,22 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     }
     LaunchedEffect(peerId, msgs.size) { repo.markRead(peerId); Notifier.cancelChat(ctx, peerId) }
 
-    val shown = if (searching && query.isNotBlank()) msgs.filter { it.text.contains(query.trim(), ignoreCase = true) } else msgs
+    fun sendAsync(job: () -> Boolean) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { job() }
+            if (!ok) actions.toast("Не удалось отправить: файл больше 2 МБ или недоступен")
+        }
+    }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) { attach = false; sendAsync { repo.sendPhoto(peerId, uri) } }
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { attach = false; sendAsync { repo.sendFile(peerId, uri, "file") } }
+    }
+    val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { attach = false; sendAsync { repo.sendFile(peerId, uri, "music") } }
+    }
+    val shown = if (searching && query.isNotBlank()) msgs.filter { (it.preview() + " " + it.text).contains(query.trim(), ignoreCase = true) } else msgs
     val rev = shown.asReversed()
     val listState = rememberLazyListState()
     LaunchedEffect(msgs.size) { if (!searching) listState.animateScrollToItem(0) }
@@ -159,16 +205,20 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     }
                 },
                 actions = {
-                    if (!self) {
+                    if (!self && webrtc) {
                         IconButton({ actions.startCall(peerId, false) }) { Icon(Icons.Default.Call, "Звонок") }
                         IconButton({ actions.startCall(peerId, true) }) { Icon(Icons.Default.Videocam, "Видеозвонок") }
                     }
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
                         DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem({ Text("Поиск по чату") }, { menu = false; searching = true })
-                            DropdownMenuItem({ Text(if (chat?.muted == true) "Включить уведомления" else "Без звука") }, { menu = false; repo.toggleMute(peerId) })
-                            DropdownMenuItem({ Text("Очистить переписку") }, { menu = false; confirm = "clear" })
+                            DropdownMenuItem(
+                                { Text("Уведомления") },
+                                { menu = false; dialog = "notify" },
+                                leadingIcon = { Icon(if (repo.isMuted(chat)) Icons.Default.NotificationsOff else Icons.Default.Notifications, null) },
+                            )
+                            DropdownMenuItem({ Text("Поиск") }, { menu = false; searching = true }, leadingIcon = { Icon(Icons.Default.Search, null) })
+                            DropdownMenuItem({ Text("Очистить историю") }, { menu = false; confirm = "clear" })
                             DropdownMenuItem({ Text("Удалить чат", color = MaterialTheme.colorScheme.error) }, { menu = false; confirm = "delete" })
                         }
                     }
@@ -187,8 +237,19 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         IconButton({ reply = null }) { Icon(Icons.Default.Close, "Отменить ответ") }
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.Bottom) {
-                    IconButton({ emoji = !emoji }) { Icon(if (emoji) Icons.Outlined.Keyboard else Icons.Outlined.EmojiEmotions, "Эмодзи") }
+                if (attach) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ attach = false }, Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Закрыть", Modifier.size(20.dp)) }
+                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            AttachItem(Icons.Outlined.Image, "Фото") { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                            AttachItem(Icons.Outlined.Description, "Файл") { filePicker.launch(arrayOf("*/*")) }
+                            AttachItem(Icons.Outlined.Poll, "Опрос") { attach = false; dialog = "poll" }
+                            AttachItem(Icons.Outlined.Person, "Контакт") { attach = false; dialog = "contact" }
+                            AttachItem(Icons.Outlined.MusicNote, "Музыка") { musicPicker.launch(arrayOf("audio/*")) }
+                        }
+                    }
+                } else Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.Bottom) {
+                    IconButton({ attach = true }) { Icon(Icons.Outlined.AttachFile, "Прикрепить") }
                     Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.weight(1f)) {
                         Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                             if (text.isEmpty()) Text("Сообщение", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -207,9 +268,6 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         enabled = text.isNotBlank(), modifier = Modifier.size(48.dp),
                     ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить") }
                 }
-                if (emoji) LazyVerticalGrid(GridCells.Fixed(8), Modifier.fillMaxWidth().height(220.dp).padding(horizontal = 8.dp)) {
-                    items(EMOJI) { e -> Text(e, fontSize = 26.sp, modifier = Modifier.clickable { text += e }.padding(6.dp)) }
-                }
             }
         },
     ) { pad ->
@@ -223,10 +281,28 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         Text(dayLabel(m.time), Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Spacer(Modifier.height(if (older != null && older.fromMe != m.fromMe) 8.dp else 2.dp))
-                    Bubble(m, onReply = { reply = m }, onRetry = { repo.retry(m) }, onDelete = { repo.deleteMessage(peerId, m.id) })
+                    Bubble(m, scale, state.contacts.any { it.id == peerId || it.id == contactIdOf(m) }, onReply = { reply = m }, onRetry = { repo.retry(m) }, onDelete = { repo.deleteMessage(peerId, m.id) },
+                        onVote = { opt -> repo.vote(peerId, m.id, opt) }, onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") })
                 }
             }
         }
+    }
+
+    when (dialog) {
+        "notify" -> NotifyDialog(
+            current = when {
+                chat?.muted == true -> "off"
+                (chat?.muteUntil ?: 0L) > System.currentTimeMillis() -> "3h"
+                chat?.silent == true -> "silent"
+                else -> "on"
+            },
+            onPick = { repo.setChatNotify(peerId, it); dialog = null }, onDismiss = { dialog = null },
+        )
+        "poll" -> PollDialog(onDismiss = { dialog = null }, onCreate = { q, o -> repo.sendPoll(peerId, q, o); dialog = null })
+        "contact" -> ContactPickDialog(
+            contacts = state.contacts.filter { it.id != peerId }.map { it.id to it.name },
+            onDismiss = { dialog = null }, onPick = { repo.sendContact(peerId, it); dialog = null },
+        )
     }
 
     confirm?.let { c ->
@@ -235,8 +311,169 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     }
 }
 
+private fun contactIdOf(m: Message): String? {
+    val a = m.att ?: return null
+    if (a.kind != "contact") return null
+    return runCatching { JSONObject(a.extra.orEmpty()).optString("id") }.getOrNull()
+}
+
 @Composable
-private fun Bubble(m: Message, onReply: () -> Unit, onRetry: () -> Unit, onDelete: () -> Unit) {
+private fun AttachItem(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, label, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+        }
+        Text(label, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun NotifyDialog(current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    val items = listOf("on" to "Включить звук", "silent" to "Выключить звук", "3h" to "Отключить на 3 часа", "off" to "Отключить уведомления")
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text("Уведомления") },
+        text = {
+            Column {
+                items.forEach { (k, label) ->
+                    Row(Modifier.fillMaxWidth().clickable { onPick(k) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(current == k, { onPick(k) })
+                        Text(label)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text("Закрыть") } },
+    )
+}
+
+@Composable
+private fun PollDialog(onDismiss: () -> Unit, onCreate: (String, List<String>) -> Unit) {
+    var q by remember { mutableStateOf("") }
+    val opts = remember { mutableStateListOf("", "") }
+    val ok = q.isNotBlank() && opts.count { it.isNotBlank() } >= 2
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text("Новый опрос") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(q, { q = it.take(120) }, label = { Text("Вопрос") }, modifier = Modifier.fillMaxWidth())
+                opts.forEachIndexed { i, v ->
+                    OutlinedTextField(v, { opts[i] = it.take(60) }, label = { Text("Вариант ${i + 1}") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                if (opts.size < 6) TextButton({ opts.add("") }) { Text("Добавить вариант") }
+            }
+        },
+        confirmButton = { TextButton({ onCreate(q.trim(), opts.filter { it.isNotBlank() }) }, enabled = ok) { Text("Отправить") } },
+        dismissButton = { TextButton(onDismiss) { Text("Отмена") } },
+    )
+}
+
+@Composable
+private fun ContactPickDialog(contacts: List<Pair<String, String>>, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text("Отправить контакт") },
+        text = {
+            if (contacts.isEmpty()) Text("В списке контактов пока никого нет")
+            else LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                items(contacts) { (id, name) ->
+                    Row(Modifier.fillMaxWidth().clickable { onPick(id) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(name, id, 40.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column { Text(name, fontWeight = FontWeight.Medium); Text("@$id", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text("Закрыть") } },
+    )
+}
+
+private fun sizeText(b: Long): String = when {
+    b >= 1_000_000 -> "%.1f МБ".format(b / 1_000_000.0)
+    b >= 1000 -> "${b / 1000} КБ"
+    else -> "$b Б"
+}
+
+private fun openAttachment(ctx: android.content.Context, a: Attachment, toast: (String) -> Unit) {
+    val f = a.path?.let { java.io.File(it) }?.takeIf { it.exists() }
+    if (f == null) { toast("Файл недоступен"); return }
+    runCatching {
+        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, a.mime.ifBlank { "*/*" }).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        ctx.startActivity(Intent.createChooser(i, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure { toast("Нет приложения для открытия файла") }
+}
+
+@Composable
+private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit) {
+    val ctx = LocalContext.current
+    val actions = LocalActions.current
+    val repo = LocalRepo.current
+    when (a.kind) {
+        "photo" -> {
+            val bmp = remember(a.path) {
+                a.path?.let { p -> runCatching { BitmapFactory.decodeFile(p, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap() }.getOrNull() }
+            }
+            if (bmp != null) Image(
+                bmp, "Фото", Modifier.width(240.dp).heightIn(max = 320.dp).clip(RoundedCornerShape(12.dp)).clickable { openAttachment(ctx, a, actions.toast) },
+                contentScale = ContentScale.Crop,
+            ) else Text("Фото недоступно", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        "file", "music" -> Row(Modifier.clickable { openAttachment(ctx, a, actions.toast) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(if (a.kind == "music") Icons.Outlined.MusicNote else Icons.Outlined.Description, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onPrimary)
+            }
+            Column(Modifier.padding(start = 10.dp).widthIn(max = 200.dp)) {
+                Text(a.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                Text(if (a.path == null || java.io.File(a.path).exists()) sizeText(a.size) else "файл удалён", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        "contact" -> {
+            val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
+            val id = o?.optString("id").orEmpty()
+            val name = o?.optString("name").orEmpty().ifBlank { id }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(name, id, 44.dp)
+                Column(Modifier.padding(start = 10.dp)) {
+                    Text(name, fontWeight = FontWeight.Medium)
+                    Text("@$id", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (id.isNotEmpty() && id != repo.myId) {
+                if (inContacts) Text("Уже в контактах", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                else TextButton({ onAddContact(id, name) }, contentPadding = PaddingValues(0.dp)) { Text("Добавить в контакты") }
+            }
+        }
+        "poll" -> {
+            val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
+            val opts = o?.optJSONArray("opts")?.let { arr -> List(arr.length()) { arr.getString(it) } }.orEmpty()
+            val votes = o?.optJSONObject("votes")
+            val mine = votes?.optInt(repo.myId.orEmpty(), -1) ?: -1
+            val total = votes?.length() ?: 0
+            Column(Modifier.widthIn(min = 220.dp)) {
+                Text(o?.optString("q").orEmpty(), fontWeight = FontWeight.SemiBold)
+                opts.forEachIndexed { i, label ->
+                    val count = votes?.keys()?.asSequence()?.count { votes.optInt(it, -1) == i } ?: 0
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onVote(i) }.padding(vertical = 4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(mine == i, { onVote(i) }, Modifier.size(32.dp))
+                            Text(label, Modifier.weight(1f))
+                            Text("$count", style = MaterialTheme.typography.labelMedium)
+                        }
+                        LinearProgressIndicator(progress = { if (total == 0) 0f else count / total.toFloat() }, Modifier.fillMaxWidth().padding(start = 32.dp))
+                    }
+                }
+                Text("Голосов: $total", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun Bubble(
+    m: Message, scale: Float, inContacts: Boolean,
+    onReply: () -> Unit, onRetry: () -> Unit, onDelete: () -> Unit,
+    onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit,
+) {
     val clip = LocalClipboardManager.current
     val density = LocalDensity.current
     var menu by remember { mutableStateOf(false) }
@@ -267,7 +504,11 @@ private fun Bubble(m: Message, onReply: () -> Unit, onRetry: () -> Unit, onDelet
                         Text(it, Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Text(m.text, style = MaterialTheme.typography.bodyLarge)
+                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact) }
+                if (m.text.isNotBlank()) {
+                    val st = MaterialTheme.typography.bodyLarge
+                    Text(m.text, style = st.copy(fontSize = st.fontSize * scale, lineHeight = st.lineHeight * scale), modifier = Modifier.padding(top = if (m.att != null) 4.dp else 0.dp))
+                }
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     Text(timeText(m.time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (mine) {
@@ -285,7 +526,7 @@ private fun Bubble(m: Message, onReply: () -> Unit, onRetry: () -> Unit, onDelet
             DropdownMenu(menu, { menu = false }) {
                 if (m.status == MsgStatus.FAILED) DropdownMenuItem({ Text("Повторить отправку") }, { menu = false; onRetry() })
                 else DropdownMenuItem({ Text("Ответить") }, { menu = false; onReply() })
-                DropdownMenuItem({ Text("Копировать") }, { menu = false; clip.setText(AnnotatedString(m.text)) })
+                DropdownMenuItem({ Text("Копировать") }, { menu = false; clip.setText(AnnotatedString(m.text.ifBlank { m.preview() })) })
                 DropdownMenuItem({ Text("Удалить", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
             }
         }
