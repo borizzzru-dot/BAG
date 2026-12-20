@@ -35,6 +35,9 @@ import app.bag.messenger.ui.common.LocalRepo
 import app.bag.messenger.ui.common.LocalUpdater
 import app.bag.messenger.ui.theme.BagTheme
 
+/** Находится ли приложение в окне «картинка в картинке». */
+object PipState { val active = kotlinx.coroutines.flow.MutableStateFlow(false) }
+
 class MainActivity : ComponentActivity() {
     private val openChat = mutableStateOf<String?>(null)
 
@@ -50,6 +53,10 @@ class MainActivity : ComponentActivity() {
                     setTurnScreenOn(sess?.incoming == true && sess.phase == Phase.RINGING)
                 }
             }
+        }
+        lifecycleScope.launch {
+            // при видеозвонке приложение само уходит в окно «картинка в картинке», когда его сворачивают
+            app.calls.session.collect { sess -> updatePip(sess?.video == true) }
         }
         setContent {
             val state by app.repo.state.collectAsStateWithLifecycle()
@@ -77,6 +84,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun pipParams(auto: Boolean): android.app.PictureInPictureParams =
+        android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(9, 16)).apply {
+            if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(auto)
+        }.build()
+
+    private fun updatePip(videoCall: Boolean) {
+        if (Build.VERSION.SDK_INT >= 26) runCatching { setPictureInPictureParams(pipParams(videoCall)) }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val s = (application as BagApp).calls.session.value
+        if (Build.VERSION.SDK_INT in 26..30 && s != null && s.video && s.phase != Phase.RINGING) {
+            runCatching { enterPictureInPictureMode(pipParams(true)) }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        PipState.active.value = isInPictureInPictureMode
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -117,6 +146,7 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null))
                 },
                 toast = { toast(it) },
+                enableCamera = { withPerms(true) { app.calls.enableCamera() } },
             )
         }
     }

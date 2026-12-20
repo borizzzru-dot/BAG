@@ -189,6 +189,26 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
     fun switchCamera() { capturer?.switchCamera(null) }
 
+    /** Включить камеру посреди звонка (в том числе в аудиозвонке): добавляем видеодорожку и пересогласуем соединение. */
+    fun enableCamera() {
+        val s = _session.value ?: return
+        val p = pc ?: return
+        val f = factory ?: return
+        if (s.phase != Phase.ACTIVE) return
+        if (videoTrack != null) { if (!s.camOn) toggleCamera(); return }
+        CallService.start(app, true)   // тип сервиса переднего плана должен включать камеру
+        startCamera(f, p)
+        if (videoTrack == null) { _lastEnded.value = "Камера недоступна"; return }
+        _session.value = s.copy(video = true, camOn = true)
+        updateProximity()
+        p.createOffer(object : SdpAdapter() {
+            override fun onCreateSuccess(d: SessionDescription) {
+                p.setLocalDescription(SdpAdapter(), d)
+                repo.sendCall(JSONObject().put("type", "call-sdp").put("to", s.peerId).put("sdpType", "offer").put("sdp", d.description))
+            }
+        }, MediaConstraints())
+    }
+
     @Suppress("DEPRECATION")
     fun toggleSpeaker() {
         val s = _session.value ?: return
@@ -429,7 +449,11 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
         override fun onTrack(t: RtpTransceiver) {
             val tr = t.receiver.track()
-            if (tr is VideoTrack) _remoteVideo.value = tr
+            if (tr is VideoTrack) {
+                _remoteVideo.value = tr
+                // собеседник включил камеру в аудиозвонке — переходим в видеорежим
+                scope.launch { _session.value?.let { if (!it.video) { _session.value = it.copy(video = true, camOn = false); updateProximity() } } }
+            }
         }
 
         override fun onSignalingChange(s: PeerConnection.SignalingState) {}

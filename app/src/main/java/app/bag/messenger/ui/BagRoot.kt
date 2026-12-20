@@ -15,6 +15,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -109,8 +114,11 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
     val session by calls.session.collectAsStateWithLifecycle()
     var minimized by remember { mutableStateOf(false) }
     val ended by calls.lastEnded.collectAsStateWithLifecycle()
+    val remoteVideo by calls.remoteVideo.collectAsStateWithLifecycle()
+    val pip by app.bag.messenger.PipState.active.collectAsStateWithLifecycle()
 
     LaunchedEffect(session == null) { if (session != null) minimized = false }
+    LaunchedEffect(pip) { if (pip) minimized = false }
     LaunchedEffect(ended) { ended?.let { actions.toast(it); calls.consumeEnded() } }
     LaunchedEffect(openChat) { if (openChat != null) { nav.navigate("chat/$openChat") { launchSingleTop = true }; onChatOpened() } }
 
@@ -136,7 +144,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
             Column(Modifier.padding(pad).consumeWindowInsets(pad)) {
                 // плашка «идёт звонок» поверх интерфейса, если звонок свёрнут
                 val s = session
-                AnimatedVisibility(s != null && minimized) {
+                AnimatedVisibility(s != null && minimized && !(s.video && remoteVideo != null)) {
                     if (s != null) ActiveCallBar(s.peerId, s.startedAt, s.phase) { minimized = false }
                 }
                 NavHost(nav, startDestination = "chats", modifier = Modifier.weight(1f)) {
@@ -190,6 +198,12 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
             )
         }
 
+        // свёрнутый видеозвонок: маленькое окно собеседника поверх любого экрана, его можно двигать
+        val sv = session
+        if (sv != null && sv.video && remoteVideo != null && minimized) {
+            FloatingCallWindow(remoteVideo, calls.eglBase) { minimized = false }
+        }
+
         // экран звонка — поверх всего
         AnimatedVisibility(session != null && !minimized) {
             session?.let { CallScreen(it, onMinimize = { minimized = true }) }
@@ -220,6 +234,34 @@ private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FloatingCallWindow(track: org.webrtc.VideoTrack?, egl: org.webrtc.EglBase, onOpen: () -> Unit) {
+    var drag by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var area by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var win by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    Box(Modifier.fillMaxSize().onSizeChanged { area = it }) {
+        Box(
+            Modifier.align(Alignment.TopEnd)
+                .offset { androidx.compose.ui.unit.IntOffset(drag.x.toInt(), drag.y.toInt()) }
+                .statusBarsPadding().padding(12.dp)
+                .size(width = 120.dp, height = 170.dp)
+                .onSizeChanged { win = it }
+                .clip(RoundedCornerShape(18.dp)).background(Color.Black)
+                .pointerInput(Unit) {
+                    detectDragGestures { change, amount ->
+                        change.consume()
+                        val maxX = (area.width - win.width).coerceAtLeast(0).toFloat()
+                        val maxY = (area.height - win.height).coerceAtLeast(0).toFloat()
+                        drag = androidx.compose.ui.geometry.Offset((drag.x + amount.x).coerceIn(-maxX, 0f), (drag.y + amount.y).coerceIn(0f, maxY))
+                    }
+                }
+                .pointerInput(Unit) { detectTapGestures { onOpen() } },
+        ) {
+            app.bag.messenger.ui.call.VideoView(track, egl, mirror = false, Modifier.fillMaxSize())
         }
     }
 }

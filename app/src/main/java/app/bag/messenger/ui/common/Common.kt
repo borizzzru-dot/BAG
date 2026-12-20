@@ -49,6 +49,7 @@ class Actions(
     val requestNotifications: () -> Unit,
     val share: (String) -> Unit,
     val toast: (String) -> Unit,
+    val enableCamera: () -> Unit,
 )
 val LocalActions = compositionLocalOf<Actions> { error("no actions") }
 

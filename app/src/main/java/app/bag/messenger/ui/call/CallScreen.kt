@@ -104,7 +104,16 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         hostView.keepScreenOn = true // экран не гаснет во время звонка
         onDispose { hostView.keepScreenOn = false }
     }
+    val pip by app.bag.messenger.PipState.active.collectAsStateWithLifecycle()
     val videoShown = s.video && remote != null
+    if (pip) {
+        // маленькое окно поверх других приложений: только собеседник
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            if (videoShown) VideoView(remote, calls.eglBase, mirror = false, Modifier.fillMaxSize())
+            else Avatar(name, s.peerId, 72.dp)
+        }
+        return
+    }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var remoteAspect by remember { mutableFloatStateOf(0f) }
     var drag by remember { mutableStateOf(Offset.Zero) }
@@ -171,8 +180,13 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     Toggle(if (s.micOn) Icons.Default.Mic else Icons.Default.MicOff, "Микрофон", !s.micOn) { calls.toggleMic() }
                     if (s.video) {
-                        Toggle(if (s.camOn) Icons.Default.Videocam else Icons.Default.VideocamOff, "Камера", !s.camOn) { calls.toggleCamera() }
-                        Toggle(Icons.Default.Cameraswitch, "Переключить камеру", false) { calls.switchCamera() }
+                        Toggle(if (s.camOn && local != null) Icons.Default.Videocam else Icons.Default.VideocamOff, "Камера", !(s.camOn && local != null)) {
+                            if (local == null) actions.enableCamera() else calls.toggleCamera()
+                        }
+                        if (local != null) Toggle(Icons.Default.Cameraswitch, "Переключить камеру", false) { calls.switchCamera() }
+                    } else if (s.phase == Phase.ACTIVE) {
+                        // аудиозвонок: камеру можно включить в любой момент — звонок станет видеозвонком
+                        Toggle(Icons.Default.Videocam, "Включить камеру", false) { actions.enableCamera() }
                     }
                     Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, "Громкая связь", s.speakerOn) { calls.toggleSpeaker() }
                     RoundButton(Icons.Default.CallEnd, "Завершить", Red) { calls.hangUp() }
