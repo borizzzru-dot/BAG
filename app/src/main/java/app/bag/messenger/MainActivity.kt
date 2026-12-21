@@ -27,6 +27,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import app.bag.messenger.call.Phase
 import app.bag.messenger.data.ThemeMode
+import app.bag.messenger.ui.theme.resolveTheme
 import app.bag.messenger.ui.BagRoot
 import app.bag.messenger.ui.common.Actions
 import app.bag.messenger.ui.common.LocalActions
@@ -63,7 +64,7 @@ class MainActivity : ComponentActivity() {
             val night by androidx.compose.runtime.produceState(isNightNow()) {
                 while (true) { value = isNightNow(); kotlinx.coroutines.delay(60_000) }
             }
-            val (themeKey, dark) = app.bag.messenger.ui.theme.resolveTheme(state.settings, isSystemInDarkTheme(), night)
+            val (themeKey, dark) = resolveTheme(state.settings, isSystemInDarkTheme(), night)
             DisposableEffect(dark) {
                 val transparent = android.graphics.Color.TRANSPARENT
                 enableEdgeToEdge(
