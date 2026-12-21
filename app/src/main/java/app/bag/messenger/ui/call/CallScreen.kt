@@ -66,7 +66,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -157,7 +157,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     Box(
                         Modifier.fillMaxSize().background(Color.Black).onSizeChanged { box = it }
                             .pointerInput(Unit) {
-                                androidx.compose.foundation.gestures.detectTransformGestures { _, p, z, _ ->
+                                detectTransformGestures { _, p, z, _ ->
                                     zoom = (zoom * z).coerceIn(1f, 5f)
                                     val mx = box.width * (zoom - 1f) / 2f
                                     val my = box.height * (zoom - 1f) / 2f

@@ -279,7 +279,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val cfg = repo.state.value.settings
         runCatching {
             val mpm = app.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            val proj = mpm.getMediaProjection(code, data)
+            val proj = mpm.getMediaProjection(code, data) ?: error("нет MediaProjection")
             // обязательно до создания виртуального дисплея (Android 14+)
             proj.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() { scope.launch { stopScreenShare() } }
