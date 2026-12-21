@@ -1,0 +1,42 @@
+name: Desktop (Windows)
+
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'server/server.js', '.github/workflows/desktop.yml']
+  pull_request:
+    paths: ['desktop/**', 'server/server.js']
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - run: (cd ../server && npm ci --omit=dev)
+      - run: npm ci
+      - name: Протокол и шифрование (совместимость с Android, настоящий сервер)
+        run: npm test
+      - name: Интерфейс и звонок в настоящем Electron
+        run: |
+          sudo apt-get update -y && sudo apt-get install -y xvfb libnss3 libgtk-3-0t64 libasound2t64 libgbm1 || true
+          xvfb-run -a npm run test:ui
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    defaults: { run: { working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - run: npm ci
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BAG-Windows
+          path: |
+            desktop/release/BAG-Windows-*.exe

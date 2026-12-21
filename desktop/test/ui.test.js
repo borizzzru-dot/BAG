@@ -1,0 +1,72 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+const { launch } = createRequire(import.meta.url)('./smoke.cjs');
+
+const PORT = 19000 + Math.floor(Math.random() * 500);
+let srv; const apps = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+before(async () => {
+  srv = spawn(process.execPath, ['server.js'], { cwd: new URL('../../server/', import.meta.url), env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', USERS_FILE: join(mkdtempSync(join(tmpdir(), 'bag-')), 'u.json') }, stdio: 'ignore' });
+  for (let i = 0; i < 40; i++) { try { if ((await fetch(`http://127.0.0.1:${PORT}/health`)).ok) break; } catch {} await sleep(200); }
+});
+after(() => { apps.forEach((a) => a.kill()); srv?.kill(); });
+
+async function newApp(n, name, id) {
+  const a = await launch(9300 + n + Math.floor(Math.random() * 50) * 10, mkdtempSync(join(tmpdir(), 'bagui-')));
+  apps.push(a);
+  await a.until(`!!document.querySelector('.onb')`);
+  await a.ev(`(()=>{const i=document.querySelectorAll('.onb input');i[0].value='ws://127.0.0.1:${PORT}';i[1].value=${JSON.stringify(name)};i[2].value='${id}';document.querySelector('.onb .btn.primary').click();})()`);
+  await a.until(`!!document.querySelector('.app') && document.querySelector('.conn')?.textContent==='в сети'`, 20000);
+  return a;
+}
+
+test('регистрация в интерфейсе, чат и обмен сообщениями между двумя окнами', async () => {
+  const a = await newApp(1, 'Алиса', 'ui_alice'), b = await newApp(2, 'Боб', 'ui_bob');
+  // Алиса ищет Боба по ID и пишет
+  await a.ev(`(()=>{const s=document.querySelector('.search input');s.value='ui_bob';s.dispatchEvent(new Event('input'));})()`);
+  await a.until(`!!document.querySelector('.chat-i')`);
+  await a.ev(`document.querySelector('.chat-i').click()`);
+  await a.until(`!!document.querySelector('.composer textarea')`);
+  await a.until(`document.querySelector('.chat-h b')?.textContent==='Боб'`);
+  await a.ev(`(()=>{const t=document.querySelector('.composer textarea');t.value='Привет из окна Алисы';t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()`);
+  await b.until(`[...document.querySelectorAll('.chat-i .prev')].some(e=>e.textContent.includes('Привет из окна Алисы'))`);
+  await b.ev(`document.querySelector('.chat-i').click()`);
+  await b.until(`[...document.querySelectorAll('.msg .txt')].some(e=>e.textContent==='Привет из окна Алисы')`);
+  await b.ev(`(()=>{const t=document.querySelector('.composer textarea');t.value='Ответ Боба';t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()`);
+  await a.until(`[...document.querySelectorAll('.msg .txt')].some(e=>e.textContent==='Ответ Боба')`);
+  await a.until(`document.querySelector('.msg.me .st.delivered')`);
+});
+
+test('видеозвонок между двумя окнами Electron: соединение, показ экрана, завершение', async () => {
+  const [a, b] = apps; // окна из прошлого теста
+  await b.ev(`window.__ended=[];__bag.calls.on('ended',(...x)=>__ended.push(String(x[0])+'/'+x[1]));window.addEventListener('error',e=>__ended.push('ERR '+e.message));window.addEventListener('unhandledrejection',e=>__ended.push('REJ '+(e.reason&&e.reason.stack||e.reason)));__bag.calls.on('session',s=>__ended.push('S:'+(s?s.phase+'/'+s.ice:'null')))`);
+  await a.ev(`window.__ended=[];__bag.calls.on('session',s=>__ended.push('S:'+(s?s.phase+'/'+s.ice:'null')));__bag.calls.on('ended',(...x)=>__ended.push(String(x[0])+'/'+x[1]));window.addEventListener('error',e=>__ended.push('ERR '+e.message));window.addEventListener('unhandledrejection',e=>__ended.push('REJ '+(e.reason&&e.reason.message||e.reason)));`);
+  await a.ev(`document.querySelector('.chat-h .ibtn[title="Видеозвонок"]').click()`);
+  try { await b.until(`!!document.querySelector('.incoming')`, 15000); }
+  catch (e) { console.log('A session', await a.ev(`JSON.stringify(__bag.calls.s)+' conn='+__bag.client.conn+' ended='+JSON.stringify(__ended)`), '\nB session', await b.ev(`JSON.stringify(__bag.calls.s)+' conn='+__bag.client.conn`)); throw e; }
+  await b.ev(`[...document.querySelectorAll('.incoming .btn')].find(x=>x.textContent.startsWith('Ответить')).click()`);
+  try { await a.until(`!!document.querySelector('.call') && /\\d\\d:\\d\\d/.test(document.querySelector('.call .top span')?.textContent||'')`, 30000); }
+  catch (e) { for (const [n, x] of [['A', a], ['B', b]]) console.log(n, await x.ev(`JSON.stringify(__bag.calls.s)+' pc='+(__bag.calls.pc&&__bag.calls.pc.iceConnectionState+'/'+__bag.calls.pc.connectionState+'/'+__bag.calls.pc.signalingState)+' ended='+JSON.stringify(window.__ended||null)`)); throw e; }
+  await b.until(`!!document.querySelector('.call') && /\\d\\d:\\d\\d/.test(document.querySelector('.call .top span')?.textContent||'')`, 30000);
+  // у обоих пошёл поток видео
+  await a.until(`(()=>{const v=document.querySelector('.call video.remote');return v&&v.srcObject&&v.videoWidth>0})()`, 20000);
+  await b.until(`(()=>{const v=document.querySelector('.call video.remote');return v&&v.srcObject&&v.videoWidth>0})()`, 20000);
+  // выключение микрофона
+  await a.ev(`document.querySelector('.call .cbtn[title="Микрофон"]').click()`);
+  await a.until(`document.querySelector('.call .cbtn[title="Микрофон"]').classList.contains('off')`);
+  // показ экрана со звуком системы с выбором из списка
+  await a.ev(`document.querySelector('.call .cbtn[title="Показать экран"]').click()`);
+  await a.until(`!!document.querySelector('.shot')`);
+  await a.ev(`[...document.querySelectorAll('.dlg .btn.primary')].pop().click()`);
+  await a.until(`/Вы показываете экран/.test(document.querySelector('.call .share-badge')?.textContent||'') && getComputedStyle(document.querySelector('.call .share-badge')).display!=='none'`, 20000);
+  await b.until(`document.querySelector('.call.sharing-view')`, 15000);
+  await a.ev(`document.querySelector('.call .cbtn[title="Остановить показ экрана"]').click()`);
+  await b.until(`!document.querySelector('.call.sharing-view')`, 15000);
+  await a.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
+  await a.until(`!document.querySelector('.call')`); await b.until(`!document.querySelector('.call')`, 10000);
+});

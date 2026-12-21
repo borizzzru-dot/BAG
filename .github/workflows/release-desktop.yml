@@ -1,0 +1,35 @@
+name: Release Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'Тег, например win-v0.1.0 (версия должна совпадать с desktop/package.json)', required: true }
+      notes: { description: 'Описание релиза', required: false, default: '' }
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - name: Проверка версии
+        shell: bash
+        run: |
+          V=$(node -p "require('./package.json').version")
+          [ "win-v$V" = "${{ inputs.tag }}" ] || { echo "Тег ${{ inputs.tag }} не совпадает с версией $V"; exit 1; }
+      - run: npm ci --omit=dev
+        working-directory: server
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: BAG для Windows ${{ inputs.tag }}
+          body: ${{ inputs.notes }}
+          files: desktop/release/BAG-Windows-*.exe

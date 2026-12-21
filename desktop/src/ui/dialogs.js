@@ -1,0 +1,187 @@
+import { h, clear, avatar, fmtLastSeen, fmtSize } from './util.js';
+import { ico } from './icons.js';
+import { ctx, savePrefs, applyTheme, toast, errText, open } from './ctx.js';
+
+export function modal(title, body, { cls = '', buttons = [], onClose } = {}) {
+  const close = () => { ov.remove(); document.removeEventListener('keydown', esc, true); onClose?.(); };
+  const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  const f = buttons.length ? h('div', { class: 'dlg-f' }, buttons.map((b) => h('button', { class: 'btn ' + (b.cls || ''), onclick: async () => { if ((await b.onclick?.(close)) !== false && !b.keep) close(); } }, b.label))) : null;
+  const ov = h('div', { class: 'ov', onmousedown: (e) => { if (e.target === ov) close(); } },
+    h('div', { class: 'dlg ' + cls }, h('div', { class: 'dlg-h' }, h('h2', null, title), h('button', { class: 'ibtn', onclick: close, title: 'Закрыть' }, ico('x'))), h('div', { class: 'dlg-b' }, body), f));
+  document.body.append(ov); document.addEventListener('keydown', esc, true);
+  return { close, el: ov };
+}
+export const confirmBox = (title, text, okLabel = 'Да', danger = false) => new Promise((res) => {
+  let done = false; const fin = (v) => { if (!done) { done = true; res(v); } };
+  modal(title, h('p', null, text), { cls: 'sm', onClose: () => fin(false), buttons: [{ label: 'Отмена' }, { label: okLabel, cls: danger ? 'danger' : 'primary', onclick: () => fin(true) }] });
+});
+const sw = (checked, onchange) => h('label', { class: 'sw' }, h('input', { type: 'checkbox', checked, onchange: (e) => onchange(e.target.checked) }), h('i'));
+const setrow = (title, sub, control) => h('div', { class: 'setrow' }, h('div', null, title, sub && h('small', null, sub)), control);
+
+async function deviceLists() {
+  let list = await navigator.mediaDevices.enumerateDevices();
+  if (list.some((d) => d.kind !== 'videoinput' && !d.label)) { // без разрешения Chromium не отдаёт названия
+    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop()); list = await navigator.mediaDevices.enumerateDevices(); } catch {}
+  }
+  const by = (k) => list.filter((d) => d.kind === k && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
+  return { mic: by('audioinput'), cam: by('videoinput'), spk: by('audiooutput') };
+}
+function devSelect(label, items, key, onchange) {
+  const sel = h('select', { class: 'inp', onchange: (e) => { ctx.prefs[key] = e.target.value; savePrefs(); onchange?.(e.target.value); } },
+    h('option', { value: '' }, 'По умолчанию (системное)'), items.map((d, i) => h('option', { value: d.deviceId, selected: ctx.prefs[key] === d.deviceId }, d.label || `${label} ${i + 1}`)));
+  return h('label', { class: 'field' }, h('span', null, label), sel);
+}
+
+export async function openSettings(tab = 'profile') {
+  const c = ctx.client, st = c.state;
+  const pane = h('div', { class: 'pane' });
+  const tabs = [['profile', 'Профиль'], ['devices', 'Устройства'], ['calls', 'Звонки и звук'], ['notify', 'Уведомления'], ['privacy', 'Приватность'], ['look', 'Оформление'], ['about', 'О программе']];
+  const nav = h('nav');
+  let cleanup = null; let m;
+  const show = async (t) => {
+    cleanup?.(); cleanup = null;
+    [...nav.children].forEach((b) => b.classList.toggle('on', b.dataset.t === t));
+    clear(pane); await panes[t](pane, (f) => { cleanup = f; });
+  };
+  tabs.forEach(([k, l]) => nav.append(h('button', { dataset: { t: k }, onclick: () => show(k) }, l)));
+  m = modal('Настройки', h('div', { class: 'set', style: { margin: '0 -20px' } }, nav, pane), { cls: 'lg', onClose: () => cleanup?.() });
+  const panes = {
+    async profile(p) {
+      const name = h('input', { class: 'inp', value: st.profile.name, maxLength: 40 });
+      p.append(h('div', { class: 'row', style: { margin: '10px 0' } }, avatar(st.profile.id, st.profile.name, 56), h('div', null, h('b', null, st.profile.name), h('div', { class: 'hint sel' }, 'ID: ' + st.profile.id))),
+        h('label', { class: 'field' }, h('span', null, 'Имя (видят собеседники)'), name),
+        h('button', { class: 'btn primary', onclick: () => { const v = name.value.trim(); if (!v) return; c.setName(v); toast('Имя сохранено'); } }, 'Сохранить'),
+        h('p', { class: 'hint' }, 'Один аккаунт работает на Android и Windows: переписка, контакты и ключи шифрования синхронизируются между устройствами.'));
+    },
+    async devices(p, reg) {
+      const list = h('div'); const codeBox = h('div');
+      const drawList = () => { clear(list); if (!c.devices.length) list.append(h('p', { class: 'hint' }, 'Загрузка…'));
+        c.devices.forEach((d) => list.append(h('div', { class: 'dev' }, h('i', { class: 'dot2' + (d.online ? ' on' : '') }), h('div', { class: 'grow' }, h('b', null, d.name || 'Устройство', d.current ? ' (это устройство)' : ''), h('div', { class: 'hint' }, d.online ? 'в сети' : 'был(а) ' + fmtLastSeen(d.seen))),
+          !d.current && h('button', { class: 'btn', onclick: async () => { if (await confirmBox('Отключить устройство?', `«${d.name}» потеряет доступ к аккаунту и выйдет из BAG.`, 'Отключить', true)) c.revokeDevice(d.id); } }, 'Отключить')))); };
+      const off = c.on('devices', drawList); reg(() => { off(); stopCode(); }); c.refreshDevices(); drawList();
+      let code = null, tmr = null;
+      function stopCode() { clearInterval(tmr); if (code) { c.cancelLinkCode(code); code = null; } }
+      const gen = h('button', { class: 'btn primary', onclick: async () => {
+        gen.disabled = true; stopCode(); clear(codeBox);
+        const cd = await c.createLinkCode(); gen.disabled = false;
+        if (!cd) { codeBox.append(h('div', { class: 'err' }, 'Не удалось создать код. Проверьте соединение с сервером')); return; }
+        code = cd; const left = h('span'); const until = Date.now() + 10 * 60000;
+        const tick = () => { const s = Math.max(0, Math.round((until - Date.now()) / 1000)); left.textContent = `Действует ещё ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; if (!s) { clearInterval(tmr); clear(codeBox); code = null; } };
+        tick(); tmr = setInterval(tick, 1000);
+        codeBox.append(h('div', { class: 'big-code' }, cd), h('div', { class: 'row' }, left, h('div', { class: 'grow' }), h('button', { class: 'btn', onclick: () => navigator.clipboard.writeText(cd).then(() => toast('Код скопирован')) }, 'Копировать'), h('button', { class: 'btn', onclick: () => { stopCode(); clear(codeBox); } }, 'Отменить')),
+          h('p', { class: 'hint' }, 'На другом устройстве: «Уже есть аккаунт» → введите код. Код одноразовый. Он передаёт ключ шифрования, поэтому не показывайте его посторонним.'));
+      } }, 'Подключить новое устройство');
+      p.append(h('p', { class: 'hint' }, 'До 5 устройств на аккаунт. Сообщения и контакты видны на всех.'), list, h('div', { style: { marginTop: '14px' } }, gen), codeBox);
+    },
+    async calls(p, reg) {
+      const dev = await deviceLists();
+      const meter = h('i'); let stream = null, raf = 0, ctxA = null;
+      const stopTest = () => { cancelAnimationFrame(raf); stream?.getTracks().forEach((t) => t.stop()); stream = null; try { ctxA?.close(); } catch {} ctxA = null; meter.style.width = '0'; };
+      reg(stopTest);
+      const testBtn = h('button', { class: 'btn', onclick: async () => {
+        if (stream) { stopTest(); testBtn.textContent = 'Проверить микрофон'; return; }
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: ctx.prefs.mic ? { exact: ctx.prefs.mic } : undefined, echoCancellation: ctx.prefs.aec, noiseSuppression: ctx.prefs.ns, autoGainControl: ctx.prefs.agc } });
+          ctxA = new AudioContext(); const an = ctxA.createAnalyser(); an.fftSize = 512; ctxA.createMediaStreamSource(stream).connect(an); const buf = new Uint8Array(an.fftSize);
+          const loop = () => { an.getByteTimeDomainData(buf); let mx = 0; for (const v of buf) mx = Math.max(mx, Math.abs(v - 128)); meter.style.width = Math.min(100, mx / 90 * 100) + '%'; raf = requestAnimationFrame(loop); }; loop();
+          testBtn.textContent = 'Остановить проверку';
+        } catch { toast('Микрофон недоступен. Проверьте разрешения Windows'); }
+      } }, 'Проверить микрофон');
+      const spkTest = h('button', { class: 'btn', onclick: async () => {
+        const a = new AudioContext(); if (ctx.prefs.spk && a.setSinkId) await a.setSinkId(ctx.prefs.spk).catch(() => {});
+        const o = a.createOscillator(), g = a.createGain(); o.frequency.value = 660; g.gain.value = 0.15; o.connect(g).connect(a.destination); o.start(); setTimeout(() => { o.stop(); a.close(); }, 700);
+      } }, 'Проверить динамик');
+      const live = (k) => (v) => { ctx.prefs[k] = v; savePrefs(); };
+      p.append(devSelect('Микрофон', dev.mic, 'mic', (v) => ctx.calls?.s && ctx.calls.switchMic(v).catch(() => toast('Не удалось переключить микрофон'))),
+        devSelect('Динамики / наушники', dev.spk, 'spk', () => window.dispatchEvent(new Event('bag-sink'))),
+        devSelect('Камера', dev.cam, 'cam', (v) => ctx.calls?.s && ctx.calls.switchCam(v)),
+        h('div', { class: 'row' }, testBtn, spkTest), h('div', { class: 'meter', style: { margin: '10px 0 4px' } }, meter),
+        h('h3', null, 'Обработка голоса'),
+        setrow('Подавление эха', 'Встроенное в Chromium (WebRTC AEC3). Не даёт собеседнику слышать самого себя', sw(ctx.prefs.aec, live('aec'))),
+        setrow('Шумоподавление', 'WebRTC Noise Suppression: клавиатура, вентилятор, фон', sw(ctx.prefs.ns, live('ns'))),
+        setrow('Автоусиление микрофона', 'Выравнивает громкость голоса', sw(ctx.prefs.agc, live('agc'))),
+        h('p', { class: 'hint' }, 'Изменения применяются к следующему звонку. Лучшее качество без эха — в наушниках.'),
+        h('h3', null, 'Показ экрана'),
+        h('label', { class: 'field' }, h('span', null, 'Качество'), h('select', { class: 'inp', onchange: (e) => live('shareRes')(e.target.value) }, [['720', '720p'], ['1080', '1080p'], ['native', 'Исходное разрешение']].map(([v, l]) => h('option', { value: v, selected: ctx.prefs.shareRes === v }, l)))),
+        h('label', { class: 'field' }, h('span', null, 'Частота кадров'), h('select', { class: 'inp', onchange: (e) => live('shareFps')(Number(e.target.value)) }, [15, 30, 60].map((v) => h('option', { value: v, selected: Number(ctx.prefs.shareFps) === v }, v + ' к/с')))),
+        setrow('Передавать звук компьютера', 'Системный звук без звука самого звонка (через WASAPI loopback)', sw(ctx.prefs.shareAudio, live('shareAudio'))));
+    },
+    async notify(p) {
+      const pr = await ctx.native.prefsGet();
+      p.append(setrow('Уведомления о сообщениях', null, sw(st.settings.notify, (v) => { st.settings.notify = v; c.changed(); })),
+        setrow('Показывать текст в уведомлениях', 'Выключите — будет только «Новое сообщение»', sw(st.settings.preview, (v) => { st.settings.preview = v; c.changed(); })),
+        setrow('Сворачивать в трей при закрытии', 'Чтобы звонки и сообщения приходили, пока окно закрыто', sw(pr.closeToTray, (v) => ctx.native.prefsSet({ closeToTray: v }))),
+        setrow('Запускать вместе с Windows', 'Окно откроется свёрнутым в трей', sw(pr.autostart, (v) => ctx.native.prefsSet({ autostart: v }))));
+    },
+    async privacy(p) {
+      p.append(setrow('Скрыть статус «в сети»', 'Собеседники не увидят, когда вы онлайн', sw(st.settings.hideOnline, (v) => c.setHideOnline(v))),
+        setrow('Отчёты о доставке', 'Собеседник видит двойную галочку, когда сообщение доставлено', sw(st.settings.sendReceipts, (v) => { st.settings.sendReceipts = v; c.changed(); })),
+        h('p', { class: 'hint' }, 'Сообщения, вложения и сигналы звонков шифруются на вашем устройстве (ECDH P-256 + AES-256-GCM); сервер видит только адресата и размер. Аудио и видео звонков идут напрямую между устройствами (или через ваш TURN-сервер) и шифруются WebRTC. Ключи не защищены прямой секретностью — как и в Android-версии. Сверяйте «номер безопасности» в карточке контакта.'),
+        h('p', { class: 'hint' }, 'Закрытый ключ хранится на этом компьютере в зашифрованном виде (Windows DPAPI: расшифровать может только ваша учётная запись Windows). История переписки лежит в профиле приложения без отдельного шифрования.'));
+    },
+    async look(p) {
+      p.append(h('label', { class: 'field' }, h('span', null, 'Тема'), h('select', { class: 'inp', onchange: (e) => { ctx.prefs.theme = e.target.value; savePrefs(); applyTheme(); } }, [['auto', 'Как в системе'], ['light', 'Светлая'], ['dark', 'Тёмная']].map(([v, l]) => h('option', { value: v, selected: ctx.prefs.theme === v }, l)))));
+    },
+    async about(p) {
+      const inf = await ctx.native.info();
+      const upd = h('div', { class: 'hint' });
+      p.append(h('h3', null, 'BAG для Windows ' + inf.version), h('p', { class: 'hint' }, `Electron ${inf.electron} · Chromium ${inf.chrome}${inf.portable ? ' · портативная версия' : ''}`), h('p', { class: 'hint' }, 'Сервер: ' + st.serverUrl),
+        h('button', { class: 'btn', onclick: async () => { upd.textContent = 'Проверяю…'; const r = await ctx.native.checkUpdate(); if (!r) upd.textContent = 'Не удалось проверить или версий для Windows ещё нет.'; else if (cmpVer(r.version, inf.version) > 0) { clear(upd); upd.append(`Доступна версия ${r.version}. `, h('a', { href: '#', class: 'lnk', onclick: (e) => { e.preventDefault(); open(r.url); } }, 'Скачать')); } else upd.textContent = 'У вас последняя версия.'; } }, 'Проверить обновления'), upd,
+        h('h3', null, 'Лицензии'), h('p', { class: 'hint' }, 'Электрон и Chromium (MIT, BSD-3-Clause и др.), WebRTC — BSD-3-Clause, шумо- и эхоподавление — встроенные модули WebRTC (BSD-3-Clause). Программа распространяется без нарушения лицензий компонентов; полный перечень — в файле LICENSES.chromium.html рядом с программой.'),
+        h('h3', null, 'Аккаунт'), h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox('Выйти из аккаунта?', 'Переписка и ключ будут удалены с этого компьютера. Вернуться можно по коду с другого вашего устройства — но история до этого момента останется только там.', 'Выйти', true)) { m.close(); ctx.logout(); } } }, 'Выйти из аккаунта на этом компьютере'));
+    },
+  };
+  show(tab);
+}
+export function cmpVer(a, b) { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; }
+
+export async function openInfo(peer) {
+  const c = ctx.client, st = c.state, ct = st.contacts.find((x) => x.id === peer), self = peer === c.me;
+  const body = h('div');
+  const draw = async () => {
+    clear(body);
+    body.append(h('div', { class: 'row', style: { margin: '6px 0 12px' } }, avatar(peer, c.nameOf(peer), 64), h('div', null, h('b', { style: { fontSize: '18px' } }, c.nameOf(peer)), h('div', { class: 'hint sel' }, self ? 'Ваши заметки синхронизируются между устройствами' : 'ID: ' + peer))));
+    if (self) return;
+    const cc = st.contacts.find((x) => x.id === peer);
+    if (cc?.keyChanged) body.append(h('div', { class: 'warn' }, h('b', null, 'Ключ шифрования собеседника изменился. '), 'Возможно, он переустановил приложение — а возможно, кто-то подменяет ключ. Сверьте номер безопасности лично или по другому каналу.', h('div', { style: { marginTop: '8px' } }, h('button', { class: 'btn', onclick: async () => { c.acceptNewKey(peer); draw(); } }, 'Принять новый ключ'))));
+    const sn = await c.safetyNumber(peer);
+    body.append(h('h3', null, 'Номер безопасности'), sn ? h('div', { class: 'safety' }, sn) : h('p', { class: 'hint' }, 'Появится после первого обмена ключами.'), h('p', { class: 'hint' }, 'Он должен совпадать у вас и у собеседника (в Android: профиль контакта → номер безопасности).'));
+  };
+  draw();
+  modal('Контакт', body, { cls: 'sm', buttons: self ? [] : [
+    { label: 'Очистить историю', onclick: async () => { if (await confirmBox('Очистить историю?', 'Сообщения удалятся только на этом устройстве.', 'Очистить', true)) { c.clearChat(peer); } return false; }, keep: true },
+    { label: 'Удалить чат', cls: 'danger', onclick: async (close) => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(peer); if (ctx.openChat === peer) ctx.closeChat(); close(); } return false; }, keep: true },
+  ] });
+}
+
+export function openPollDialog(peer) {
+  const q = h('input', { class: 'inp', placeholder: 'Вопрос', maxLength: 200 });
+  const opts = h('div'); const add = () => opts.append(h('input', { class: 'inp', style: { marginTop: '6px' }, placeholder: 'Вариант ' + (opts.children.length + 1), maxLength: 100 }));
+  add(); add();
+  modal('Новый опрос', h('div', null, q, h('div', { class: 'field' }, opts), h('button', { class: 'btn', onclick: () => opts.children.length < 10 && add() }, '+ вариант')), { buttons: [{ label: 'Отмена' }, { label: 'Отправить', cls: 'primary', onclick: () => {
+    const o = [...opts.children].map((i) => i.value.trim()).filter(Boolean);
+    if (!q.value.trim() || o.length < 2) { toast('Нужен вопрос и минимум два варианта'); return false; }
+    ctx.client.sendMessage(peer, '', { att: { kind: 'poll', extra: JSON.stringify({ q: q.value.trim(), opts: o, votes: {} }) } });
+  } }] });
+}
+export function openContactPicker(peer) {
+  const list = ctx.client.state.contacts.filter((x) => x.id !== peer);
+  if (!list.length) { toast('Нет контактов, которыми можно поделиться'); return; }
+  const m = modal('Отправить контакт', h('div', null, list.map((x) => h('div', { class: 'chat-i', onclick: () => { ctx.client.sendMessage(peer, '', { att: { kind: 'contact', extra: JSON.stringify({ id: x.id, name: x.name }) } }); m.close(); } }, avatar(x.id, x.name, 36), h('div', { class: 'grow' }, h('div', { class: 'nm' }, x.name), h('div', { class: 'meta' }, x.id))))), { cls: 'sm' });
+}
+
+/** Выбор источника показа экрана (свой диалог вместо системного, чтобы был выбор «со звуком»). */
+export async function pickScreen() {
+  const items = await ctx.native.listScreens();
+  return new Promise((res) => {
+    let sel = items.find((s) => s.screen)?.id || items[0]?.id, audio = ctx.prefs.shareAudio, done = false;
+    const fin = (v) => { if (!done) { done = true; res(v); } };
+    const grid = h('div', { class: 'shots' });
+    const draw = () => { clear(grid); items.forEach((s) => grid.append(h('div', { class: 'shot' + (s.id === sel ? ' on' : ''), onclick: () => { sel = s.id; draw(); }, ondblclick: () => { sel = s.id; go(); } }, s.thumb ? h('img', { src: s.thumb }) : h('div', { style: { aspectRatio: '16/10' } }), h('span', null, (s.screen ? '🖥 ' : '') + s.name)))); };
+    const go = () => { if (!sel) return; fin({ id: sel, audio }); mm.close(); };
+    const mm = modal('Что показать?', h('div', null, grid, setrow('Передавать звук компьютера', 'Без звука самого звонка', sw(audio, (v) => { audio = v; ctx.prefs.shareAudio = v; savePrefs(); })), h('p', { class: 'hint' }, 'Для звука лучше выбирать экран целиком. Звук — системный, поэтому используйте наушники, чтобы собеседник не слышал себя.')),
+      { cls: 'lg', onClose: () => fin(null), buttons: [{ label: 'Отмена' }, { label: 'Показать', cls: 'primary', onclick: () => { go(); return false; } }] });
+    draw();
+  });
+}
+export function lightbox(url) { const l = h('div', { class: 'lightbox', onclick: () => l.remove() }, h('img', { src: url })); document.body.append(l); }

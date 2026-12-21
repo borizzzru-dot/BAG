@@ -1,0 +1,30 @@
+{
+  "name": "bag-desktop",
+  "productName": "BAG",
+  "version": "0.1.0",
+  "description": "BAG — мессенджер для Windows: чаты, звонки и показ экрана; один аккаунт с Android",
+  "main": "main.js",
+  "type": "commonjs",
+  "author": "BAG",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/crypto.test.js test/integration.test.js",
+    "test:ui": "node --test test/ui.test.js",
+    "dist": "electron-builder --win nsis portable --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "app.bag.desktop",
+    "productName": "BAG",
+    "artifactName": "BAG-Windows-${version}-${arch}.${ext}",
+    "directories": { "output": "release" },
+    "files": ["main.js", "preload.js", "src/**/*", "assets/**/*", "package.json", "!**/*.map"],
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }], "icon": "assets/icon.ico" },
+    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "language": "1049", "installerLanguages": ["ru_RU"], "shortcutName": "BAG" }
+  }
+}

@@ -119,6 +119,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
     private var videoSender: RtpSender? = null
+    private var audioSender: RtpSender? = null
     private var screenCapturer: ProjectionCapturer? = null
     private var projection: MediaProjection? = null
     private var mixer: ScreenAudioMixer? = null
@@ -309,6 +310,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                     m.micMuted = !s.micOn
                     if (!s.micOn) audioTrack?.setEnabled(true)
                     mixer = m; mixerRef = m; withAudio = true
+                    swapAudioProcessing(voiceMode = false)
                 } else _lastEnded.value = "Звук устройства захватить не удалось — показываем только экран"
             }
 
@@ -352,8 +354,10 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         runCatching { videoSender?.setTrack(if (screenOnlySender) null else videoTrack, false) }
         screenOnlySender = false
         mixerRef = null
+        val hadMixer = mixer != null
         runCatching { mixer?.stop() }
         mixer = null
+        if (hadMixer && refreshService) swapAudioProcessing(voiceMode = true)
         runCatching { screenCapturer?.stopCapture() }
         runCatching { screenTrack?.dispose() }
         runCatching { screenSource?.dispose() }
@@ -376,6 +380,32 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 sendShareFlag(s.peerId, false)
                 CallService.start(app, s.video)
             }
+        }
+    }
+
+    /**
+     * Обработка голоса WebRTC (шумоподавление, АРУ) принимает музыку и звуки из игр за шум и портит их.
+     * Пока идёт показ экрана со звуком устройства, оставляем только эхоподавление и подмену дорожки без пересогласования;
+     * после показа возвращаем полный набор обработки.
+     */
+    private fun swapAudioProcessing(voiceMode: Boolean) {
+        val f = factory ?: return
+        val snd = audioSender ?: return
+        val enabled = audioTrack?.enabled() ?: true
+        val c = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", voiceMode.toString()))
+            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", voiceMode.toString()))
+            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", voiceMode.toString()))
+        }
+        runCatching {
+            val src = f.createAudioSource(c)
+            val tr = f.createAudioTrack(if (voiceMode) "bag-a0" else "bag-a1", src)
+            tr.setEnabled(enabled)
+            snd.setTrack(tr, false)
+            val oldT = audioTrack; val oldS = audioSource
+            audioTrack = tr; audioSource = src
+            runCatching { oldT?.dispose() }; runCatching { oldS?.dispose() }
         }
     }
 
@@ -570,7 +600,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 .forEach { mandatory.add(MediaConstraints.KeyValuePair(it, "true")) }
         }
         audioSource = f.createAudioSource(audioConstraints)
-        audioTrack = f.createAudioTrack("bag-a0", audioSource).also { peer.addTrack(it, listOf("bag-s0")) }
+        audioTrack = f.createAudioTrack("bag-a0", audioSource).also { audioSender = peer.addTrack(it, listOf("bag-s0")) }
         if (video) startCamera(f, peer)
     }
 
@@ -790,7 +820,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         runCatching { audioTrack?.dispose() }
         runCatching { audioSource?.dispose() }
         pc = null; capturer = null; surfaceHelper = null; videoTrack = null; videoSource = null
-        audioTrack = null; audioSource = null
+        audioTrack = null; audioSource = null; audioSender = null
         _localVideo.value = null; _remoteVideo.value = null
         pendingOfferSdp = null; pendingIce.clear(); remoteDescSet = false; restartAttempts = 0
         updateProximity()

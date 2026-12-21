@@ -1,0 +1,19 @@
+// Запуск настоящего Electron под xvfb и управление им через DevTools-протокол: проверка, что интерфейс поднимается и работает.
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+module.exports.launch = async function launch(port, dataDir, extra = []) {
+  const electron = require('electron');
+  const p = spawn('xvfb-run', ['-a', electron, '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${dataDir}`, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', ...extra, path.join(__dirname, '..')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = ''; p.stdout.on('data', (d) => (log += d)); p.stderr.on('data', (d) => (log += d));
+  let target;
+  for (let i = 0; i < 80 && !target; i++) { await sleep(500); try { const l = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); target = l.find((t) => t.type === 'page' && t.url.startsWith('app://')); } catch {} }
+  if (!target) { p.kill(); throw new Error('Electron не поднялся:\n' + log.slice(-2000)); }
+  const ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r));
+  let id = 0; const pend = new Map();
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } };
+  const cdp = (method, params = {}) => new Promise((res) => { const i = ++id; pend.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
+  const ev = async (expr) => { const r = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails.exception?.description || r.result.exceptionDetails)); return r.result?.result?.value; };
+  const until = async (expr, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { try { const v = await ev(expr); if (v) return v; } catch {} await sleep(150); } throw new Error('timeout waiting: ' + expr + '\n' + log.slice(-1500)); };
+  return { ev, until, kill: () => { try { ws.close(); } catch {} p.kill('SIGKILL'); try { spawn('pkill', ['-f', `remote-debugging-port=${port}`]); } catch {} }, log: () => log };
+};

@@ -1,0 +1,175 @@
+'use strict';
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, protocol, session, desktopCapturer, safeStorage, shell, dialog, nativeImage, net } = require('electron');
+const path = require('path');
+const fs = require('fs');
+
+const APP_ID = 'app.bag.desktop';
+app.setAppUserModelId(APP_ID);
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }]);
+
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+
+let win = null, tray = null, quitting = false;
+let pendingShare = null; // {id, audio} — выбор источника для показа экрана (делает наш собственный диалог)
+
+// ---------- настройки оболочки ----------
+const prefsFile = () => path.join(app.getPath('userData'), 'shell-prefs.json');
+let prefs = { closeToTray: true, autostart: false, bounds: null, maximized: false };
+function loadPrefs() { try { prefs = { ...prefs, ...JSON.parse(fs.readFileSync(prefsFile(), 'utf8')) }; } catch {} }
+function savePrefs() { try { fs.writeFileSync(prefsFile(), JSON.stringify(prefs)); } catch {} }
+
+// ---------- секреты (закрытый ключ и токен устройства) под защитой Windows DPAPI ----------
+const secretFile = () => path.join(app.getPath('userData'), 'secret.bin');
+function secretSet(obj) {
+  const json = JSON.stringify(obj);
+  const buf = safeStorage.isEncryptionAvailable() ? Buffer.concat([Buffer.from('E1'), safeStorage.encryptString(json)]) : Buffer.concat([Buffer.from('P1'), Buffer.from(json, 'utf8')]);
+  const tmp = secretFile() + '.tmp';
+  fs.writeFileSync(tmp, buf); fs.renameSync(tmp, secretFile());
+}
+function secretGet() {
+  try {
+    const b = fs.readFileSync(secretFile());
+    const tag = b.subarray(0, 2).toString(), body = b.subarray(2);
+    if (tag === 'E1') return JSON.parse(safeStorage.decryptString(body));
+    if (tag === 'P1') return JSON.parse(body.toString('utf8'));
+  } catch {}
+  return null;
+}
+
+// ---------- окно ----------
+const SRC = path.join(__dirname, 'src');
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
+
+function registerProtocol() {
+  protocol.handle('app', async (req) => {
+    try {
+      const u = new URL(req.url);
+      let rel = decodeURIComponent(u.pathname);
+      if (rel === '/' || rel === '') rel = '/ui/index.html';
+      const file = path.normalize(path.join(SRC, rel));
+      if (!file.startsWith(SRC + path.sep)) return new Response('forbidden', { status: 403 });
+      const data = await fs.promises.readFile(file);
+      return new Response(data, { headers: { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' } });
+    } catch { return new Response('not found', { status: 404 }); }
+  });
+}
+
+function createWindow() {
+  const b = prefs.bounds || {};
+  win = new BrowserWindow({
+    width: b.width || 1120, height: b.height || 740, x: b.x, y: b.y, minWidth: 780, minHeight: 520,
+    show: false, backgroundColor: '#0f1419', title: 'BAG', autoHideMenuBar: true,
+    icon: path.join(__dirname, 'assets', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true, backgroundThrottling: false },
+  });
+  Menu.setApplicationMenu(null);
+  if (prefs.maximized) win.maximize();
+  win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
+  win.loadURL('app://bag/ui/index.html');
+  win.on('close', (e) => {
+    if (!quitting && prefs.closeToTray) { e.preventDefault(); win.hide(); return; }
+    prefs.maximized = win.isMaximized(); if (!prefs.maximized) prefs.bounds = win.getBounds(); savePrefs();
+  });
+  win.on('focus', () => send('focus', true));
+  win.on('blur', () => send('focus', false));
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://bag/')) { e.preventDefault(); if (/^https?:\/\//i.test(url)) shell.openExternal(url); } });
+  win.webContents.on('render-process-gone', (_e, d) => { if (!quitting) { console.error('renderer gone', d); win.reload(); } });
+}
+function send(ch, ...a) { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); }
+function showWin() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+
+function createTray() {
+  const img = nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(img);
+  tray.setToolTip('BAG');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Открыть BAG', click: showWin },
+    { type: 'separator' },
+    { label: 'Выйти', click: () => { quitting = true; app.quit(); } },
+  ]));
+  tray.on('click', showWin);
+}
+
+// ---------- разрешения: только наше окно ----------
+function setupSession() {
+  const ses = session.defaultSession;
+  const ours = (wc) => wc && win && wc === win.webContents;
+  ses.setPermissionRequestHandler((wc, perm, cb) => cb(ours(wc) && ['media', 'notifications', 'display-capture', 'clipboard-sanitized-write', 'fullscreen', 'audioCapture', 'videoCapture'].includes(perm)));
+  ses.setPermissionCheckHandler((wc, perm) => ['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen', 'audioCapture', 'videoCapture'].includes(perm) && (!wc || ours(wc)));
+  // показ экрана: источник выбрал пользователь в нашем диалоге; звук системы — через loopback (WASAPI)
+  ses.setDisplayMediaRequestHandler(async (_req, callback) => {
+    try {
+      const want = pendingShare; pendingShare = null;
+      if (!want) { callback({}); return; }
+      const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
+      const src = sources.find((s) => s.id === want.id);
+      if (!src) { callback({}); return; }
+      callback(want.audio ? { video: src, audio: 'loopback' } : { video: src });
+    } catch (e) { console.error('display-media', e); callback({}); }
+  }, { useSystemPicker: false });
+}
+
+// ---------- IPC ----------
+function setupIpc() {
+  ipcMain.handle('secret:get', () => secretGet());
+  ipcMain.handle('secret:set', (_e, o) => { secretSet(o); return true; });
+  ipcMain.handle('secret:clear', () => { try { fs.unlinkSync(secretFile()); } catch {} return true; });
+  ipcMain.handle('secret:protected', () => safeStorage.isEncryptionAvailable());
+
+  ipcMain.handle('screens:list', async () => {
+    const list = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true });
+    return list.map((s) => ({ id: s.id, name: s.name, screen: s.id.startsWith('screen:'), thumb: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(), icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '' }));
+  });
+  ipcMain.handle('screens:choose', (_e, id, audio) => { pendingShare = { id: String(id), audio: !!audio }; return true; });
+
+  ipcMain.on('notify', (_e, o) => {
+    if (!Notification.isSupported()) return;
+    const n = new Notification({ title: String(o.title || 'BAG').slice(0, 80), body: String(o.body || '').slice(0, 240), silent: !!o.silent, icon: path.join(__dirname, 'assets', 'icon.png') });
+    n.on('click', () => { showWin(); if (o.chat) send('open-chat', o.chat); if (o.call) send('open-call'); });
+    n.show();
+  });
+  ipcMain.on('attention', (_e, on) => { if (win && !win.isFocused()) win.flashFrame(!!on); else if (win) win.flashFrame(false); });
+  ipcMain.on('badge', (_e, count, dataUrl) => {
+    if (!win) return;
+    try { win.setOverlayIcon(count > 0 && dataUrl ? nativeImage.createFromDataURL(dataUrl) : null, count > 0 ? `Непрочитанных: ${count}` : ''); } catch {}
+    tray?.setToolTip(count > 0 ? `BAG — непрочитанных: ${count}` : 'BAG');
+  });
+  ipcMain.on('show', showWin);
+  ipcMain.handle('prefs:get', () => ({ closeToTray: prefs.closeToTray, autostart: app.getLoginItemSettings().openAtLogin }));
+  ipcMain.handle('prefs:set', (_e, p) => {
+    if (typeof p.closeToTray === 'boolean') prefs.closeToTray = p.closeToTray;
+    if (typeof p.autostart === 'boolean') { prefs.autostart = p.autostart; app.setLoginItemSettings({ openAtLogin: p.autostart, args: p.autostart ? ['--hidden'] : [] }); }
+    savePrefs(); return true;
+  });
+  ipcMain.handle('file:save', async (_e, name, bytes) => {
+    const r = await dialog.showSaveDialog(win, { defaultPath: path.basename(String(name || 'file')) });
+    if (r.canceled || !r.filePath) return false;
+    await fs.promises.writeFile(r.filePath, Buffer.from(bytes)); return true;
+  });
+  ipcMain.handle('file:open', async (_e, opts) => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: opts?.filters });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const p = r.filePaths[0]; const st = await fs.promises.stat(p);
+    if (st.size > (opts?.maxBytes || 3 * 1024 * 1024)) return { tooBig: true, name: path.basename(p), size: st.size };
+    return { name: path.basename(p), size: st.size, bytes: await fs.promises.readFile(p) };
+  });
+  ipcMain.on('open-external', (_e, url) => { if (/^https?:\/\//i.test(String(url))) shell.openExternal(String(url)); });
+  ipcMain.handle('app:info', () => ({ version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform, portable: !!process.env.PORTABLE_EXECUTABLE_DIR }));
+  ipcMain.handle('update:check', async () => {
+    try {
+      const r = await net.fetch('https://api.github.com/repos/borizzzru-dot/BAG/releases?per_page=30', { headers: { 'User-Agent': 'BAG-Desktop', Accept: 'application/vnd.github+json' } });
+      if (!r.ok) return null;
+      const list = await r.json();
+      const rel = list.find((x) => /^win-v\d/.test(x.tag_name) && !x.draft && !x.prerelease);
+      return rel ? { version: rel.tag_name.replace(/^win-v/, ''), url: rel.html_url, notes: String(rel.body || '').slice(0, 600) } : null;
+    } catch { return null; }
+  });
+}
+
+app.on('second-instance', showWin);
+app.on('before-quit', () => { quitting = true; });
+app.on('window-all-closed', () => { if (quitting) app.quit(); });
+app.whenReady().then(() => {
+  loadPrefs(); registerProtocol(); setupSession(); setupIpc(); createWindow(); createTray();
+});
