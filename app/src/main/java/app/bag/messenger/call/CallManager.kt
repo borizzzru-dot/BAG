@@ -427,7 +427,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
             params.encodings.forEach {
                 it.maxBitrateBps = MAX_VIDEO_BPS; it.minBitrateBps = MIN_VIDEO_BPS; it.maxFramerate = 30
-                it.networkPriority = RtpParameters.Priority.HIGH
+                it.networkPriority = 3  // высокий
                 it.bitratePriority = 4.0
             }
             sender.parameters = params
