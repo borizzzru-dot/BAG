@@ -39,4 +39,4 @@ jobs:
         with:
           name: BAG-Windows
           path: |
-            desktop/release/BAG-Windows-*.exe
+            desktop/release/BAG-*.exe

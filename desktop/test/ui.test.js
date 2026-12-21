@@ -70,3 +70,24 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
   await a.until(`!document.querySelector('.call')`); await b.until(`!document.querySelector('.call')`, 10000);
 });
+
+test('поиск: по всем чатам, в чате, фильтры, переход к сообщению', async () => {
+  const [a] = apps;
+  await a.ev(`(()=>{const s=document.querySelector('.search input');s.value='Ответ';s.dispatchEvent(new Event('input'));})()`);
+  await a.until(`document.querySelector('.sec')?.textContent==='Сообщения' && [...document.querySelectorAll('.chat-i mark')].length>0`);
+  await a.ev(`[...document.querySelectorAll('.chat-i')].find(e=>e.querySelector('mark')).click()`);
+  await a.until(`document.querySelector('.msg.flash') || document.querySelector('.msg mark') === null`);
+  // поиск внутри чата (Ctrl+F), подсветка, счётчик
+  await a.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true}))`).catch(()=>{});
+  await a.ev(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true}))`);
+  await a.until(`getComputedStyle(document.querySelector('.sbar')).display==='flex'`);
+  await a.ev(`(()=>{const i=document.querySelector('.sbar input');i.value='привет';i.dispatchEvent(new Event('input'));})()`);
+  await a.until(`document.querySelector('.msg .txt mark') && /1 из 1/.test(document.querySelector('.sbar .hint').textContent)`);
+  // дата и фильтр «Ссылки» без совпадений
+  await a.ev(`(()=>{const i=document.querySelector('.sbar input');i.value='сегодня';i.dispatchEvent(new Event('input'));})()`);
+  await a.until(`document.querySelector('.sbar .hint').textContent==='к дате'`);
+  await a.ev(`(()=>{const s=document.querySelector('.sbar select');s.value='link';s.dispatchEvent(new Event('change'));})()`);
+  await a.until(`document.querySelector('.sbar .hint').textContent==='не найдено'`);
+  await a.ev(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+  await a.until(`getComputedStyle(document.querySelector('.sbar')).display==='none'`);
+});

@@ -32,4 +32,4 @@ jobs:
           tag_name: ${{ inputs.tag }}
           name: BAG для Windows ${{ inputs.tag }}
           body: ${{ inputs.notes }}
-          files: desktop/release/BAG-Windows-*.exe
+          files: desktop/release/BAG-*.exe

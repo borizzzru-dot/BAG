@@ -7,6 +7,7 @@ import { ctx, toast, errText, applyTheme, open as openUrl } from './ctx.js';
 import { loadState, saveState, getBlob, wipe } from './store.js';
 import { openSettings, openInfo, openPollDialog, openContactPicker, confirmBox, lightbox, cmpVer, modal } from './dialogs.js';
 import { initCallUI } from './callui.js';
+import { FILTERS, searchChat, searchAll, snippet, parseDay, splitHits } from './search.js';
 
 const native = ctx.native;
 const root = $('#root');
@@ -16,6 +17,7 @@ let renderQ = 0;
 const mediaUrls = new Map();       // id сообщения → object URL
 ctx.logout = logout; window.__bag = ctx;
 ctx.closeChat = () => openChat(null);
+ctx.openSearch = (peer, filter) => { if (ctx.openChat !== peer) openChat(peer); toggleSearch(true, filter); };
 
 applyTheme();
 boot().catch((e) => { console.error(e); root.append(h('pre', { style: { padding: '20px' } }, 'Ошибка запуска: ' + (e.stack || e))); });
@@ -23,7 +25,7 @@ boot().catch((e) => { console.error(e); root.append(h('pre', { style: { padding:
 async function boot() {
   let st = null;
   try { st = await loadState(native); } catch (e) { console.error('load', e); }
-  if (st) startMain(st); else onboarding();
+  if (st) startMain(st); else { const n = sessionStorage.getItem('bag.notice') || ''; sessionStorage.removeItem('bag.notice'); onboarding(n); }
 }
 
 // =============================================================== вход
@@ -92,14 +94,13 @@ function startMain(st) {
   queue();
 }
 
-async function forget(notice) { try { ctx.client.stop(); } catch {} ctx.calls?.hangUp?.(); await wipe(native); ctx.client = null; location.reload(); sessionStorage.setItem('bag.notice', notice || ''); }
+async function forget(notice) { try { ctx.client.stop(); } catch {} ctx.calls?.hangUp?.(); await wipe(native); ctx.client = null; sessionStorage.setItem('bag.notice', notice || ''); location.reload(); }
 async function logout() {
   const c = ctx.client; const me = c.devices.find((d) => d.current);
   if (me && c.conn === 'online') { c.revokeDevice(me.id); await new Promise((r) => setTimeout(r, 500)); } // убираем это устройство из списка аккаунта
   c.stop(); ctx.calls?.hangUp?.();
   await wipe(native); location.reload();
 }
-if (sessionStorage.getItem('bag.notice')) { /* показываем один раз при следующем входе */ }
 
 function queue() { if (renderQ) return; renderQ = requestAnimationFrame(() => { renderQ = 0; renderSide(); updateHeader(); renderMessages(); updateBadge(); }); }
 
@@ -140,6 +141,13 @@ function renderSide() {
       avatar(r.id, r.name, 42, c.online.has(r.id)),
       h('div', { class: 'grow' }, h('div', { class: 'top' }, h('span', { class: 'nm' }, r.name), h('span', { class: 'meta' }, fmtListTime(r.last?.time))), h('div', { class: 'prev' }, h('span', null, c.typing.has(r.id) ? 'печатает…' : preview(r.last)), unread ? h('span', { class: 'badge' }, unread > 99 ? '99+' : unread) : null))));
   }
+  if (q.length >= 2) {
+    const found = searchAll(st.messages, q, 30);
+    if (found.length) ui.list.append(h('div', { class: 'sec' }, 'Сообщения'));
+    for (const r of found) ui.list.append(h('div', { class: 'chat-i', onclick: () => openChat(r.peer, r.m.id) }, avatar(r.peer, c.nameOf(r.peer), 36),
+      h('div', { class: 'grow' }, h('div', { class: 'top' }, h('span', { class: 'nm' }, c.nameOf(r.peer)), h('span', { class: 'meta' }, fmtListTime(r.m.time))), h('div', { class: 'prev' }, h('span', null, hlNodes([snippet(r.m, q)], q))))));
+    if (!found.length && !rows.length && !/^[a-z0-9_]{4,20}$/.test(q)) ui.list.append(h('div', { class: 'empty' }, 'Ничего не найдено'));
+  }
   if (!rows.length && !q) ui.list.append(h('div', { class: 'empty' }, h('div', null, h('b', null, 'Чатов пока нет'), h('p', null, 'Введите ID собеседника в поле поиска, чтобы начать общение.'))));
 }
 async function startByLookup(id) {
@@ -172,10 +180,11 @@ function menu(e, items) {
 
 // ---------- чат ----------
 let chatUi = null, reply = null, rec = null, lastTyping = 0, renderedFor = null;
-function openChat(peer) {
+function openChat(peer, jumpId) {
   ctx.openChat = peer; ctx.client.openChat = peer; reply = null;
   if (peer) { ctx.client.state.chats[peer] ||= { unread: 0, lastTime: 0 }; ctx.client.markRead(peer); }
   renderChatPane(); queue();
+  if (jumpId) setTimeout(() => jumpTo(jumpId), 60);
 }
 function renderChatPane() {
   const peer = ctx.openChat, c = ctx.client, el = ui.chat;
@@ -190,6 +199,11 @@ function renderChatPane() {
   const micB = h('button', { class: 'ibtn', title: 'Голосовое сообщение', onclick: toggleRec }, ico('mic'));
   const clipB = h('button', { class: 'ibtn', title: 'Прикрепить', onclick: (e) => { const r = clipB.getBoundingClientRect(); menu({ clientX: r.left, clientY: r.top - 190 }, [['🖼 Фото', () => pick('photo', 'image/*')], ['📎 Файл', () => pick('file', '')], ['🎵 Музыка', () => pick('music', 'audio/*')], ['📊 Опрос', () => openPollDialog(peer)], ['👤 Контакт', () => openContactPicker(peer)]]); } }, ico('clip'));
   const pick = (kind, accept) => { fileIn.dataset.kind = kind; fileIn.accept = accept; fileIn.click(); };
+  const sinp = h('input', { class: 'inp', placeholder: 'Поиск в чате (или дата: вчера, 14.08)', spellcheck: false, oninput: () => runSearch(), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); stepHit(e.shiftKey ? 1 : -1); } else if (e.key === 'Escape') { e.stopPropagation(); toggleSearch(false); } } });
+  const ssel = h('select', { class: 'inp', style: { width: '130px' }, onchange: () => { chatUi.filter = ssel.value; runSearch(); } }, FILTERS.map(([v, l]) => h('option', { value: v }, l)));
+  const scount = h('span', { class: 'hint', style: { minWidth: '70px', textAlign: 'center' } });
+  const sbar = h('div', { class: 'sbar', style: { display: 'none' } }, sinp, ssel, scount,
+    h('button', { class: 'ibtn', title: 'Раньше (Enter)', onclick: () => stepHit(-1) }, '▲'), h('button', { class: 'ibtn', title: 'Позже (Shift+Enter)', onclick: () => stepHit(1) }, '▼'), h('button', { class: 'ibtn', title: 'Закрыть (Esc)', onclick: () => toggleSearch(false) }, ico('x')));
   const comp = h('div', { class: 'composer' }, clipB, ta, micB, sendB);
   const autosize = () => { ta.style.height = '40px'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
   ta.addEventListener('input', () => { autosize(); if (peer !== c.me && Date.now() - lastTyping > 3000 && ta.value) { lastTyping = Date.now(); c.sendTyping(peer); } });
@@ -199,8 +213,8 @@ function renderChatPane() {
   el.addEventListener('dragleave', (e) => { if (e.target === el || !el.contains(e.relatedTarget)) el.classList.remove('drag'); });
   el.addEventListener('drop', async (e) => { e.preventDefault(); el.classList.remove('drag'); for (const f of e.dataTransfer.files) await sendFileObj(f); });
   el.addEventListener('contextmenu', (e) => e.preventDefault());
-  el.append(hdr, msgs, replyBar, comp, fileIn, h('div', { class: 'drop' }, 'Отпустите, чтобы отправить'));
-  chatUi = { hdr, msgs, ta, replyBar, comp, micB, stick: true, els: new Map(), peer, sendB };
+  el.append(hdr, sbar, msgs, replyBar, comp, fileIn, h('div', { class: 'drop' }, 'Отпустите, чтобы отправить'));
+  chatUi = { sbar, sinp, ssel, scount, q: '', filter: 'all', hits: [], idx: -1, hdr, msgs, ta, replyBar, comp, micB, stick: true, els: new Map(), peer, sendB };
   function drawReply() { clear(replyBar); if (!reply) { replyBar.style.display = 'none'; return; } replyBar.style.display = 'flex'; replyBar.append(h('div', null, 'Ответ: ' + reply), h('button', { class: 'ibtn', onclick: () => { reply = null; drawReply(); } }, ico('x'))); ta.focus(); }
   chatUi.drawReply = drawReply;
   async function send() {
@@ -222,7 +236,7 @@ function updateHeader() {
 }
 
 // --- сообщения ---
-const sigOf = (m) => [m.status, m.text, m.att?.extra, m.att?.has, m.att?.data ? 1 : 0, m.reply].join('|');
+const sigOf = (m) => [m.status, m.text, m.att?.extra, m.att?.has, m.att?.data ? 1 : 0, m.reply, chatUi?.q].join('|');
 function renderMessages() {
   if (!chatUi) return;
   const peer = chatUi.peer, list = ctx.client.state.messages[peer] || [];
@@ -251,7 +265,7 @@ function msgEl(m, peer) {
   const c = ctx.client, a = m.att; const body = [];
   if (m.reply) body.push(h('div', { class: 'quote' }, m.reply));
   if (a) body.push(attEl(m));
-  if (m.text) body.push(h('div', { class: 'txt' }, linkify(m.text, openUrl)));
+  if (m.text) body.push(h('div', { class: 'txt' }, hlNodes(linkify(m.text, openUrl), chatUi?.q)));
   const st = m.fromMe ? h('span', { class: 'st ' + m.status, title: m.status === 'failed' ? 'Не отправлено — нажмите, чтобы повторить' : '', onclick: m.status === 'failed' ? () => retry(peer, m) : null }, STATUS[m.status] || '') : null;
   const el = h('div', { class: 'msg' + (m.fromMe ? ' me' : ''), oncontextmenu: (e) => { e.preventDefault(); menu(e, [
     ['Ответить', () => { reply = (m.text || preview(m)).slice(0, 120); chatUi.drawReply(); }],
@@ -339,3 +353,60 @@ function onIncoming(from, msg, reading) {
   native.notify({ title: c.nameOf(from), body: s.preview ? preview(msg) : 'Новое сообщение', chat: from });
   native.attention(true);
 }
+
+// --- подсветка и поиск в чате ---
+function hlNodes(nodes, q) {
+  if (!q) return nodes;
+  return nodes.flatMap((n) => typeof n !== 'string' ? [n] : splitHits(n, q).map((p) => p.hit ? h('mark', null, p.t) : p.t));
+}
+function toggleSearch(on, filter = 'all') {
+  if (!chatUi) return;
+  chatUi.sbar.style.display = on ? 'flex' : 'none';
+  if (on) { chatUi.filter = filter; chatUi.ssel.value = filter; chatUi.sinp.focus(); chatUi.sinp.select(); runSearch(); }
+  else { chatUi.q = ''; chatUi.hits = []; chatUi.sinp.value = ''; chatUi.scount.textContent = ''; renderMessages(); chatUi.ta.focus(); }
+}
+function runSearch() {
+  const c = ctx.client, q = chatUi.sinp.value.trim(), f = chatUi.filter;
+  const list = c.state.messages[chatUi.peer] || [];
+  const day = f === 'all' ? parseDay(q) : null;
+  chatUi.q = day ? '' : q;
+  if (day) {
+    const m = list.find((x) => x.time >= day);
+    chatUi.hits = m ? [m] : []; chatUi.idx = m ? 0 : -1;
+    chatUi.scount.textContent = m ? 'к дате' : 'нет сообщений';
+    renderMessages(); if (m) jumpTo(m.id); return;
+  }
+  chatUi.hits = q || f !== 'all' ? searchChat(list, q, f) : [];
+  chatUi.idx = chatUi.hits.length - 1;
+  renderMessages(); showHit();
+}
+function showHit() {
+  const n = chatUi.hits.length;
+  chatUi.scount.textContent = !chatUi.sinp.value.trim() && chatUi.filter === 'all' ? '' : n ? `${chatUi.idx + 1} из ${n}` : 'не найдено';
+  if (n) jumpTo(chatUi.hits[chatUi.idx].id);
+}
+function stepHit(d) { const n = chatUi?.hits.length; if (!n) return; chatUi.idx = (chatUi.idx + d + n) % n; showHit(); }
+function jumpTo(id) {
+  if (!chatUi) return;
+  const list = ctx.client.state.messages[chatUi.peer] || [], i = list.findIndex((m) => m.id === id);
+  if (i < 0) return;
+  if (i < list.length - 300) chatUi.more = true;
+  chatUi.stick = false; renderMessages();
+  const e = chatUi.els.get(id)?.el; if (!e) return;
+  e.scrollIntoView({ block: 'center' }); e.classList.add('flash'); setTimeout(() => e.classList.remove('flash'), 1800);
+}
+
+// --- горячие клавиши ---
+window.addEventListener('keydown', (e) => {
+  if (!ctx.client || document.querySelector('.ov')) return;
+  const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if (ctrl && (k === 'f' || k === 'а') && chatUi) { e.preventDefault(); toggleSearch(true); }
+  else if (ctrl && (k === 'k' || k === 'л')) { e.preventDefault(); ui.search?.focus(); ui.search?.select(); }
+  else if ((e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) || (ctrl && e.key === 'Tab')) {
+    e.preventDefault();
+    const order = [...ui.list.children].filter((n) => n.classList.contains('chat-i')); if (!order.length) return;
+    const cur = order.findIndex((n) => n.classList.contains('on')); const dir = e.key === 'ArrowUp' || e.shiftKey ? -1 : 1;
+    order[(cur + dir + order.length) % order.length].click();
+  } else if (e.key === 'Escape' && chatUi && chatUi.sbar.style.display !== 'none') toggleSearch(false);
+  else if (e.key === 'Escape' && ctx.openChat && !document.querySelector('.call:not(.min)')) openChat(null);
+});

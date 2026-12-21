@@ -1,5 +1,6 @@
 import { h, clear, avatar, fmtLastSeen, fmtSize } from './util.js';
 import { ico } from './icons.js';
+import { FILTERS, searchChat } from './search.js';
 import { ctx, savePrefs, applyTheme, toast, errText, open } from './ctx.js';
 
 export function modal(title, body, { cls = '', buttons = [], onClose } = {}) {
@@ -148,7 +149,10 @@ export async function openInfo(peer) {
     body.append(h('h3', null, 'Номер безопасности'), sn ? h('div', { class: 'safety' }, sn) : h('p', { class: 'hint' }, 'Появится после первого обмена ключами.'), h('p', { class: 'hint' }, 'Он должен совпадать у вас и у собеседника (в Android: профиль контакта → номер безопасности).'));
   };
   draw();
-  modal('Контакт', body, { cls: 'sm', buttons: self ? [] : [
+  const list = c.state.messages[peer] || [];
+  const media = FILTERS.filter(([v]) => v !== 'all').map(([v, l]) => { const n = searchChat(list, '', v).length; return n ? h('button', { class: 'btn', onclick: () => { mm.close(); ctx.openSearch(peer, v); } }, `${l} (${n})`) : null; }).filter(Boolean);
+  const mediaBox = media.length ? h('div', null, h('h3', null, 'Общие материалы'), h('div', { class: 'media-btns' }, media)) : null;
+  const mm = modal('Контакт', h('div', null, body, mediaBox), { cls: 'sm', buttons: self ? [] : [
     { label: 'Очистить историю', onclick: async () => { if (await confirmBox('Очистить историю?', 'Сообщения удалятся только на этом устройстве.', 'Очистить', true)) { c.clearChat(peer); } return false; }, keep: true },
     { label: 'Удалить чат', cls: 'danger', onclick: async (close) => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(peer); if (ctx.openChat === peer) ctx.closeChat(); close(); } return false; }, keep: true },
   ] });

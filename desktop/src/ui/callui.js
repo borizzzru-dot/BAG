@@ -20,7 +20,7 @@ export function initCallUI() {
   calls.on('incoming', (from, video) => {
     const name = c.nameOf(from);
     if (c.state.settings.notify) ctx.native.notify({ title: name, body: video ? 'Входящий видеозвонок' : 'Входящий звонок', call: true, silent: true });
-    ctx.native.attention(true);
+    ctx.native.show(); ctx.native.attention(true);
   });
   calls.on('ended', (note, result, s, dur) => {
     if (note) toast(note, 4000);
