@@ -208,40 +208,7 @@ private fun AccountSection(onEditProfile: () -> Unit) {
 }
 
 @Composable
-private fun ChatsSection() {
-    val repo = LocalRepo.current
-    val state by repo.state.collectAsStateWithLifecycle()
-    val s = state.settings
-    Header("Тема")
-    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(ThemeMode.SYSTEM to "Системная", ThemeMode.LIGHT to "Светлая", ThemeMode.DARK to "Тёмная").forEach { (m, l) ->
-            FilterChip(selected = s.theme == m, onClick = { repo.updateSettings { it.copy(theme = m) } }, label = { Text(l) })
-        }
-    }
-    Header("Цветовая тема")
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Palettes.forEach { pl ->
-            FilterChip(
-                selected = s.palette == pl.key, onClick = { repo.updateSettings { it.copy(palette = pl.key) } },
-                label = { Text(pl.title) },
-                leadingIcon = { Box(Modifier.size(14.dp).background(pl.swatch, CircleShape)) },
-            )
-        }
-    }
-    if (s.palette == "glass") Text(
-        "Liquid Glass: плавающие панели (нижняя панель, поле ввода в чате) размывают фон под собой, на светящемся градиентном фоне.",
-        Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Header("Размер текста в чатах")
-    Slider(s.textScale, { v -> repo.updateSettings { it.copy(textScale = v) } }, valueRange = 0.85f..1.3f, modifier = Modifier.padding(horizontal = 16.dp))
-    Surface(Modifier.padding(16.dp).fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-        val st = MaterialTheme.typography.bodyLarge
-        Text(
-            "Так будут выглядеть сообщения", Modifier.padding(14.dp),
-            style = st.copy(fontSize = st.fontSize * s.textScale), color = MaterialTheme.colorScheme.onPrimaryContainer,
-        )
-    }
-}
+private fun ChatsSection() = AppearanceSection()
 
 @Composable
 private fun PrivacySection() {
@@ -416,10 +383,10 @@ private fun LanguageSection() {
 }
 
 @Composable
-private fun Header(t: String) = Text(t, Modifier.padding(16.dp, 20.dp, 16.dp, 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+internal fun Header(t: String) = Text(t, Modifier.padding(16.dp, 20.dp, 16.dp, 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 
 @Composable
-private fun SwitchRow(title: String, subtitle: String, v: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, subtitle: String, v: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable { onChange(!v) }.padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)

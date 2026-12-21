@@ -413,6 +413,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         },
     ) { pad ->
       Box(Modifier.padding(pad).fillMaxSize()) {
+        app.bag.messenger.ui.theme.ChatWallpaper(state.settings.wall)
         if (msgs.isEmpty()) EmptyState("Напишите первое сообщение", if (self) "Сохраняйте здесь заметки и ссылки" else "Здесь появится ваша переписка с $name")
         else LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
             itemsIndexed(rev, key = { _, m -> m.id }) { i, m ->
@@ -643,8 +644,11 @@ private fun Bubble(
     var dx by remember { mutableFloatStateOf(0f) }
     val threshold = with(density) { 72.dp.toPx() }
     val mine = m.fromMe
-    val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
-    val shape = RoundedCornerShape(18.dp, 18.dp, if (mine) 4.dp else 18.dp, if (mine) 18.dp else 4.dp)
+    val cc = app.bag.messenger.ui.theme.LocalChatColors.current
+    val bg = cc?.let { if (mine) it.outBubble else it.inBubble } ?: if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+    val r = cc?.radius ?: 18.dp
+    val tail = minOf(4.dp, r / 3)
+    val shape = RoundedCornerShape(r, r, if (mine) tail else r, if (mine) r else tail)
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) androidx.compose.foundation.layout.Arrangement.End else androidx.compose.foundation.layout.Arrangement.Start) {
         Box(

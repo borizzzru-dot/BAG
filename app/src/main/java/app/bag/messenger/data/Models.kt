@@ -102,6 +102,20 @@ data class Settings(
     val hideOnline: Boolean = false,
     /** Держать соединение в фоне (уведомление «BAG на связи»). */
     val keepAlive: Boolean = true,
+    /** Скругление пузырей сообщений, dp. */
+    val bubbleRadius: Int = 18,
+    /** Обои чата: none | pattern | w_* | custom. */
+    val wall: String = "none",
+    /** Цвет акцента: "theme" (из темы) или #RRGGBB. */
+    val accent: String = "theme",
+    /** Список чатов: two — две строки, three — три. */
+    val listStyle: String = "two",
+    /** Смахивание влево в списке чатов: archive | pin | read. */
+    val swipe: String = "archive",
+    /** Автоматически включать ночную тему вечером и ночью (21:00–07:00). */
+    val autoNight: Boolean = false,
+    val dayTheme: String = "ios",
+    val nightTheme: String = "iosnight",
 )
 
 data class AppState(
@@ -154,7 +168,9 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
     put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name).put("pal", settings.palette)
         .put("nm", settings.notifyMessages).put("nc", settings.notifyCalls).put("au", settings.autoUpdate)
         .put("wr", settings.webrtcCalls).put("np", settings.notifyPreview).put("ts", settings.textScale.toDouble())
-        .put("st", settings.sendTyping).put("sr", settings.sendReceipts).put("ho", settings.hideOnline).put("ka", settings.keepAlive))
+        .put("st", settings.sendTyping).put("sr", settings.sendReceipts).put("ho", settings.hideOnline).put("ka", settings.keepAlive)
+        .put("br", settings.bubbleRadius).put("wall", settings.wall).put("acc", settings.accent).put("ls", settings.listStyle)
+        .put("sw", settings.swipe).put("an", settings.autoNight).put("dt", settings.dayTheme).put("nt", settings.nightTheme))
 }
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
@@ -173,6 +189,14 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         sendReceipts = s?.optBoolean("sr", true) ?: true,
         hideOnline = s?.optBoolean("ho", false) ?: false,
         keepAlive = s?.optBoolean("ka", true) ?: true,
+        bubbleRadius = (s?.optInt("br", 18) ?: 18).coerceIn(4, 28),
+        wall = s?.optString("wall").orEmpty().ifBlank { "none" },
+        accent = s?.optString("acc").orEmpty().ifBlank { "theme" },
+        listStyle = s?.optString("ls").orEmpty().ifBlank { "two" },
+        swipe = s?.optString("sw").orEmpty().ifBlank { "archive" },
+        autoNight = s?.optBoolean("an", false) ?: false,
+        dayTheme = s?.optString("dt").orEmpty().ifBlank { "ios" },
+        nightTheme = s?.optString("nt").orEmpty().ifBlank { "iosnight" },
     )
     val msgs = o.optJSONObject("messages")?.let { mo ->
         mo.keys().asSequence().associateWith { chat ->

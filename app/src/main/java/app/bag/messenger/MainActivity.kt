@@ -60,11 +60,10 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val state by app.repo.state.collectAsStateWithLifecycle()
-            val dark = when (state.settings.theme) {
-                ThemeMode.SYSTEM -> isSystemInDarkTheme()
-                ThemeMode.LIGHT -> false
-                ThemeMode.DARK -> true
+            val night by androidx.compose.runtime.produceState(isNightNow()) {
+                while (true) { value = isNightNow(); kotlinx.coroutines.delay(60_000) }
             }
+            val (themeKey, dark) = app.bag.messenger.ui.theme.resolveTheme(state.settings, isSystemInDarkTheme(), night)
             DisposableEffect(dark) {
                 val transparent = android.graphics.Color.TRANSPARENT
                 enableEdgeToEdge(
@@ -73,7 +72,7 @@ class MainActivity : ComponentActivity() {
                 )
                 onDispose {}
             }
-            BagTheme(dark, state.settings.palette) {
+            BagTheme(dark, themeKey, state.settings.accent, state.settings.bubbleRadius) {
                 CompositionLocalProvider(
                     LocalRepo provides app.repo,
                     LocalCalls provides app.calls,
@@ -152,6 +151,11 @@ class MainActivity : ComponentActivity() {
                 enableCamera = { withPerms(true) { app.calls.enableCamera() } },
             )
         }
+    }
+
+    private fun isNightNow(): Boolean {
+        val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        return h >= 21 || h < 7
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()

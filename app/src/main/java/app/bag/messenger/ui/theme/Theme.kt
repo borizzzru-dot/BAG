@@ -10,6 +10,8 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -18,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.unit.Dp
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.ui.platform.LocalContext
@@ -107,10 +111,33 @@ private fun glassBackground(dark: Boolean) = Brush.verticalGradient(
     else listOf(Color(0xFFE3EEFF), Color(0xFFF4F7FC), Color(0xFFE8F0FE))
 )
 
+val LocalChatColors = compositionLocalOf<ChatColors?> { null }
+
+/** Что показывать на самом деле: с учётом автоматической ночной темы. Возвращает (тема, тёмная ли). */
+fun resolveTheme(s: app.bag.messenger.data.Settings, systemDark: Boolean, night: Boolean): Pair<String, Boolean> {
+    val key = if (s.autoNight && night) s.nightTheme else s.palette
+    val sk = skinFor(key)
+    val dark = sk?.dark ?: when (s.theme) {
+        app.bag.messenger.data.ThemeMode.SYSTEM -> systemDark
+        app.bag.messenger.data.ThemeMode.LIGHT -> false
+        app.bag.messenger.data.ThemeMode.DARK -> true
+    }
+    return key to dark
+}
+
 @Composable
-fun BagTheme(dark: Boolean = isSystemInDarkTheme(), palette: String = "dynamic", content: @Composable () -> Unit) {
+fun BagTheme(
+    dark: Boolean = isSystemInDarkTheme(), palette: String = "dynamic",
+    accent: String = "theme", bubbleRadius: Int = 18, content: @Composable () -> Unit,
+) {
     val ctx = LocalContext.current
-    val scheme = when (palette) {
+    val skin = skinFor(palette)
+    val accentColor = parseAccent(accent)
+    val base = when {
+        skin != null -> skinScheme(skin, accentColor)
+        else -> null
+    }
+    val scheme = base ?: when (palette) {
         "glass" -> glassScheme(dark)
         "bag" -> if (dark) Dark else Light
         "ocean" -> seeded(0xFF0A6CAA, 0xFF8CCBFF, 0xFFCDE5FF, 0xFF0B4F7C, 0xFFF8FBFF, 0xFF0B1319, 0xFFE0EAF3, 0xFF1D2A35, dark)
@@ -124,8 +151,11 @@ fun BagTheme(dark: Boolean = isSystemInDarkTheme(), palette: String = "dynamic",
             dark -> Dark
             else -> Light
         }
-    }
+    }.let { if (skin == null && accentColor != null) it.copy(primary = accentColor, secondary = accentColor, onPrimary = if (accentColor.luminance() > 0.45f) Color(0xFF1B0D05) else Color.White) else it }
+    val chat = if (skin != null) ChatColors(skin.inBubble, scheme.primaryContainer, skin.dark, bubbleRadius.dp)
+    else ChatColors(scheme.surfaceVariant, if (accentColor != null) accentColor.copy(alpha = if (dark) 0.36f else 0.22f).compositeOver(scheme.background) else scheme.primaryContainer, dark, bubbleRadius.dp)
     MaterialTheme(colorScheme = scheme, shapes = BagShapes) {
+      CompositionLocalProvider(LocalChatColors provides chat) {
         if (palette == "glass") {
             val haze = rememberHazeState()
             Box(Modifier.fillMaxSize()) {
@@ -139,5 +169,6 @@ fun BagTheme(dark: Boolean = isSystemInDarkTheme(), palette: String = "dynamic",
                 CompositionLocalProvider(LocalGlass provides GlassEnv(haze, dark)) { content() }
             }
         } else content()
+      }
     }
 }

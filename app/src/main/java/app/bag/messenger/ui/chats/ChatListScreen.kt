@@ -194,9 +194,15 @@ fun ChatRow(
     val name = repo.nameOf(chat.id)
     val last = state.messages[chat.id]?.lastOrNull()
 
+    val swipe = if (archived) "archive" else state.settings.swipe
+    val three = state.settings.listStyle == "three"
     val dismiss = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
         when (v) {
-            SwipeToDismissBoxValue.EndToStart -> { onArchive(); true }
+            SwipeToDismissBoxValue.EndToStart -> when (swipe) {
+                "pin" -> { repo.togglePin(chat.id); false }
+                "read" -> { onToggleRead(); false }
+                else -> { onArchive(); true }
+            }
             SwipeToDismissBoxValue.StartToEnd -> { onToggleRead(); false }
             else -> false
         }
@@ -209,7 +215,16 @@ fun ChatRow(
             Box(
                 Modifier.fillMaxSize().background(if (end) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary).padding(horizontal = 24.dp),
                 contentAlignment = if (end) Alignment.CenterEnd else Alignment.CenterStart,
-            ) { Icon(if (end) (if (archived) Icons.Default.Unarchive else Icons.Default.Archive) else Icons.Default.MarkChatRead, null, tint = Color.White) }
+            ) {
+                Icon(
+                    if (end) when (swipe) {
+                        "pin" -> Icons.Default.PushPin
+                        "read" -> Icons.Default.MarkChatRead
+                        else -> if (archived) Icons.Default.Unarchive else Icons.Default.Archive
+                    } else Icons.Default.MarkChatRead,
+                    null, tint = Color.White,
+                )
+            }
         },
     ) {
         Row(
@@ -229,7 +244,7 @@ fun ChatRow(
                     Text(
                         if (typingNow) "печатает…" else last?.let { (if (it.fromMe) "Вы: " else "") + it.preview() } ?: "Нет сообщений",
                         color = if (typingNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        maxLines = if (three) 2 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (repo.isMuted(chat)) Icon(Icons.Default.NotificationsOff, null, Modifier.size(16.dp).padding(start = 4.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
