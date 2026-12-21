@@ -50,6 +50,7 @@ class Actions(
     val share: (String) -> Unit,
     val toast: (String) -> Unit,
     val enableCamera: () -> Unit,
+    val shareScreen: () -> Unit,
 )
 val LocalActions = compositionLocalOf<Actions> { error("no actions") }
 

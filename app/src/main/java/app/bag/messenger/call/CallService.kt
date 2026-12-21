@@ -36,6 +36,7 @@ class CallService : Service() {
         if (Build.VERSION.SDK_INT >= 29) {
             var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             if (video) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (intent?.getBooleanExtra(EXTRA_SHARE, false) == true) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             runCatching { startForeground(Notifier.ID_ONGOING, n, type) }.onFailure { stopSelf() }
         } else startForeground(Notifier.ID_ONGOING, n)
         return START_NOT_STICKY
@@ -43,9 +44,10 @@ class CallService : Service() {
 
     companion object {
         const val EXTRA_VIDEO = "video"
+        const val EXTRA_SHARE = "share"
         const val ACTION_HANGUP = "app.bag.messenger.HANGUP"
-        fun start(ctx: Context, video: Boolean) =
-            runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, CallService::class.java).putExtra(EXTRA_VIDEO, video)) }
+        fun start(ctx: Context, video: Boolean, share: Boolean = false) =
+            runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, CallService::class.java).putExtra(EXTRA_VIDEO, video).putExtra(EXTRA_SHARE, share)) }
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, CallService::class.java)) }
     }
 }

@@ -3,6 +3,7 @@ package app.bag.messenger.call
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.content.Intent
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -46,12 +47,14 @@ import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 
 private const val MAX_VIDEO_BPS = 2_500_000
 private const val MIN_VIDEO_BPS = 250_000
+private const val SCREEN_BPS = 4_000_000
 
 enum class Phase { RINGING, CONNECTING, ACTIVE }
 
@@ -72,6 +75,8 @@ data class CallSession(
     val btAvailable: Boolean = false,
     /** Звук и микрофон сейчас идут через Bluetooth-гарнитуру. */
     val btOn: Boolean = false,
+    /** Показываю экран своего устройства собеседнику. */
+    val sharing: Boolean = false,
 )
 
 private open class SdpAdapter : SdpObserver {
@@ -108,6 +113,11 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
     private var videoSender: RtpSender? = null
+    private var screenCapturer: ScreenCapturerAndroid? = null
+    private var screenSource: VideoSource? = null
+    private var screenTrack: VideoTrack? = null
+    private var screenHelper: SurfaceTextureHelper? = null
+    private var screenOnlySender = false
     private var tuneJob: Job? = null
     private var speakerWanted: Boolean? = null
     private var btWanted = true
@@ -215,6 +225,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val f = factory ?: return
         if (s.phase != Phase.ACTIVE) return
         if (videoTrack != null) { if (!s.camOn) toggleCamera(); return }
+        if (screenOnlySender) stopScreenShare()   // камера заменяет показ экрана, которому отдельная камера не нужна
         CallService.start(app, true)   // тип сервиса переднего плана должен включать камеру
         startCamera(f, p)
         if (videoTrack == null) { _lastEnded.value = "Камера недоступна"; return }
@@ -226,6 +237,84 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 repo.sendCall(JSONObject().put("type", "call-sdp").put("to", s.peerId).put("sdpType", "offer").put("sdp", d.description))
             }
         }, MediaConstraints())
+    }
+
+
+    /** Показ экрана устройства. [data] — результат системного запроса MediaProjection. */
+    fun startScreenShare(data: Intent) {
+        val s = _session.value ?: return
+        val p = pc ?: return
+        val f = factory ?: return
+        if (s.phase != Phase.ACTIVE || screenTrack != null) return
+        CallService.start(app, s.video, share = true)   // для захвата экрана нужен сервис переднего плана нужного типа
+        scope.launch {
+            delay(500)
+            if (_session.value == null) return@launch
+            runCatching {
+                val cap = ScreenCapturerAndroid(data, object : android.media.projection.MediaProjection.Callback() {
+                    override fun onStop() { scope.launch { stopScreenShare() } }
+                })
+                val helper = SurfaceTextureHelper.create("bag-screen", eglBase.eglBaseContext)
+                val src = f.createVideoSource(true)
+                cap.initialize(helper, app, src.capturerObserver)
+                val dm = app.resources.displayMetrics
+                val k = minOf(1f, 1920f / maxOf(dm.widthPixels, dm.heightPixels))
+                val w = (dm.widthPixels * k).toInt() and 1.inv()
+                val h = (dm.heightPixels * k).toInt() and 1.inv()
+                cap.startCapture(w, h, 24)
+                val track = f.createVideoTrack("bag-screen", src)
+                screenCapturer = cap; screenHelper = helper; screenSource = src; screenTrack = track
+                val old = videoSender
+                if (old != null) {
+                    old.setTrack(track, false)
+                } else {
+                    videoSender = p.addTrack(track, listOf("bag-s0"))
+                    screenOnlySender = true
+                }
+                videoSender?.let { snd ->
+                    val params = snd.parameters
+                    params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                    params.encodings.forEach { it.maxBitrateBps = SCREEN_BPS; it.maxFramerate = 24; it.networkPriority = 3 }
+                    snd.parameters = params
+                }
+                startTuning()
+                _session.value = _session.value?.copy(sharing = true, video = true)
+                if (screenOnlySender) renegotiate(p, s.peerId)
+            }.onFailure {
+                stopScreenShare()
+                _lastEnded.value = "Не удалось показать экран"
+            }
+        }
+    }
+
+    private fun renegotiate(p: PeerConnection, peerId: String) {
+        p.createOffer(object : SdpAdapter() {
+            override fun onCreateSuccess(d: SessionDescription) {
+                p.setLocalDescription(SdpAdapter(), d)
+                repo.sendCall(JSONObject().put("type", "call-sdp").put("to", peerId).put("sdpType", "offer").put("sdp", d.description))
+            }
+        }, MediaConstraints())
+    }
+
+    fun stopScreenShare() {
+        if (screenTrack == null && screenCapturer == null) return
+        runCatching { videoSender?.setTrack(if (screenOnlySender) null else videoTrack, false) }
+        screenOnlySender = false
+        runCatching { screenCapturer?.stopCapture() }
+        runCatching { screenCapturer?.dispose() }
+        runCatching { screenTrack?.dispose() }
+        runCatching { screenSource?.dispose() }
+        runCatching { screenHelper?.dispose() }
+        screenCapturer = null; screenTrack = null; screenSource = null; screenHelper = null
+        runCatching {
+            videoSender?.let { snd ->
+                val params = snd.parameters
+                params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                params.encodings.forEach { it.maxBitrateBps = MAX_VIDEO_BPS; it.maxFramerate = 30 }
+                snd.parameters = params
+            }
+        }
+        _session.value = _session.value?.copy(sharing = false)
     }
 
     /** Кнопка динамика: громкая связь вкл/выкл (при этом звук уходит с гарнитуры на телефон). */
@@ -456,7 +545,8 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 it.type == "candidate-pair" && it.members["state"] == "succeeded" && it.members["nominated"] == true
             }
             val avail = (pair?.members?.get("availableOutgoingBitrate") as? Number)?.toLong()
-            val target = if (avail != null && avail > 0) (avail * 0.85).toLong().coerceIn(MIN_VIDEO_BPS.toLong(), MAX_VIDEO_BPS.toLong()) else MAX_VIDEO_BPS.toLong()
+            val top = (if (screenTrack != null) SCREEN_BPS else MAX_VIDEO_BPS).toLong()
+            val target = if (avail != null && avail > 0) (avail * 0.85).toLong().coerceIn(MIN_VIDEO_BPS.toLong(), top) else top
             runCatching {
                 val params = sender.parameters
                 var changed = false
@@ -611,6 +701,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     }
 
     private fun releaseMedia() {
+        stopScreenShare()
         tuneJob?.cancel(); tuneJob = null; videoSender = null
         runCatching { capturer?.stopCapture() }
         runCatching { pc?.close() }

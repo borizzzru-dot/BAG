@@ -40,6 +40,12 @@ import app.bag.messenger.ui.theme.BagTheme
 object PipState { val active = kotlinx.coroutines.flow.MutableStateFlow(false) }
 
 class MainActivity : ComponentActivity() {
+    private val projectionLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
+        val d = r.data
+        if (r.resultCode == RESULT_OK && d != null) (application as BagApp).calls.startScreenShare(d)
+        else android.widget.Toast.makeText(this, "Показ экрана отменён", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     private val openChat = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -150,6 +156,10 @@ class MainActivity : ComponentActivity() {
                 },
                 toast = { toast(it) },
                 enableCamera = { withPerms(true) { app.calls.enableCamera() } },
+                shareScreen = {
+                    val mpm = getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                    projectionLauncher.launch(mpm.createScreenCaptureIntent())
+                },
             )
         }
     }

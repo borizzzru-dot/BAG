@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.ScreenShare
+import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -158,6 +160,11 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                 Text(status, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
             }
         }
+        if (s.sharing) Text(
+            "● Вы показываете экран", Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp)
+                .background(Color(0xFFE5484D), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 4.dp),
+            color = Color.White, style = MaterialTheme.typography.labelMedium,
+        )
         // маленькое окно: своё видео (или собеседник, если окна поменяли местами)
         if (localShown) {
             Box(
@@ -204,6 +211,9 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     if (s.btAvailable) {
                         Toggle(if (s.btOn) Icons.Default.BluetoothAudio else Icons.Default.BluetoothDisabled, if (s.btOn) "Гарнитура Bluetooth" else "Включить гарнитуру", s.btOn) { calls.toggleBluetooth() }
                     }
+                    if (s.phase == Phase.ACTIVE) Toggle(if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare, if (s.sharing) "Остановить показ экрана" else "Показать экран", s.sharing) {
+                        if (s.sharing) calls.stopScreenShare() else actions.shareScreen()
+                    }
                     Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, "Громкая связь", s.speakerOn) { calls.toggleSpeaker() }
                     RoundButton(Icons.Default.CallEnd, "Завершить", Red) { calls.hangUp() }
                 }
@@ -223,7 +233,7 @@ private fun RoundButton(icon: ImageVector, desc: String, color: Color, onClick: 
 @Composable
 private fun Toggle(icon: ImageVector, desc: String, on: Boolean, badge: ImageVector? = null, onClick: () -> Unit) {
     Box(
-        Modifier.size(56.dp).clip(CircleShape).background(if (on) Green else Color.White.copy(alpha = 0.18f)).clickable(onClick = onClick),
+        Modifier.size(48.dp).clip(CircleShape).background(if (on) Green else Color.White.copy(alpha = 0.18f)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, desc, tint = Color.White.copy(alpha = if (on) 1f else 0.7f))
