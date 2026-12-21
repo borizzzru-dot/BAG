@@ -119,7 +119,8 @@ class MainActivity : ComponentActivity() {
         var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
         val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
             val p = pending; pending = null
-            if (res.values.all { it }) p?.invoke()
+            val required = res.filterKeys { it != Manifest.permission.BLUETOOTH_CONNECT }
+            if (required.values.all { it }) p?.invoke()
             else if (p != null) toast("Нужен доступ к микрофону и камере для звонка")
         }
         val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -128,6 +129,8 @@ class MainActivity : ComponentActivity() {
             val need = buildList {
                 add(Manifest.permission.RECORD_AUDIO)
                 if (video) add(Manifest.permission.CAMERA)
+                // доступ к Bluetooth-гарнитуре; отказ не мешает звонку
+                if (Build.VERSION.SDK_INT >= 31) add(Manifest.permission.BLUETOOTH_CONNECT)
             }.filter { ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED }
             if (need.isEmpty()) block() else { pending = block; launcher.launch(need.toTypedArray()) }
         }

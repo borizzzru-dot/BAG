@@ -3,7 +3,12 @@ package app.bag.messenger.call
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -35,13 +40,18 @@ import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RTCStatsReport
+import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+
+private const val MAX_VIDEO_BPS = 2_500_000
+private const val MIN_VIDEO_BPS = 250_000
 
 enum class Phase { RINGING, CONNECTING, ACTIVE }
 
@@ -58,6 +68,10 @@ data class CallSession(
     val ice: String = "",
     /** p2p — прямое соединение, relay — через TURN-сервер. */
     val route: String = "",
+    /** Подключена Bluetooth-гарнитура. */
+    val btAvailable: Boolean = false,
+    /** Звук и микрофон сейчас идут через Bluetooth-гарнитуру. */
+    val btOn: Boolean = false,
 )
 
 private open class SdpAdapter : SdpObserver {
@@ -93,6 +107,11 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private var audioTrack: AudioTrack? = null
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
+    private var videoSender: RtpSender? = null
+    private var tuneJob: Job? = null
+    private var speakerWanted: Boolean? = null
+    private var btWanted = true
+    private var deviceCb: AudioDeviceCallback? = null
     private var capturer: CameraVideoCapturer? = null
     private var surfaceHelper: SurfaceTextureHelper? = null
 
@@ -209,12 +228,21 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         }, MediaConstraints())
     }
 
-    @Suppress("DEPRECATION")
+    /** Кнопка динамика: громкая связь вкл/выкл (при этом звук уходит с гарнитуры на телефон). */
     fun toggleSpeaker() {
         val s = _session.value ?: return
-        audioManager.isSpeakerphoneOn = !s.speakerOn
-        _session.value = s.copy(speakerOn = !s.speakerOn)
-        updateProximity()
+        speakerWanted = !s.speakerOn
+        btWanted = false
+        applyRoute()
+    }
+
+    /** Кнопка Bluetooth: переключить звук между гарнитурой и телефоном. */
+    fun toggleBluetooth() {
+        val s = _session.value ?: return
+        if (!s.btAvailable) return
+        btWanted = !s.btOn
+        if (!btWanted) speakerWanted = speakerWanted ?: s.video
+        applyRoute()
     }
 
     // ------------------------------------------------------------------ сигналинг
@@ -393,12 +421,53 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val track = f.createVideoTrack("bag-v0", src)
         videoTrack = track
         val sender = peer.addTrack(track, listOf("bag-s0"))
+        videoSender = sender
         runCatching {
             val params = sender.parameters
-            params.encodings.forEach { it.maxBitrateBps = 1_800_000; it.maxFramerate = 30 }
+            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            params.encodings.forEach {
+                it.maxBitrateBps = MAX_VIDEO_BPS; it.minBitrateBps = MIN_VIDEO_BPS; it.maxFramerate = 30
+                it.networkPriority = RtpParameters.Priority.HIGH
+                it.bitratePriority = 4.0
+            }
             sender.parameters = params
         }
+        startTuning()
         _localVideo.value = track
+    }
+
+    /** Как в VAV: раз в 4 секунды смотрим доступную исходящую полосу и подстраиваем потолок битрейта под неё. */
+    private fun startTuning() {
+        tuneJob?.cancel()
+        tuneJob = scope.launch {
+            delay(3000)
+            while (true) {
+                tuneOnce()
+                delay(4000)
+            }
+        }
+    }
+
+    private fun tuneOnce() {
+        val p = pc ?: return
+        val sender = videoSender ?: return
+        p.getStats { report: RTCStatsReport ->
+            val pair = report.statsMap.values.firstOrNull {
+                it.type == "candidate-pair" && it.members["state"] == "succeeded" && it.members["nominated"] == true
+            }
+            val avail = (pair?.members?.get("availableOutgoingBitrate") as? Number)?.toLong()
+            val target = if (avail != null && avail > 0) (avail * 0.85).toLong().coerceIn(MIN_VIDEO_BPS.toLong(), MAX_VIDEO_BPS.toLong()) else MAX_VIDEO_BPS.toLong()
+            runCatching {
+                val params = sender.parameters
+                var changed = false
+                params.encodings.forEach {
+                    val cur = it.maxBitrateBps?.toLong()
+                    // не дёргаем кодек из-за мелких колебаний
+                    if (cur == null || kotlin.math.abs(cur - target) > target / 10) { it.maxBitrateBps = target.toInt(); changed = true }
+                }
+                if (changed) sender.parameters = params
+            }
+        }
     }
 
     private val observer = object : PeerConnection.Observer {
@@ -542,6 +611,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     }
 
     private fun releaseMedia() {
+        tuneJob?.cancel(); tuneJob = null; videoSender = null
         runCatching { capturer?.stopCapture() }
         runCatching { pc?.close() }
         runCatching { pc?.dispose() }
@@ -572,14 +642,94 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             audioManager.requestAudioFocus(req)
         }
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        audioManager.isSpeakerphoneOn = _session.value?.video == true
-        _session.value = _session.value?.copy(speakerOn = _session.value?.video == true)
+        speakerWanted = null
+        btWanted = true
+        applyRoute()
+        // гарнитуру подключили/отключили посреди звонка — переключаем звук сразу
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+                if (added.any { isBt(it) }) btWanted = true
+                applyRoute()
+            }
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { applyRoute() }
+        }
+        deviceCb = cb
+        runCatching { audioManager.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper())) }
+    }
+
+    private fun isBt(d: AudioDeviceInfo): Boolean = when (d.type) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> true
+        AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID -> Build.VERSION.SDK_INT >= 31
+        else -> false
+    }
+
+    private fun btDevice(): AudioDeviceInfo? = runCatching {
+        if (Build.VERSION.SDK_INT >= 31) {
+            audioManager.availableCommunicationDevices.firstOrNull { isBt(it) }
+        } else {
+            val outs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            outs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                ?: outs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+        }
+    }.getOrNull()
+
+    private fun wiredPresent(): Boolean = runCatching {
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+    }.getOrDefault(false)
+
+    /**
+     * Выбор устройства звука: гарнитура Bluetooth (звук и её микрофон) → иначе проводные наушники →
+     * иначе динамик (видеозвонок) или разговорный динамик (аудиозвонок). Звук и микрофон идут через одно устройство.
+     */
+    @Suppress("DEPRECATION")
+    private fun applyRoute() {
+        val s0 = _session.value ?: return
+        runCatching {
+            val bt = btDevice()
+            val useBt = bt != null && btWanted
+            var speaker = false
+            if (useBt) {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    audioManager.setCommunicationDevice(bt!!)
+                } else {
+                    audioManager.isSpeakerphoneOn = false
+                    if (!audioManager.isBluetoothScoOn) { audioManager.startBluetoothSco() }
+                    audioManager.isBluetoothScoOn = true
+                }
+            } else {
+                if (Build.VERSION.SDK_INT < 31 && audioManager.isBluetoothScoOn) {
+                    audioManager.isBluetoothScoOn = false
+                    audioManager.stopBluetoothSco()
+                }
+                speaker = speakerWanted ?: (s0.video && !wiredPresent())
+                if (Build.VERSION.SDK_INT >= 31) {
+                    val list = audioManager.availableCommunicationDevices
+                    val target = if (speaker) list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    else list.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+                        ?: list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                    if (target != null) audioManager.setCommunicationDevice(target) else audioManager.clearCommunicationDevice()
+                } else {
+                    audioManager.isSpeakerphoneOn = speaker
+                }
+            }
+            val cur = _session.value ?: return
+            _session.value = cur.copy(speakerOn = speaker, btAvailable = bt != null, btOn = useBt)
+        }
+        updateProximity()
     }
 
     @Suppress("DEPRECATION")
     private fun restoreAudio() {
         runCatching { focusRequest?.let { audioManager.abandonAudioFocusRequest(it) } }
         focusRequest = null
+        runCatching { deviceCb?.let { audioManager.unregisterAudioDeviceCallback(it) } }
+        deviceCb = null
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 31) audioManager.clearCommunicationDevice()
+            else if (audioManager.isBluetoothScoOn) { audioManager.isBluetoothScoOn = false; audioManager.stopBluetoothSco() }
+        }
         audioManager.isSpeakerphoneOn = false
         audioManager.mode = AudioManager.MODE_NORMAL
     }

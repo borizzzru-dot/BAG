@@ -22,6 +22,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.BluetoothAudio
+import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -38,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import android.content.res.Configuration
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -115,6 +119,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         return
     }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var swapped by remember { mutableStateOf(false) }
     var remoteAspect by remember { mutableFloatStateOf(0f) }
     var drag by remember { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
@@ -132,23 +137,29 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                 Text("Соединение: ${s.ice}", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
         }
-        if (videoShown) {
-            // в альбомной ориентации собеседника показываем целиком (без обрезки), в портретной — на весь экран
-            if (landscape && remoteAspect > 0f) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    VideoView(remote, calls.eglBase, mirror = false, Modifier.aspectRatio(remoteAspect)) { w, h -> remoteAspect = w / h.toFloat() }
+        val localShown = s.video && local != null && s.camOn
+        // тап по маленькому окну меняет его местами с большим
+        val swap = swapped && localShown && remote != null
+        if (videoShown || (swap && localShown)) {
+            val bigTrack = if (swap) local else remote
+            val bigMirror = swap
+            key(swap) {
+                if (!swap && landscape && remoteAspect > 0f) {
+                    // в альбомной ориентации собеседника показываем целиком (без обрезки), в портретной — на весь экран
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        VideoView(bigTrack, calls.eglBase, mirror = bigMirror, Modifier.aspectRatio(remoteAspect)) { w, h -> remoteAspect = w / h.toFloat() }
+                    }
+                } else {
+                    VideoView(bigTrack, calls.eglBase, mirror = bigMirror, Modifier.fillMaxSize()) { w, h -> if (!swap) remoteAspect = w / h.toFloat() }
                 }
-            } else {
-                VideoView(remote, calls.eglBase, mirror = false, Modifier.fillMaxSize()) { w, h -> remoteAspect = w / h.toFloat() }
             }
             Column(Modifier.statusBarsPadding().padding(start = 72.dp, top = 12.dp)) {
                 Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Text(status, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
             }
         }
-        // своё видео — маленькое окно
-        if (s.video && local != null && s.camOn) {
-            // своё видео можно перетаскивать пальцем в любое место экрана
+        // маленькое окно: своё видео (или собеседник, если окна поменяли местами)
+        if (localShown) {
             Box(
                 Modifier.align(Alignment.TopEnd)
                     .offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
@@ -156,6 +167,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     .width(if (landscape) 160.dp else 110.dp).aspectRatio(if (landscape) 1.6f else 0.62f)
                     .onSizeChanged { previewSize = it }
                     .clip(RoundedCornerShape(16.dp))
+                    .pointerInput(remote != null) { detectTapGestures { if (remote != null) swapped = !swapped } }
                     .pointerInput(landscape) {
                         detectDragGestures { change, amount ->
                             change.consume()
@@ -165,7 +177,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                         }
                     },
             ) {
-                VideoView(local, calls.eglBase, mirror = true, Modifier.fillMaxSize())
+                key(swap) { VideoView(if (swap) remote else local, calls.eglBase, mirror = !swap, Modifier.fillMaxSize()) }
             }
         }
         IconButton(onMinimize, Modifier.statusBarsPadding().padding(8.dp)) { Icon(Icons.Default.KeyboardArrowDown, "Свернуть", tint = Color.White) }
@@ -178,15 +190,19 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    Toggle(if (s.micOn) Icons.Default.Mic else Icons.Default.MicOff, "Микрофон", !s.micOn) { calls.toggleMic() }
+                    Toggle(if (s.micOn) Icons.Default.Mic else Icons.Default.MicOff, if (s.btOn) "Микрофон гарнитуры" else "Микрофон", s.micOn, badge = if (s.btOn && s.micOn) Icons.Default.Bluetooth else null) { calls.toggleMic() }
                     if (s.video) {
-                        Toggle(if (s.camOn && local != null) Icons.Default.Videocam else Icons.Default.VideocamOff, "Камера", !(s.camOn && local != null)) {
+                        val camLit = s.camOn && local != null
+                        Toggle(if (camLit) Icons.Default.Videocam else Icons.Default.VideocamOff, "Камера", camLit) {
                             if (local == null) actions.enableCamera() else calls.toggleCamera()
                         }
                         if (local != null) Toggle(Icons.Default.Cameraswitch, "Переключить камеру", false) { calls.switchCamera() }
                     } else if (s.phase == Phase.ACTIVE) {
                         // аудиозвонок: камеру можно включить в любой момент — звонок станет видеозвонком
-                        Toggle(Icons.Default.Videocam, "Включить камеру", false) { actions.enableCamera() }
+                        Toggle(Icons.Default.VideocamOff, "Включить камеру", false) { actions.enableCamera() }
+                    }
+                    if (s.btAvailable) {
+                        Toggle(if (s.btOn) Icons.Default.BluetoothAudio else Icons.Default.BluetoothDisabled, if (s.btOn) "Гарнитура Bluetooth" else "Включить гарнитуру", s.btOn) { calls.toggleBluetooth() }
                     }
                     Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, "Громкая связь", s.speakerOn) { calls.toggleSpeaker() }
                     RoundButton(Icons.Default.CallEnd, "Завершить", Red) { calls.hangUp() }
@@ -203,12 +219,20 @@ private fun RoundButton(icon: ImageVector, desc: String, color: Color, onClick: 
     }
 }
 
+/** Включено — горит зелёным; выключено — не горит, значок перечёркнут (…Off). */
 @Composable
-private fun Toggle(icon: ImageVector, desc: String, active: Boolean, onClick: () -> Unit) {
+private fun Toggle(icon: ImageVector, desc: String, on: Boolean, badge: ImageVector? = null, onClick: () -> Unit) {
     Box(
-        Modifier.size(56.dp).clip(CircleShape).background(if (active) Color.White else Color.White.copy(alpha = 0.18f)).clickable(onClick = onClick),
+        Modifier.size(56.dp).clip(CircleShape).background(if (on) Green else Color.White.copy(alpha = 0.18f)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, desc, tint = if (active) Color(0xFF1B0B3A) else Color.White) }
+    ) {
+        Icon(icon, desc, tint = Color.White.copy(alpha = if (on) 1f else 0.7f))
+        if (badge != null) {
+            Box(Modifier.align(Alignment.TopEnd).size(20.dp).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
+                Icon(badge, null, tint = Green, modifier = Modifier.size(14.dp))
+            }
+        }
+    }
 }
 
 @Composable
