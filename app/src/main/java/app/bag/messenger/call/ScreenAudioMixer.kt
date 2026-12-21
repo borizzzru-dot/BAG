@@ -75,7 +75,7 @@ class ScreenAudioMixer {
         synchronized(lock) { rd = 0; wr = 0; count = 0 }
     }
 
-    private fun push(a: ShortArray, n: Int) = synchronized(lock) {
+    internal fun push(a: ShortArray, n: Int) = synchronized(lock) {
         for (i in 0 until n) {
             ring[wr] = a[i]; wr = (wr + 1) % ring.size
             if (count < ring.size) count++ else rd = (rd + 1) % ring.size
