@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.content.Intent
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -47,14 +49,14 @@ import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
-import org.webrtc.ScreenCapturerAndroid
+import org.webrtc.audio.AudioRecordDataCallback
+import org.webrtc.audio.JavaAudioDeviceModule
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 
 private const val MAX_VIDEO_BPS = 2_500_000
 private const val MIN_VIDEO_BPS = 250_000
-private const val SCREEN_BPS = 4_000_000
 
 enum class Phase { RINGING, CONNECTING, ACTIVE }
 
@@ -77,6 +79,10 @@ data class CallSession(
     val btOn: Boolean = false,
     /** Показываю экран своего устройства собеседнику. */
     val sharing: Boolean = false,
+    /** Вместе с экраном передаётся звук устройства. */
+    val shareAudio: Boolean = false,
+    /** Собеседник показывает свой экран. */
+    val peerSharing: Boolean = false,
 )
 
 private open class SdpAdapter : SdpObserver {
@@ -113,7 +119,12 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
     private var videoSender: RtpSender? = null
-    private var screenCapturer: ScreenCapturerAndroid? = null
+    private var screenCapturer: ProjectionCapturer? = null
+    private var projection: MediaProjection? = null
+    private var mixer: ScreenAudioMixer? = null
+    @Volatile private var mixerRef: ScreenAudioMixer? = null
+    private var pendingShare: Pair<Int, Intent>? = null
+    private var screenBps = 4_000_000
     private var screenSource: VideoSource? = null
     private var screenTrack: VideoTrack? = null
     private var screenHelper: SurfaceTextureHelper? = null
@@ -206,7 +217,9 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
     fun toggleMic() {
         val s = _session.value ?: return
-        audioTrack?.setEnabled(!s.micOn)
+        val m = mixer
+        if (m != null && s.sharing) m.micMuted = s.micOn   // звук устройства продолжает идти при выключенном микрофоне
+        else audioTrack?.setEnabled(!s.micOn)
         _session.value = s.copy(micOn = !s.micOn)
     }
 
@@ -240,51 +253,86 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     }
 
 
-    /** Показ экрана устройства. [data] — результат системного запроса MediaProjection. */
-    fun startScreenShare(data: Intent) {
+    /**
+     * Показ экрана. [resultCode]/[data] — ответ системного запроса MediaProjection. Параметры берутся из настроек:
+     * качество (720/1080/исходное), частота кадров и звук устройства.
+     */
+    fun startScreenShare(resultCode: Int, data: Intent) {
+        val s = _session.value ?: return
+        if (s.phase != Phase.ACTIVE || screenTrack != null || pendingShare != null) return
+        pendingShare = resultCode to data
+        // MediaProjection можно получать только из сервиса переднего плана нужного типа: ждём, пока он поднимется
+        CallService.start(app, s.video, share = true)
+        scope.launch {
+            delay(3000)
+            if (pendingShare != null) onShareServiceReady()   // запасной срок, если сервис не ответил
+        }
+    }
+
+    /** Сервис переднего плана с типом mediaProjection запущен — можно начинать захват. */
+    fun onShareServiceReady() {
+        val (code, data) = pendingShare ?: return
+        pendingShare = null
         val s = _session.value ?: return
         val p = pc ?: return
         val f = factory ?: return
-        if (s.phase != Phase.ACTIVE || screenTrack != null) return
-        CallService.start(app, s.video, share = true)   // для захвата экрана нужен сервис переднего плана нужного типа
-        scope.launch {
-            delay(500)
-            if (_session.value == null) return@launch
-            runCatching {
-                val cap = ScreenCapturerAndroid(data, object : android.media.projection.MediaProjection.Callback() {
-                    override fun onStop() { scope.launch { stopScreenShare() } }
-                })
-                val helper = SurfaceTextureHelper.create("bag-screen", eglBase.eglBaseContext)
-                val src = f.createVideoSource(true)
-                cap.initialize(helper, app, src.capturerObserver)
-                val dm = app.resources.displayMetrics
-                val k = minOf(1f, 1920f / maxOf(dm.widthPixels, dm.heightPixels))
-                val w = (dm.widthPixels * k).toInt() and 1.inv()
-                val h = (dm.heightPixels * k).toInt() and 1.inv()
-                cap.startCapture(w, h, 24)
-                val track = f.createVideoTrack("bag-screen", src)
-                screenCapturer = cap; screenHelper = helper; screenSource = src; screenTrack = track
-                val old = videoSender
-                if (old != null) {
-                    old.setTrack(track, false)
-                } else {
-                    videoSender = p.addTrack(track, listOf("bag-s0"))
-                    screenOnlySender = true
-                }
-                videoSender?.let { snd ->
-                    val params = snd.parameters
-                    params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-                    params.encodings.forEach { it.maxBitrateBps = SCREEN_BPS; it.maxFramerate = 24; it.networkPriority = 3 }
-                    snd.parameters = params
-                }
-                startTuning()
-                _session.value = _session.value?.copy(sharing = true, video = true)
-                if (screenOnlySender) renegotiate(p, s.peerId)
-            }.onFailure {
-                stopScreenShare()
-                _lastEnded.value = "Не удалось показать экран"
+        val cfg = repo.state.value.settings
+        runCatching {
+            val mpm = app.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val proj = mpm.getMediaProjection(code, data)
+            // обязательно до создания виртуального дисплея (Android 14+)
+            proj.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() { scope.launch { stopScreenShare() } }
+            }, Handler(Looper.getMainLooper()))
+            projection = proj
+
+            val fps = cfg.shareFps.coerceIn(5, 60)
+            screenBps = when {
+                cfg.shareRes == "720" -> if (fps > 30) 3_500_000 else 2_500_000
+                cfg.shareRes == "1080" -> if (fps > 30) 6_000_000 else 4_000_000
+                else -> if (fps > 30) 9_000_000 else 6_000_000
             }
+            val cap = ProjectionCapturer(app, proj, cfg.shareRes)
+            val helper = SurfaceTextureHelper.create("bag-screen", eglBase.eglBaseContext)
+            val src = f.createVideoSource(true)
+            cap.initialize(helper, app, src.capturerObserver)
+            cap.startCapture(0, 0, fps)
+            val track = f.createVideoTrack("bag-screen", src)
+            screenCapturer = cap; screenHelper = helper; screenSource = src; screenTrack = track
+
+            // звук устройства (Android 10+)
+            var withAudio = false
+            if (cfg.shareAudio && Build.VERSION.SDK_INT >= 29) {
+                val m = ScreenAudioMixer()
+                if (m.start(proj)) {
+                    // выключенный микрофон не должен глушить звук устройства: трек остаётся включённым, а голос обнуляем в миксере
+                    m.micMuted = !s.micOn
+                    if (!s.micOn) audioTrack?.setEnabled(true)
+                    mixer = m; mixerRef = m; withAudio = true
+                } else _lastEnded.value = "Звук устройства захватить не удалось — показываем только экран"
+            }
+
+            val old = videoSender
+            if (old != null) old.setTrack(track, false)
+            else { videoSender = p.addTrack(track, listOf("bag-s0")); screenOnlySender = true }
+            videoSender?.let { snd ->
+                val params = snd.parameters
+                params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                params.encodings.forEach { it.maxBitrateBps = screenBps; it.maxFramerate = fps; it.networkPriority = 3 }
+                snd.parameters = params
+            }
+            startTuning()
+            _session.value = _session.value?.copy(sharing = true, video = true, shareAudio = withAudio)
+            sendShareFlag(s.peerId, true)
+            if (screenOnlySender) renegotiate(p, s.peerId)
+        }.onFailure {
+            stopScreenShare()
+            _lastEnded.value = "Не удалось показать экран"
         }
+    }
+
+    private fun sendShareFlag(peerId: String, on: Boolean) {
+        repo.sendCall(JSONObject().put("type", "call-sdp").put("to", peerId).put("share", on))
     }
 
     private fun renegotiate(p: PeerConnection, peerId: String) {
@@ -296,16 +344,22 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         }, MediaConstraints())
     }
 
-    fun stopScreenShare() {
-        if (screenTrack == null && screenCapturer == null) return
+    fun stopScreenShare(refreshService: Boolean = true) {
+        pendingShare = null
+        val was = screenTrack != null || screenCapturer != null || projection != null
+        if (!was) return
+        val s = _session.value
         runCatching { videoSender?.setTrack(if (screenOnlySender) null else videoTrack, false) }
         screenOnlySender = false
+        mixerRef = null
+        runCatching { mixer?.stop() }
+        mixer = null
         runCatching { screenCapturer?.stopCapture() }
-        runCatching { screenCapturer?.dispose() }
         runCatching { screenTrack?.dispose() }
         runCatching { screenSource?.dispose() }
         runCatching { screenHelper?.dispose() }
-        screenCapturer = null; screenTrack = null; screenSource = null; screenHelper = null
+        runCatching { projection?.stop() }
+        screenCapturer = null; screenTrack = null; screenSource = null; screenHelper = null; projection = null
         runCatching {
             videoSender?.let { snd ->
                 val params = snd.parameters
@@ -314,7 +368,15 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 snd.parameters = params
             }
         }
-        _session.value = _session.value?.copy(sharing = false)
+        if (s != null) {
+            // если во время показа микрофон был «выключен» только в миксере — теперь выключаем сам трек
+            if (!s.micOn) audioTrack?.setEnabled(false)
+            _session.value = _session.value?.copy(sharing = false, shareAudio = false)
+            if (refreshService) {
+                sendShareFlag(s.peerId, false)
+                CallService.start(app, s.video)
+            }
+        }
     }
 
     /** Кнопка динамика: громкая связь вкл/выкл (при этом звук уходит с гарнитуры на телефон). */
@@ -398,7 +460,13 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             "call-sdp" -> {
                 val s = _session.value ?: return
                 val p = pc ?: return
-                if (from != s.peerId || !remoteDescSet) return
+                if (from != s.peerId) return
+                if (m.has("share")) {
+                    val on = m.optBoolean("share")
+                    _session.value = s.copy(peerSharing = on)
+                    if (!m.has("sdp")) return
+                }
+                if (!remoteDescSet) return
                 val sdp = m.optString("sdp").ifEmpty { return }
                 if (m.optString("sdpType") == "offer") {
                     p.setRemoteDescription(object : SdpAdapter() {
@@ -456,7 +524,16 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private fun ensureFactory(): PeerConnectionFactory {
         factory?.let { return it }
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions())
+        // свой модуль звука: через него подмешиваем звук устройства при показе экрана
+        val adm = JavaAudioDeviceModule.builder(app)
+            .setAudioRecordDataCallback(object : AudioRecordDataCallback {
+                override fun onAudioDataRecorded(audioFormat: Int, channelCount: Int, sampleRate: Int, audioBuffer: java.nio.ByteBuffer) {
+                    mixerRef?.mix(audioBuffer, sampleRate, channelCount)
+                }
+            })
+            .createAudioDeviceModule()
         val f = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(adm)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
             .createPeerConnectionFactory()
@@ -545,7 +622,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 it.type == "candidate-pair" && it.members["state"] == "succeeded" && it.members["nominated"] == true
             }
             val avail = (pair?.members?.get("availableOutgoingBitrate") as? Number)?.toLong()
-            val top = (if (screenTrack != null) SCREEN_BPS else MAX_VIDEO_BPS).toLong()
+            val top = (if (screenTrack != null) screenBps else MAX_VIDEO_BPS).toLong()
             val target = if (avail != null && avail > 0) (avail * 0.85).toLong().coerceIn(MIN_VIDEO_BPS.toLong(), top) else top
             runCatching {
                 val params = sender.parameters
@@ -701,7 +778,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     }
 
     private fun releaseMedia() {
-        stopScreenShare()
+        stopScreenShare(refreshService = false)
         tuneJob?.cancel(); tuneJob = null; videoSender = null
         runCatching { capturer?.stopCapture() }
         runCatching { pc?.close() }

@@ -42,7 +42,7 @@ object PipState { val active = kotlinx.coroutines.flow.MutableStateFlow(false) }
 class MainActivity : ComponentActivity() {
     private val projectionLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
         val d = r.data
-        if (r.resultCode == RESULT_OK && d != null) (application as BagApp).calls.startScreenShare(d)
+        if (r.resultCode == RESULT_OK && d != null) (application as BagApp).calls.startScreenShare(r.resultCode, d)
         else android.widget.Toast.makeText(this, "Показ экрана отменён", android.widget.Toast.LENGTH_SHORT).show()
     }
 

@@ -65,6 +65,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -122,6 +124,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
     }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var swapped by remember { mutableStateOf(false) }
+    var shareDialog by remember { mutableStateOf(false) }
     var remoteAspect by remember { mutableFloatStateOf(0f) }
     var drag by remember { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
@@ -146,7 +149,30 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
             val bigTrack = if (swap) local else remote
             val bigMirror = swap
             key(swap) {
-                if (!swap && landscape && remoteAspect > 0f) {
+                if (!swap && s.peerSharing && remoteAspect > 0f) {
+                    // экран собеседника показываем целиком; щипок — приближение, двойной тап — сброс
+                    var zoom by remember { mutableFloatStateOf(1f) }
+                    var pan by remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
+                    var box by remember { androidx.compose.runtime.mutableStateOf(IntSize.Zero) }
+                    Box(
+                        Modifier.fillMaxSize().background(Color.Black).onSizeChanged { box = it }
+                            .pointerInput(Unit) {
+                                androidx.compose.foundation.gestures.detectTransformGestures { _, p, z, _ ->
+                                    zoom = (zoom * z).coerceIn(1f, 5f)
+                                    val mx = box.width * (zoom - 1f) / 2f
+                                    val my = box.height * (zoom - 1f) / 2f
+                                    pan = Offset((pan.x + p.x).coerceIn(-mx, mx), (pan.y + p.y).coerceIn(-my, my))
+                                }
+                            }
+                            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = 1f; pan = Offset.Zero }) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        VideoView(
+                            bigTrack, calls.eglBase, mirror = false,
+                            Modifier.aspectRatio(remoteAspect).graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y },
+                        ) { w, h -> remoteAspect = w / h.toFloat() }
+                    }
+                } else if (!swap && landscape && remoteAspect > 0f) {
                     // в альбомной ориентации собеседника показываем целиком (без обрезки), в портретной — на весь экран
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         VideoView(bigTrack, calls.eglBase, mirror = bigMirror, Modifier.aspectRatio(remoteAspect)) { w, h -> remoteAspect = w / h.toFloat() }
@@ -160,8 +186,9 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                 Text(status, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
             }
         }
+        if (shareDialog) ShareDialog(onStart = { shareDialog = false; actions.shareScreen() }, onDismiss = { shareDialog = false })
         if (s.sharing) Text(
-            "● Вы показываете экран", Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp)
+            if (s.shareAudio) "● Вы показываете экран со звуком" else "● Вы показываете экран", Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp)
                 .background(Color(0xFFE5484D), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 4.dp),
             color = Color.White, style = MaterialTheme.typography.labelMedium,
         )
@@ -212,7 +239,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                         Toggle(if (s.btOn) Icons.Default.BluetoothAudio else Icons.Default.BluetoothDisabled, if (s.btOn) "Гарнитура Bluetooth" else "Включить гарнитуру", s.btOn) { calls.toggleBluetooth() }
                     }
                     if (s.phase == Phase.ACTIVE) Toggle(if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare, if (s.sharing) "Остановить показ экрана" else "Показать экран", s.sharing) {
-                        if (s.sharing) calls.stopScreenShare() else actions.shareScreen()
+                        if (s.sharing) calls.stopScreenShare() else shareDialog = true
                     }
                     Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, "Громкая связь", s.speakerOn) { calls.toggleSpeaker() }
                     RoundButton(Icons.Default.CallEnd, "Завершить", Red) { calls.hangUp() }
@@ -258,4 +285,43 @@ fun VideoView(track: VideoTrack?, egl: EglBase, mirror: Boolean, modifier: Modif
         if (track != null && v != null) runCatching { track.addSink(v) }
         onDispose { if (track != null && v != null) runCatching { track.removeSink(v) } }
     }
+}
+
+
+/** Параметры показа экрана, как в Discord: качество, частота кадров, звук устройства. */
+@Composable
+private fun ShareDialog(onStart: () -> Unit, onDismiss: () -> Unit) {
+    val repo = app.bag.messenger.ui.common.LocalRepo.current
+    val st by repo.state.collectAsStateWithLifecycle()
+    val cfg = st.settings
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Показать экран") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Качество", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("720" to "720p", "1080" to "1080p", "native" to "Исходное").forEach { (k, l) ->
+                        androidx.compose.material3.FilterChip(cfg.shareRes == k, { repo.updateSettings { it.copy(shareRes = k) } }, { Text(l) })
+                    }
+                }
+                Text("Кадров в секунду", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(15, 30, 60).forEach { f ->
+                        androidx.compose.material3.FilterChip(cfg.shareFps == f, { repo.updateSettings { it.copy(shareFps = f) } }, { Text("$f") })
+                    }
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 29) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Звук устройства")
+                        Text("Музыка, видео и игры. Некоторые приложения запрещают запись звука.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    androidx.compose.material3.Switch(cfg.shareAudio, { v -> repo.updateSettings { it.copy(shareAudio = v) } })
+                }
+                Text("Собеседник увидит всё, что на экране, включая уведомления. Более высокое качество требует хорошей связи.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onStart) { Text("Начать") } },
+        dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text("Отмена") } },
+    )
 }

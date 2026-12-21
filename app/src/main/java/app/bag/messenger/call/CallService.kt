@@ -17,6 +17,10 @@ class CallService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_SHARE) {
+            (application as BagApp).calls.stopScreenShare()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_HANGUP) {
             (application as BagApp).calls.hangUp()
             return START_NOT_STICKY
@@ -25,12 +29,17 @@ class CallService : Service() {
         val hang = androidx.core.app.PendingIntentCompat.getService(
             this, 2, Intent(this, CallService::class.java).setAction(ACTION_HANGUP), 0, false
         )
+        val share = intent?.getBooleanExtra(EXTRA_SHARE, false) == true
+        val stopShare = androidx.core.app.PendingIntentCompat.getService(
+            this, 3, Intent(this, CallService::class.java).setAction(ACTION_STOP_SHARE), 0, false
+        )
         val n: Notification = NotificationCompat.Builder(this, Notifier.CH_ONGOING)
             .setSmallIcon(android.R.drawable.sym_action_call)
             .setContentTitle("BAG")
-            .setContentText(if (video) "Идёт видеозвонок" else "Идёт звонок")
+            .setContentText(if (share) "Вы показываете экран" else if (video) "Идёт видеозвонок" else "Идёт звонок")
             .setOngoing(true).setCategory(NotificationCompat.CATEGORY_CALL)
             .setContentIntent(Notifier.openIntent(this, null, 3))
+            .apply { if (share) addAction(android.R.drawable.ic_media_pause, "Остановить показ", stopShare) }
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Завершить", hang)
             .build()
         if (Build.VERSION.SDK_INT >= 29) {
@@ -39,12 +48,14 @@ class CallService : Service() {
             if (intent?.getBooleanExtra(EXTRA_SHARE, false) == true) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             runCatching { startForeground(Notifier.ID_ONGOING, n, type) }.onFailure { stopSelf() }
         } else startForeground(Notifier.ID_ONGOING, n)
+        if (share) (application as BagApp).calls.onShareServiceReady()
         return START_NOT_STICKY
     }
 
     companion object {
         const val EXTRA_VIDEO = "video"
         const val EXTRA_SHARE = "share"
+        const val ACTION_STOP_SHARE = "app.bag.messenger.STOP_SHARE"
         const val ACTION_HANGUP = "app.bag.messenger.HANGUP"
         fun start(ctx: Context, video: Boolean, share: Boolean = false) =
             runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, CallService::class.java).putExtra(EXTRA_VIDEO, video).putExtra(EXTRA_SHARE, share)) }

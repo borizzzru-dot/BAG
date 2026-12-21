@@ -116,6 +116,10 @@ data class Settings(
     val autoNight: Boolean = false,
     val dayTheme: String = "ios",
     val nightTheme: String = "iosnight",
+    /** Показ экрана: качество 720 | 1080 | native, кадры/с, звук устройства. */
+    val shareRes: String = "1080",
+    val shareFps: Int = 30,
+    val shareAudio: Boolean = true,
 )
 
 data class AppState(
@@ -170,7 +174,8 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         .put("wr", settings.webrtcCalls).put("np", settings.notifyPreview).put("ts", settings.textScale.toDouble())
         .put("st", settings.sendTyping).put("sr", settings.sendReceipts).put("ho", settings.hideOnline).put("ka", settings.keepAlive)
         .put("br", settings.bubbleRadius).put("wall", settings.wall).put("acc", settings.accent).put("ls", settings.listStyle)
-        .put("sw", settings.swipe).put("an", settings.autoNight).put("dt", settings.dayTheme).put("nt", settings.nightTheme))
+        .put("sw", settings.swipe).put("an", settings.autoNight).put("dt", settings.dayTheme).put("nt", settings.nightTheme)
+        .put("sres", settings.shareRes).put("sfps", settings.shareFps).put("saud", settings.shareAudio))
 }
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
@@ -197,6 +202,9 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         autoNight = s?.optBoolean("an", false) ?: false,
         dayTheme = s?.optString("dt").orEmpty().ifBlank { "ios" },
         nightTheme = s?.optString("nt").orEmpty().ifBlank { "iosnight" },
+        shareRes = s?.optString("sres").orEmpty().ifBlank { "1080" },
+        shareFps = (s?.optInt("sfps", 30) ?: 30).coerceIn(5, 60),
+        shareAudio = s?.optBoolean("saud", true) ?: true,
     )
     val msgs = o.optJSONObject("messages")?.let { mo ->
         mo.keys().asSequence().associateWith { chat ->
