@@ -8,7 +8,7 @@ const els = {};
 
 export function initCallUI() {
   const calls = ctx.calls, c = ctx.client;
-  const audio = h('audio', { autoplay: true }); document.body.append(audio); els.audio = audio;
+  const audio = h('audio', { autoplay: true }); document.body.append(audio); els.audio = audio; audio.volume = (ctx.prefs.vol ?? 100) / 100;
   const applySink = () => { const id = ctx.prefs.spk; if (audio.setSinkId) audio.setSinkId(id || '').catch(() => {}); };
   window.addEventListener('bag-sink', applySink); applySink();
 
@@ -28,7 +28,11 @@ export function initCallUI() {
     ctx.native.attention(false);
   });
   calls.on('session', render);
-  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && overlay && !popEl) minimize(true); });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && overlay && !popEl && !document.fullscreenElement) minimize(true); });
+  // «нажми и говори»: пока удерживается пробел (вне полей ввода)
+  const typing = (e) => e.target?.matches?.('input, textarea, select') || document.querySelector('.dlg');
+  window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.repeat && overlay && ctx.prefs.ptt && !typing(e)) { e.preventDefault(); calls.setTalking(true); els.ptt?.classList.add('talk'); } });
+  window.addEventListener('keyup', (e) => { if (e.code === 'Space' && overlay && ctx.prefs.ptt) { calls.setTalking(false); els.ptt?.classList.remove('talk'); } });
 }
 
 function refreshVideos() {
@@ -42,8 +46,9 @@ function refreshVideos() {
   const localSrc = hasLocal ? ls : null;
   const bigSrc = swapped ? localSrc : remoteSrc, smallSrc = swapped ? remoteSrc : localSrc;
   if (big.srcObject !== bigSrc) big.srcObject = bigSrc; if (small.srcObject !== smallSrc) small.srcObject = smallSrc;
-  big.classList.toggle('noflip', !swapped); big.style.transform = swapped ? 'scaleX(-1)' : '';
-  small.classList.toggle('noflip', swapped);
+  const mir = ctx.prefs.mirror !== false;
+  big.classList.toggle('noflip', !swapped); big.style.transform = swapped && mir ? 'scaleX(-1)' : '';
+  small.classList.toggle('noflip', swapped || !mir);
   els.who.style.display = bigSrc ? 'none' : 'grid';
   els.pip.style.display = (smallSrc || s.sharing) ? 'block' : 'none';
   els.pipLbl.style.display = !smallSrc && s.sharing ? 'grid' : 'none';
@@ -55,7 +60,7 @@ function ctlBtn(name, title, onclick, cls = '') { const b = h('button', { class:
 
 function render(s) {
   clearInterval(timer);
-  if (!s) { overlay?.remove(); overlay = null; incoming?.remove(); incoming = null; popEl = null; document.querySelector('.callbar')?.remove(); return; }
+  if (!s) { cleanupExtras(); overlay?.remove(); overlay = null; incoming?.remove(); incoming = null; popEl = null; document.querySelector('.callbar')?.remove(); return; }
   const c = ctx.client;
   if (s.incoming && s.phase === 'ringing') {
     overlay?.remove(); overlay = null; incoming?.remove();
@@ -83,12 +88,18 @@ function build(s) {
   els.cam = ctlBtn('video', 'Камера', () => calls.toggleCam().catch(() => toast('Камера недоступна')));
   els.share = ctlBtn('screen', 'Показать экран', onShare);
   els.settings = ctlBtn('gear', 'Устройства', togglePop);
+  els.vol = h('button', { class: 'cbtn', title: 'Громкость', onclick: toggleVol }, '🔊');
+  els.rec = h('button', { class: 'cbtn', title: 'Записать звонок', onclick: toggleRec }, '⏺');
+  els.snap = h('button', { class: 'cbtn', title: 'Снимок экрана звонка', onclick: snapshot }, '📷');
+  els.stat = h('button', { class: 'cbtn', title: 'Качество связи', onclick: toggleStats }, '📶');
+  els.full = h('button', { class: 'cbtn', title: 'Во весь экран', onclick: () => { if (document.fullscreenElement) document.exitFullscreen(); else overlay.requestFullscreen().catch(() => {}); } }, '⛶');
+  els.ptt = h('div', { class: 'pttbadge', style: { display: 'none' } }, 'Удерживайте пробел, чтобы говорить');
   const hang = ctlBtn('hang', 'Завершить', () => calls.hangUp(), 'hang');
   const minb = h('button', { class: 'ibtn', style: { color: '#fff' }, title: 'Свернуть (Esc)', onclick: () => minimize(true) }, ico('min'));
   overlay = h('div', { class: 'call' },
     h('div', { class: 'top' }, h('div', null, els.title, els.sub), minb),
-    h('div', { class: 'stage' }, remote, els.who, els.pip, els.shareBadge),
-    h('div', { class: 'ctl' }, els.mic, els.cam, els.share, els.settings, hang));
+    h('div', { class: 'stage' }, remote, els.who, els.pip, els.shareBadge, els.ptt),
+    h('div', { class: 'ctl' }, els.mic, els.cam, els.share, els.vol, els.rec, els.snap, els.stat, els.full, els.settings, hang));
   // приближение чужого экрана колесом, перемещение — перетаскиванием, сброс — двойным щелчком
   let z = 1, ox = 0, oy = 0, drag = null;
   const tf = () => { remote.style.transform = overlay.classList.contains('swapped') ? 'scaleX(-1)' : `translate(${ox}px,${oy}px) scale(${z})`; };
@@ -100,6 +111,58 @@ function build(s) {
   document.body.append(overlay);
   refreshVideos();
 }
+
+// ---------- громкость, запись, снимок, качество ----------
+let rec = null, statBox = null, statT = null, volBox = null;
+function toggleVol() {
+  if (volBox) { volBox.remove(); volBox = null; return; }
+  const inp = h('input', { type: 'range', min: 0, max: 100, value: ctx.prefs.vol ?? 100, oninput: (e) => { ctx.prefs.vol = Number(e.target.value); savePrefs(); els.audio.volume = ctx.prefs.vol / 100; } });
+  volBox = h('div', { class: 'pop volpop' }, h('b', null, 'Громкость собеседника'), inp);
+  overlay.querySelector('.stage').append(volBox);
+}
+const stamp = () => new Date().toLocaleString('sv').replace(/[: ]/g, '-');
+function toggleRec() {
+  const calls = ctx.calls;
+  if (rec) { try { rec.mr.stop(); } catch {} return; }
+  try {
+    const ac = new AudioContext(), dest = ac.createMediaStreamDestination();
+    const remoteA = calls.remote.getAudioTracks()[0];
+    if (remoteA) ac.createMediaStreamSource(new MediaStream([remoteA])).connect(dest);
+    if (calls.mic) ac.createMediaStreamSource(new MediaStream([calls.mic])).connect(dest);
+    const vt = calls.remote.getVideoTracks().find((t) => t.readyState === 'live');
+    const stream = new MediaStream([...dest.stream.getAudioTracks(), ...(vt ? [vt] : [])]);
+    const mime = ['video/webm;codecs=vp8,opus', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
+    const mr = new MediaRecorder(vt ? stream : new MediaStream(dest.stream.getAudioTracks()), vt && mime ? { mimeType: mime } : undefined), chunks = [];
+    mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    mr.onstop = async () => {
+      rec = null; ac.close().catch(() => {}); els.rec?.classList.remove('share-on');
+      const blob = new Blob(chunks, { type: vt ? 'video/webm' : 'audio/webm' });
+      if (blob.size && await ctx.native.saveFile('BAG-звонок-' + stamp() + (vt ? '.webm' : '.weba'), await blob.arrayBuffer())) toast('Запись сохранена');
+    };
+    mr.start(1000); rec = { mr }; els.rec.classList.add('share-on'); toast('Запись звонка началась. Нажмите ещё раз, чтобы остановить и сохранить');
+  } catch (e) { console.error(e); toast('Не удалось начать запись'); }
+}
+async function snapshot() {
+  const v = [els.remote, els.local].find((x) => x?.srcObject && x.videoWidth);
+  if (!v) return toast('Нет видео для снимка');
+  const cv = document.createElement('canvas'); cv.width = v.videoWidth; cv.height = v.videoHeight;
+  cv.getContext('2d').drawImage(v, 0, 0);
+  const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+  if (blob && await ctx.native.saveFile('BAG-снимок-' + stamp() + '.png', await blob.arrayBuffer())) toast('Снимок сохранён');
+}
+function toggleStats() {
+  if (statBox) { clearInterval(statT); statBox.remove(); statBox = null; return; }
+  statBox = h('div', { class: 'pop statpop' }, 'Измеряю…');
+  overlay.querySelector('.stage').append(statBox);
+  const tick = async () => {
+    const st = await ctx.calls.stats().catch(() => null); if (!statBox) return;
+    if (!st) { statBox.textContent = 'Соединение не установлено'; return; }
+    const q = st.rtt == null ? '' : st.rtt < 80 ? '🟢' : st.rtt < 200 ? '🟡' : '🔴';
+    statBox.textContent = `${q} Задержка: ${st.rtt ?? '—'} мс\nПолучаю: ${st.inKbps} кбит/с · Отправляю: ${st.outKbps} кбит/с\nПотери: ${st.loss}%${st.jitter != null ? ' · джиттер ' + st.jitter + ' мс' : ''}${st.res ? '\nВидео: ' + st.res + ' · ' + st.fps + ' к/с' : ''}`;
+  };
+  tick(); statT = setInterval(tick, 1000);
+}
+function cleanupExtras() { if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
 
 function minimize(on) {
   overlay?.classList.toggle('min', on);
@@ -113,7 +176,9 @@ function update(s) {
   els.title.textContent = c.nameOf(s.peer);
   const dur = s.startedAt ? fmtDur(Date.now() - s.startedAt) : '';
   const route = s.route === 'relay' ? ' · через сервер' : s.route === 'direct' ? ' · напрямую' : '';
-  els.sub.textContent = s.phase === 'ringing' ? 'вызов…' : s.phase === 'connecting' ? 'соединение…' : dur + route;
+  els.sub.textContent = (s.phase === 'ringing' ? 'вызов…' : s.phase === 'connecting' ? 'соединение…' : dur + route) + (els.safe ? ' · 🔒 ' + els.safe : '');
+  if (s.phase === 'active' && els.safe == null) { els.safe = ''; ctx.calls.safetyCode().then((c) => { els.safe = c || null; }).catch(() => { els.safe = null; }); }
+  if (els.ptt) els.ptt.style.display = ctx.prefs.ptt && s.phase === 'active' ? 'block' : 'none';
   els.status.textContent = s.phase === 'ringing' ? 'Вызываем…' : s.phase === 'connecting' ? 'Соединяем…' : s.peerSharing ? '' : 'Нет видео';
   els.mic.className = 'cbtn ' + (s.micOn ? 'on' : 'off'); els.mic.replaceChildren(ico(s.micOn ? 'mic' : 'micOff'));
   els.cam.className = 'cbtn ' + (s.camOn ? 'on' : 'off'); els.cam.replaceChildren(ico(s.camOn ? 'video' : 'videoOff'));

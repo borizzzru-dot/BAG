@@ -1,11 +1,12 @@
 // Звонки BAG на WebRTC Chromium. Совместимо с Android (CallManager.kt): те же сигналы, SDP Unified Plan, trickle ICE.
 import { Emitter } from './client.js';
 
+const CAM_RES = { 360: [640, 360], 720: [1280, 720], 1080: [1920, 1080] };
 const RING_MS = 45000, CONNECT_MS = 30000;
 // потолки битрейта показа экрана — как в Android
 const SHARE_BPS = { 720: [2_500_000, 3_500_000], 1080: [4_000_000, 6_000_000], native: [6_000_000, 9_000_000] };
 
-export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false });
+export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100 });
 
 export class CallManager extends Emitter {
   /** @param client BagClient  @param getPrefs () => defaultMediaPrefs()-подобный объект  @param env окружение (для тестов): {mediaDevices, RTCPeerConnection, AudioContext, native} */
@@ -51,7 +52,7 @@ export class CallManager extends Emitter {
   }
   async #getCam() {
     const p = this.getPrefs();
-    try { return (await this.env.mediaDevices.getUserMedia({ video: { deviceId: p.cam ? { exact: p.cam } : undefined, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } })).getVideoTracks()[0]; }
+    try { return (await this.env.mediaDevices.getUserMedia({ video: { deviceId: p.cam ? { exact: p.cam } : undefined, width: { ideal: CAM_RES[p.camRes]?.[0] || 1280 }, height: { ideal: CAM_RES[p.camRes]?.[1] || 720 }, frameRate: { ideal: Number(p.camFps) || 30, max: Number(p.camFps) || 30 } } })).getVideoTracks()[0]; }
     catch (e) {
       if (e?.name === 'OverconstrainedError') { try { return (await this.env.mediaDevices.getUserMedia({ video: true })).getVideoTracks()[0]; } catch {} }
       return null;
@@ -202,9 +203,38 @@ export class CallManager extends Emitter {
 
   toggleMic() {
     const s = this.s; if (!s) return;
-    if (this.mix) this.mix.micGain.gain.value = s.micOn ? 0 : 1;
-    else if (this.mic) this.mic.enabled = !s.micOn;
-    this.#set({ micOn: !s.micOn });
+    this.#set({ micOn: !s.micOn }); this.#applyMic();
+  }
+  /** «Нажми и говори»: микрофон звучит, только пока удерживается клавиша (если включено в настройках). */
+  setTalking(on) { this.talking = !!on; this.#applyMic(); }
+  #applyMic() {
+    const s = this.s; if (!s) return;
+    const on = s.micOn && (!this.getPrefs().ptt || !!this.talking);
+    if (this.mix) this.mix.micGain.gain.value = on ? 1 : 0;
+    else if (this.mic) this.mic.enabled = on;
+  }
+  /** Короткий код безопасности: хэш отпечатков обеих сторон из SDP (у собеседника должен совпасть). */
+  async safetyCode() {
+    const pc = this.pc; if (!pc?.localDescription || !pc?.remoteDescription) return null;
+    const fp = (d) => (d.sdp.match(/a=fingerprint:\S+ (\S+)/) || [])[1];
+    const a = fp(pc.localDescription), b = fp(pc.remoteDescription); if (!a || !b) return null;
+    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode([a, b].sort().join('|'))));
+    return [...h.slice(0, 4)].map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase().replace(/(.{4})/, '$1 ');
+  }
+  /** Качество связи: задержка, скорость, потери, разрешение и кадры принимаемого видео. */
+  async stats() {
+    const pc = this.pc; if (!pc) return null;
+    const rep = await pc.getStats(), now = performance.now(), prev = this._st || { t: now, in: 0, out: 0 };
+    let rtt = null, bin = 0, bout = 0, lost = 0, recv = 0, res = '', fps = 0, jitter = null;
+    rep.forEach((r) => {
+      if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded' && r.currentRoundTripTime != null) rtt = Math.round(r.currentRoundTripTime * 1000);
+      if (r.type === 'inbound-rtp') { bin += r.bytesReceived || 0; lost += r.packetsLost || 0; recv += r.packetsReceived || 0; if (r.kind === 'video' && r.frameWidth) { res = r.frameWidth + '×' + r.frameHeight; fps = Math.round(r.framesPerSecond || 0); } if (r.kind === 'audio' && r.jitter != null) jitter = Math.round(r.jitter * 1000); }
+      if (r.type === 'outbound-rtp') bout += r.bytesSent || 0;
+    });
+    const dt = Math.max(0.2, (now - prev.t) / 1000);
+    const out = { rtt, inKbps: Math.max(0, Math.round((bin - prev.in) * 8 / dt / 1000)), outKbps: Math.max(0, Math.round((bout - prev.out) * 8 / dt / 1000)), loss: recv + lost ? Math.round(lost * 1000 / (recv + lost)) / 10 : 0, res, fps, jitter };
+    this._st = { t: now, in: bin, out: bout };
+    return out;
   }
   async toggleCam() {
     const s = this.s, pc = this.pc; if (!s || !pc) return;
@@ -275,12 +305,13 @@ export class CallManager extends Emitter {
     // музыке нужен битрейт выше речевого
     if (sender) { const pr = sender.getParameters(); if (pr.encodings?.[0]) { pr.encodings[0].maxBitrate = 128000; sender.setParameters(pr).catch(() => {}); } }
     this.mix = { ctx, micGain, sysGain, out, sysTrack };
+    this.#applyMic();
   }
   #unmix() {
     if (!this.mix) return;
     const { ctx, sysTrack } = this.mix; this.mix = null;
     this.pc?.getSenders().find((x) => x.track?.kind === 'audio')?.replaceTrack(this.mic).catch(() => {});
-    if (this.mic && this.s) this.mic.enabled = this.s.micOn;
+    this.#applyMic();
     try { sysTrack.stop(); } catch {} try { ctx.close(); } catch {}
     const sender = this.pc?.getSenders().find((x) => x.track?.kind === 'audio');
     if (sender) { const pr = sender.getParameters(); if (pr.encodings?.[0]) { delete pr.encodings[0].maxBitrate; sender.setParameters(pr).catch(() => {}); } }

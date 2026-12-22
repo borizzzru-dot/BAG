@@ -135,3 +135,9 @@ html[data-fx=off]{--g-fill:var(--panel);--g-fill2:var(--panel2);--g-edge:var(--l
 
 .pinbar{display:flex;align-items:center;gap:8px;padding:6px 14px;cursor:pointer;font-size:13px}
 .pinbar .ptxt{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60vw}
+
+.call .pop.statpop,.call .pop.volpop{position:absolute;right:16px;bottom:140px;left:auto;white-space:pre-line;font-size:13px;line-height:1.5;padding:12px 16px;min-width:230px;z-index:5;color:#fff}
+.call .volpop input{display:block;width:100%;margin-top:8px}
+.call .pttbadge{position:absolute;left:50%;top:70px;transform:translateX(-50%);background:rgba(0,0,0,.55);color:#fff;border-radius:16px;padding:5px 14px;font-size:13px;z-index:4}
+.call .pttbadge.talk{background:#1f9e55}
+.call .ctl .cbtn{font-size:20px}
