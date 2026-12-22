@@ -161,7 +161,7 @@ function setupIpc() {
       const r = await net.fetch('https://api.github.com/repos/borizzzru-dot/BAG/releases?per_page=30', { headers: { 'User-Agent': 'BAG-Desktop', Accept: 'application/vnd.github+json' } });
       if (!r.ok) return null;
       const list = await r.json();
-      const rel = list.find((x) => /^win-v\d/.test(x.tag_name) && !x.draft && !x.prerelease);
+      const rel = list.find((x) => /^win-v\d/.test(x.tag_name) && !x.draft);
       return rel ? { version: rel.tag_name.replace(/^win-v/, ''), url: rel.html_url, notes: String(rel.body || '').slice(0, 600) } : null;
     } catch { return null; }
   });

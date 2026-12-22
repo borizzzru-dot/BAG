@@ -33,3 +33,5 @@ jobs:
           name: BAG для Windows ${{ inputs.tag }}
           body: ${{ inputs.notes }}
           files: desktop/release/BAG-*.exe
+          prerelease: true
+          make_latest: false

@@ -68,12 +68,22 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
     fun dismiss() { if (_state.value is UpdateState.Available) _state.value = UpdateState.Idle }
 
     private fun fetchLatest(): UpdateInfo? {
-        val req = Request.Builder().url("https://api.github.com/repos/$REPO/releases/latest")
+        // /releases/latest может указывать на релиз Windows (win-v…), поэтому берём список и ищем свежий релиз Android (тег vX.Y.Z)
+        val req = Request.Builder().url("https://api.github.com/repos/$REPO/releases?per_page=30")
             .header("Accept", "application/vnd.github+json").build()
         http.newCall(req).execute().use { r ->
             if (r.code == 404) error("Релизы не найдены")
             if (!r.isSuccessful) error("Сервер обновлений вернул ошибку ${r.code}")
-            val j = JSONObject(r.body!!.string())
+            val arr = org.json.JSONArray(r.body!!.string())
+            val tagRe = Regex("^v[0-9]+(\\.[0-9]+)*$")
+            var best: JSONObject? = null
+            for (i in 0 until arr.length()) {
+                val j = arr.getJSONObject(i)
+                val t = j.optString("tag_name")
+                if (j.optBoolean("draft") || !tagRe.matches(t)) continue
+                if (best == null || isNewer(t, best.getString("tag_name"))) best = j
+            }
+            val j = best ?: error("Релизы Android не найдены")
             val tag = j.getString("tag_name")
             if (!isNewer(tag, BuildConfig.VERSION_NAME)) return null
             val assets = j.getJSONArray("assets")
