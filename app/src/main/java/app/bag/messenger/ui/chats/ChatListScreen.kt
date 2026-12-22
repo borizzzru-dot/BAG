@@ -46,7 +46,7 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
+import app.bag.messenger.ui.theme.GlassTopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -101,7 +101,7 @@ fun ChatListScreen(
     Scaffold(
         topBar = {
             when {
-                selected.isNotEmpty() -> TopAppBar(
+                selected.isNotEmpty() -> GlassTopAppBar(
                     navigationIcon = { IconButton({ selected = emptySet() }) { Icon(Icons.Default.Close, "Отмена") } },
                     title = { Text("Выбрано: ${selected.size}") },
                     actions = {
@@ -113,7 +113,7 @@ fun ChatListScreen(
                         IconButton({ confirmDelete = true }) { Icon(Icons.Default.Delete, "Удалить") }
                     },
                 )
-                searching -> TopAppBar(
+                searching -> GlassTopAppBar(
                     navigationIcon = { IconButton({ searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                     title = {
                         TextField(
@@ -125,7 +125,7 @@ fun ChatListScreen(
                     },
                     actions = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Очистить") } },
                 )
-                else -> TopAppBar(
+                else -> GlassTopAppBar(
                     navigationIcon = {
                         Box(Modifier.padding(start = 12.dp).clickable(onClick = onOpenProfile)) { Avatar(me.name, me.id, 36.dp) }
                     },
@@ -317,7 +317,7 @@ fun ArchiveScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
     val state by repo.state.collectAsStateWithLifecycle()
     val chats = state.chats.filter { it.archived }.sortedByDescending { it.lastTime }
     Scaffold(topBar = {
-        TopAppBar(
+        GlassTopAppBar(
             navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
             title = { Text("Архив") },
             actions = { if (chats.isNotEmpty()) androidx.compose.material3.TextButton({ chats.forEach { repo.setArchived(it.id, false) } }) { Text("Вернуть все") } },

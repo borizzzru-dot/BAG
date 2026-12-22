@@ -52,7 +52,8 @@ private val Dark = darkColorScheme(
 )
 
 private val BagShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
+    extraSmall = RoundedCornerShape(14.dp),
+    small = RoundedCornerShape(14.dp),
     medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp),

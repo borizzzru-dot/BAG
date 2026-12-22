@@ -92,7 +92,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
+import app.bag.messenger.ui.theme.GlassTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -234,14 +234,14 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
 
     Scaffold(
         topBar = {
-            if (searching) TopAppBar(
+            if (searching) GlassTopAppBar(
                 navigationIcon = { IconButton({ searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                 title = {
                     TextField(query, { query = it }, singleLine = true, placeholder = { Text("Поиск в чате") },
                         colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent), modifier = Modifier.fillMaxWidth())
                 },
-            ) else TopAppBar(
+            ) else GlassTopAppBar(
                 navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                 title = {
                     Row(Modifier.clickable { if (!self) onOpenProfile(peerId) }, verticalAlignment = Alignment.CenterVertically) {

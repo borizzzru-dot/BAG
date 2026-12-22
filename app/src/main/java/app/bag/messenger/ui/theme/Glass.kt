@@ -1,9 +1,16 @@
-@file:OptIn(ExperimentalHazeMaterialsApi::class)
+@file:OptIn(ExperimentalHazeMaterialsApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 
 package app.bag.messenger.ui.theme
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -56,4 +63,27 @@ fun Modifier.glassBubble(shape: Shape, tint: Color, mine: Boolean, fallback: Col
         .shadow(if (mine) 6.dp else 4.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = if (dark) 0.35f else 0.10f), spotColor = (if (mine) tint else Color(0xFF1B2F66)).copy(alpha = if (dark) 0.45f else 0.30f))
         .background(Brush.verticalGradient(listOf(top, bottom)), shape)
         .border(1.dp, Brush.verticalGradient(listOf(edge, edge.copy(alpha = 0.06f))), shape)
+}
+
+/**
+ * Верхняя панель. В теме Liquid Glass — парящая стеклянная «капсула» с отступами от краёв,
+ * в остальных темах — обычный TopAppBar.
+ */
+@Composable
+fun GlassTopAppBar(
+    title: @Composable () -> Unit,
+    navigationIcon: @Composable () -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    if (LocalGlass.current == null) {
+        TopAppBar(title = title, navigationIcon = navigationIcon, actions = actions)
+        return
+    }
+    Box(Modifier.statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp).glassPanel(RoundedCornerShape(30.dp))) {
+        TopAppBar(
+            title = title, navigationIcon = navigationIcon, actions = actions,
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
+        )
+    }
 }
