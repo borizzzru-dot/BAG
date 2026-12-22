@@ -222,9 +222,9 @@ function renderChatPane() {
   el.addEventListener('dragleave', (e) => { if (e.target === el || !el.contains(e.relatedTarget)) el.classList.remove('drag'); });
   el.addEventListener('drop', async (e) => { e.preventDefault(); el.classList.remove('drag'); for (const f of e.dataTransfer.files) await sendFileObj(f); });
   el.addEventListener('contextmenu', (e) => e.preventDefault());
-  const topStack = h('div', { class: 'top-stack' }, hdr, sbar), botStack = h('div', { class: 'bot-stack' }, replyBar, comp);
+  const pinBar = h('div', { class: 'pinbar', style: { display: 'none' } }), topStack = h('div', { class: 'top-stack' }, hdr, sbar, pinBar), botStack = h('div', { class: 'bot-stack' }, replyBar, comp);
   el.append(msgs, topStack, botStack, fileIn, h('div', { class: 'drop' }, 'Отпустите, чтобы отправить'));
-  chatUi = { sbar, sinp, ssel, scount, q: '', filter: 'all', hits: [], idx: -1, hdr, msgs, ta, replyBar, comp, micB, stick: true, els: new Map(), peer, sendB };
+  chatUi = { pinBar, sbar, sinp, ssel, scount, q: '', filter: 'all', hits: [], idx: -1, hdr, msgs, ta, replyBar, comp, micB, stick: true, els: new Map(), peer, sendB };
   if (window.ResizeObserver) { const fit = () => { el.style.setProperty('--top', topStack.offsetHeight + 12 + 'px'); el.style.setProperty('--bot', botStack.offsetHeight + 12 + 'px'); if (chatUi?.stick) msgs.scrollTop = msgs.scrollHeight; }; new ResizeObserver(fit).observe(topStack); new ResizeObserver(fit).observe(botStack); fit(); }
   function drawReply() { clear(replyBar); if (editing) { replyBar.style.display = 'flex'; replyBar.append(h('div', null, '✎ Редактирование'), h('button', { class: 'ibtn', onclick: () => { editing = null; ta.value = ''; autosize(); drawReply(); } }, ico('x'))); ta.focus(); return; } if (!reply) { replyBar.style.display = 'none'; return; } replyBar.style.display = 'flex'; replyBar.append(h('div', null, 'Ответ: ' + reply), h('button', { class: 'ibtn', onclick: () => { reply = null; drawReply(); } }, ico('x'))); ta.focus(); }
   chatUi.drawReply = drawReply;
@@ -240,6 +240,14 @@ function renderChatPane() {
 function updateHeader() {
   if (!chatUi) return;
   const peer = chatUi.peer, c = ctx.client, self = peer === c.me;
+  {
+    const pm = c.state.chats[peer]?.pinMsg, pmsg = pm && c.state.messages[peer]?.find((x) => x.id === pm);
+    clear(chatUi.pinBar);
+    chatUi.pinBar.style.display = pmsg ? 'flex' : 'none';
+    if (pmsg) chatUi.pinBar.append(
+      h('div', { class: 'grow', onclick: () => { const e = chatUi.els.get(pmsg.id)?.el; if (e) e.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, h('b', null, '📌 Закреплённое сообщение'), h('div', { class: 'ptxt' }, (pmsg.text || preview(pmsg)).slice(0, 120))),
+      h('button', { class: 'ibtn', title: 'Открепить', onclick: () => c.pinMessage(peer, pmsg.id, false) }, ico('x')));
+  }
   const typing = c.typing.has(peer), online = c.online.has(peer);
   clear(chatUi.hdr).append(avatar(peer, c.nameOf(peer), 40, online && !self), h('div', { class: 'grow t', onclick: () => openInfo(peer) }, h('b', null, c.nameOf(peer)), h('small', { class: typing || online ? 'on' : '' }, self ? 'заметки для себя' : typing ? 'печатает…' : online ? 'в сети' : '')),
     !self && h('button', { class: 'ibtn', title: 'Аудиозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, false) }, ico('phone')),
@@ -288,6 +296,8 @@ function msgEl(m, peer) {
     editing = m.id; reply = null; chatUi.ta.value = m.text; chatUi.drawReply();
   }, oncontextmenu: (e) => { e.preventDefault(); menu(e, [
     m.status !== 'failed' && m.status !== 'sending' && ['👍 ❤️ 😂 😮 😢 🙏', (e) => c.react(peer, m.id, e), 'rxrow'],
+    m.status !== 'failed' && m.status !== 'sending' && [c.state.chats[peer]?.pinMsg === m.id ? 'Открепить' : 'Закрепить', () => c.pinMessage(peer, m.id, c.state.chats[peer]?.pinMsg !== m.id)],
+    m.status !== 'failed' && m.status !== 'sending' && ['Переслать…', () => forwardMenu(e, m)],
     ['Ответить', () => { reply = (m.text || preview(m)).slice(0, 120); chatUi.drawReply(); }],
     m.text && ['Копировать', () => navigator.clipboard.writeText(m.text)],
     a && ['photo', 'file', 'music', 'voice', 'vnote'].includes(a.kind) && ['Сохранить как…', () => saveAtt(m)],
@@ -296,6 +306,18 @@ function msgEl(m, peer) {
     ['Удалить у меня', () => c.deleteMessage(peer, m.id), 'dng'],
     m.fromMe && m.status !== 'failed' && m.status !== 'sending' && ['Удалить у всех', () => c.deleteForEveryone(peer, m.id), 'dng']]); } }, body, h('div', { class: 'foot' }, m.edited && h('span', null, 'изм.'), fmtClock(m.time), st));
   return el;
+}
+function forwardMenu(e, m) {
+  const c = ctx.client;
+  const ids = [...new Set([c.me, ...Object.keys(c.state.chats), ...c.state.contacts.map((x) => x.id)])].slice(0, 14);
+  menu(e, ids.map((id) => [id === c.me ? '⭐ Избранное' : c.nameOf(id), async () => {
+    const att = m.att ? { ...m.att } : null;
+    if (att?.has && !att.data) att.data = await getBlob(m.id);
+    if (att) delete att.has;
+    if (att?.kind === 'poll') { try { const o = JSON.parse(att.extra); o.votes = {}; att.extra = JSON.stringify(o); } catch {} }
+    c.sendMessage(id, m.text, { reply: '↪ Переслано', att });
+    toast('Переслано');
+  }]));
 }
 async function retry(peer, m) { if (m.att?.has && !m.att.data) m.att.data = await getBlob(m.id); delete m.att?.has; ctx.client.retry(peer, m.id); }
 async function attData(m) { return m.att.data || (await getBlob(m.id)) || ''; }

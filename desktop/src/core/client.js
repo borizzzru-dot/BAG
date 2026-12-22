@@ -374,6 +374,9 @@ export class BagClient extends Emitter {
     } else if (b.x === 'edit') {
       if (msg.fromMe !== mine) return;   // править можно только своё
       msg.text = String(b.text || ''); msg.edited = true;
+    } else if (b.x === 'pin') {
+      const ch = this.#chat(chat);
+      if (b.on === false) { if (ch.pinMsg === mid) delete ch.pinMsg; } else ch.pinMsg = mid;
     } else if (b.x === 'del') {
       if (msg.fromMe !== mine) return;
       this.state.messages[chat] = list.filter((x) => x.id !== mid);
@@ -400,6 +403,10 @@ export class BagClient extends Emitter {
   editMessage(chat, mid, text) {
     const t = String(text || '').trim(); if (!t) return;
     const body = { x: 'edit', text: t };
+    this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
+  }
+  pinMessage(chat, mid, on) {
+    const body = { x: 'pin', on: !!on };
     this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
   }
   deleteForEveryone(chat, mid) {

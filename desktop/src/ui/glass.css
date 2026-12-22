@@ -132,3 +132,6 @@ html[data-fx=off]{--g-fill:var(--panel);--g-fill2:var(--panel2);--g-edge:var(--l
 .fchip{border:1px solid rgba(127,127,127,.35);background:transparent;color:var(--muted);border-radius:14px;padding:3px 11px;font-size:12.5px;cursor:pointer}
 .fchip.on{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--fg,inherit);border-color:var(--accent)}
 .msg.editable{cursor:pointer}
+
+.pinbar{display:flex;align-items:center;gap:8px;padding:6px 14px;cursor:pointer;font-size:13px}
+.pinbar .ptxt{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60vw}
