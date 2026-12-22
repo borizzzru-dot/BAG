@@ -121,6 +121,7 @@ export async function openSettings(tab = 'profile') {
         h('p', { class: 'hint' }, 'Закрытый ключ хранится на этом компьютере в зашифрованном виде (Windows DPAPI: расшифровать может только ваша учётная запись Windows). История переписки лежит в профиле приложения без отдельного шифрования.'));
     },
     async look(p) {
+      p.append(h('label', { class: 'field' }, h('span', null, 'Эффекты'), h('select', { class: 'inp', onchange: (e) => { ctx.prefs.fx = e.target.value; savePrefs(); applyTheme(); } }, [['liquid', 'Жидкое стекло (с преломлением)'], ['frosted', 'Матовое стекло (легче для слабых ПК)'], ['off', 'Без эффектов']].map(([v, l]) => h('option', { value: v, selected: (ctx.prefs.fx || 'liquid') === v }, l)))), h('p', { class: 'hint' }, 'Если интерфейс тормозит, выберите «Матовое стекло» или «Без эффектов».'));
       p.append(h('label', { class: 'field' }, h('span', null, 'Тема'), h('select', { class: 'inp', onchange: (e) => { ctx.prefs.theme = e.target.value; savePrefs(); applyTheme(); } }, [['auto', 'Как в системе'], ['light', 'Светлая'], ['dark', 'Тёмная']].map(([v, l]) => h('option', { value: v, selected: ctx.prefs.theme === v }, l)))));
     },
     async about(p) {

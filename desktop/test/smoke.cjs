@@ -15,5 +15,5 @@ module.exports.launch = async function launch(port, dataDir, extra = []) {
   const cdp = (method, params = {}) => new Promise((res) => { const i = ++id; pend.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
   const ev = async (expr) => { const r = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails.exception?.description || r.result.exceptionDetails)); return r.result?.result?.value; };
   const until = async (expr, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { try { const v = await ev(expr); if (v) return v; } catch {} await sleep(150); } throw new Error('timeout waiting: ' + expr + '\n' + log.slice(-1500)); };
-  return { ev, until, kill: () => { try { ws.close(); } catch {} p.kill('SIGKILL'); try { spawn('pkill', ['-f', `remote-debugging-port=${port}`]); } catch {} }, log: () => log };
+  return { cdp, ev, until, kill: () => { try { ws.close(); } catch {} p.kill('SIGKILL'); try { spawn('pkill', ['-f', `remote-debugging-port=${port}`]); } catch {} }, log: () => log };
 };

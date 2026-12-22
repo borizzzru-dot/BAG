@@ -1,13 +1,14 @@
 import { defaultMediaPrefs } from '../core/call.js';
 export const ctx = { native: window.native, client: null, calls: null, openChat: null, info: null };
 const KEY = 'bag.prefs';
-const defaults = () => ({ theme: 'auto', ...defaultMediaPrefs() });
+const defaults = () => ({ theme: 'auto', fx: 'liquid', ...defaultMediaPrefs() });
 export function loadPrefs() { try { return { ...defaults(), ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return defaults(); } }
 ctx.prefs = loadPrefs();
 export function savePrefs() { try { localStorage.setItem(KEY, JSON.stringify(ctx.prefs)); } catch {} }
 export function applyTheme() {
   const t = ctx.prefs.theme === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : ctx.prefs.theme;
   document.documentElement.dataset.theme = t;
+  document.documentElement.dataset.fx = ctx.prefs.fx || 'liquid';
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 export function toast(text, ms = 3200) {
