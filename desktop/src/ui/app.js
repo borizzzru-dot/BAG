@@ -281,7 +281,12 @@ function msgEl(m, peer) {
   const rx = Object.values(m.reacts || {});
   if (rx.length) { const cnt = {}; rx.forEach((e) => { cnt[e] = (cnt[e] || 0) + 1; }); body.push(h('div', { class: 'reacts' }, Object.entries(cnt).map(([e, n]) => h('span', { class: 'rx' + (m.reacts[ctx.client.me] === e ? ' mine' : ''), onclick: () => ctx.client.react(peer, m.id, e) }, n > 1 ? e + ' ' + n : e)))); }
   const st = m.fromMe ? h('span', { class: 'st ' + m.status, title: m.status === 'failed' ? 'Не отправлено — нажмите, чтобы повторить' : '', onclick: m.status === 'failed' ? () => retry(peer, m) : null }, STATUS[m.status] || '') : null;
-  const el = h('div', { class: 'msg' + (m.fromMe ? ' me' : ''), oncontextmenu: (e) => { e.preventDefault(); menu(e, [
+  const canEdit = m.fromMe && m.text && !a && m.status !== 'failed' && m.status !== 'sending';
+  const el = h('div', { class: 'msg' + (m.fromMe ? ' me' : '') + (canEdit ? ' editable' : ''), title: canEdit ? 'Нажмите, чтобы изменить' : '', onclick: (e) => {
+    // нажатие на своё текстовое сообщение — правка (ссылки и выделение текста не трогаем)
+    if (!canEdit || e.target.closest('a') || String(getSelection()).length) return;
+    editing = m.id; reply = null; chatUi.ta.value = m.text; chatUi.drawReply();
+  }, oncontextmenu: (e) => { e.preventDefault(); menu(e, [
     m.status !== 'failed' && m.status !== 'sending' && ['👍 ❤️ 😂 😮 😢 🙏', (e) => c.react(peer, m.id, e), 'rxrow'],
     ['Ответить', () => { reply = (m.text || preview(m)).slice(0, 120); chatUi.drawReply(); }],
     m.text && ['Копировать', () => navigator.clipboard.writeText(m.text)],

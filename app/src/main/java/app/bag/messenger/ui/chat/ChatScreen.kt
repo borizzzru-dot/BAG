@@ -671,6 +671,7 @@ private fun Bubble(
     var dx by remember { mutableFloatStateOf(0f) }
     val threshold = with(density) { 72.dp.toPx() }
     val mine = m.fromMe
+    val canEdit = mine && m.status != MsgStatus.FAILED && m.status != MsgStatus.SENDING && m.text.isNotBlank() && (m.att == null || m.att.kind == "photo")
     val cc = app.bag.messenger.ui.theme.LocalChatColors.current
     val bg = cc?.let { if (mine) it.outBubble else it.inBubble } ?: if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
     val glassOn = app.bag.messenger.ui.theme.LocalGlass.current != null
@@ -693,7 +694,14 @@ private fun Bubble(
                     if (m.status == MsgStatus.FAILED) Modifier.background(MaterialTheme.colorScheme.errorContainer, shape)
                     else Modifier.glassBubble(shape, app.bag.messenger.ui.theme.GlassAccent, mine, bg)
                 )
-                    .combinedClickable(onClick = { if (m.status == MsgStatus.FAILED) menu = true }, onLongClick = { menu = true })
+                    .combinedClickable(
+                        onClick = {
+                            // нажатие на своё текстовое сообщение — сразу правка; на неотправленное — меню повтора
+                            if (m.status == MsgStatus.FAILED) menu = true
+                            else if (canEdit) onEdit()
+                        },
+                        onLongClick = { menu = true },
+                    )
                     .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 m.replyText?.let {
@@ -734,7 +742,7 @@ private fun Bubble(
                 if (m.status == MsgStatus.FAILED) DropdownMenuItem({ Text("Повторить отправку") }, { menu = false; onRetry() })
                 else DropdownMenuItem({ Text("Ответить") }, { menu = false; onReply() })
                 DropdownMenuItem({ Text("Копировать") }, { menu = false; clip.setText(AnnotatedString(m.text.ifBlank { m.preview() })) })
-                if (mine && m.status != MsgStatus.FAILED && m.status != MsgStatus.SENDING && m.text.isNotBlank() && (m.att == null || m.att.kind == "photo"))
+                if (canEdit)
                     DropdownMenuItem({ Text("Изменить") }, { menu = false; onEdit() })
                 DropdownMenuItem({ Text("Удалить у меня", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
                 if (mine && m.status != MsgStatus.FAILED && m.status != MsgStatus.SENDING)

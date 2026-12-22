@@ -67,12 +67,31 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
 
     fun dismiss() { if (_state.value is UpdateState.Available) _state.value = UpdateState.Idle }
 
-    private fun fetchLatest(): UpdateInfo? {
+    private fun fetchLatest(): UpdateInfo? =
+        // API GitHub без токена ограничен по числу запросов с одного адреса (мобильные сети делят адрес) и отвечает 403/429:
+        // тогда берём версию с обычной страницы релизов без API
+        try { fetchViaApi() } catch (e: ApiLimited) { fetchViaRedirect() } catch (e: java.io.IOException) { fetchViaRedirect() }
+
+    private class ApiLimited : Exception()
+
+    private fun fetchViaRedirect(): UpdateInfo? {
+        val c = http.newBuilder().followRedirects(false).build()
+        c.newCall(Request.Builder().url("https://github.com/$REPO/releases/latest").build()).execute().use { r ->
+            val loc = r.header("Location") ?: error("Не удалось проверить обновления (код ${r.code})")
+            val tag = loc.substringAfterLast("/tag/", "").substringBefore('?')
+            if (!Regex("^v[0-9]+(\\.[0-9]+)*$").matches(tag)) error("Не удалось определить последнюю версию")
+            if (!isNewer(tag, BuildConfig.VERSION_NAME)) return null
+            return UpdateInfo(tag.removePrefix("v"), "", "https://github.com/$REPO/releases/download/$tag/BAG-$tag.apk", 0L)
+        }
+    }
+
+    private fun fetchViaApi(): UpdateInfo? {
         // /releases/latest может указывать на релиз Windows (win-v…), поэтому берём список и ищем свежий релиз Android (тег vX.Y.Z)
         val req = Request.Builder().url("https://api.github.com/repos/$REPO/releases?per_page=30")
             .header("Accept", "application/vnd.github+json").build()
         http.newCall(req).execute().use { r ->
             if (r.code == 404) error("Релизы не найдены")
+            if (r.code == 403 || r.code == 429) throw ApiLimited()
             if (!r.isSuccessful) error("Сервер обновлений вернул ошибку ${r.code}")
             val arr = org.json.JSONArray(r.body!!.string())
             val tagRe = Regex("^v[0-9]+(\\.[0-9]+)*$")

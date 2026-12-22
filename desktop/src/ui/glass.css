@@ -131,3 +131,4 @@ html[data-fx=off]{--g-fill:var(--panel);--g-fill2:var(--panel2);--g-edge:var(--l
 .folders{display:flex;gap:6px;padding:4px 8px 6px}
 .fchip{border:1px solid rgba(127,127,127,.35);background:transparent;color:var(--muted);border-radius:14px;padding:3px 11px;font-size:12.5px;cursor:pointer}
 .fchip.on{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--fg,inherit);border-color:var(--accent)}
+.msg.editable{cursor:pointer}
