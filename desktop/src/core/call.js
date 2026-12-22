@@ -17,7 +17,7 @@ export class CallManager extends Emitter {
     this.s = null; // текущая сессия
     this.pc = null; this.mic = null; this.cam = null; this.screen = null; this.sysAudio = null; this.mix = null;
     this.pendingOffer = null; this.pendingIce = []; this.remoteSet = false;
-    this.timers = {}; this.restartAttempts = 0; this.remote = new MediaStream(); this.ringtone = null;
+    this.timers = {}; this.sysSender = null; this.restartAttempts = 0; this.remote = new MediaStream(); this.ringtone = null;
     client.on('call-signal', (m) => this.#onSignal(m).catch((e) => console.error('call signal', e)));
     client.on('call-undelivered', (m) => {
       const s = this.s; if (s && !s.incoming && s.phase === 'ringing' && m.to === s.peer) this.#finish('Абонент не в сети', 'missed');
@@ -25,6 +25,7 @@ export class CallManager extends Emitter {
     client.on('conn', (c) => { if (c === 'online') this.#flushIce(); });
   }
 
+  #log(t) { this.emit('log', t); }
   #set(patch) { if (!this.s) return; this.s = { ...this.s, ...patch }; this.emit('session', this.s); }
   #iceServers() {
     const t = this.c.turn;
@@ -88,6 +89,7 @@ export class CallManager extends Emitter {
 
   #onIce(st) {
     if (!this.s) return;
+    this.#log('ICE: ' + st);
     this.#set({ ice: st });
     if (st === 'connected' || st === 'completed') {
       clearTimeout(this.timers.disc); clearTimeout(this.timers.conn); this.restartAttempts = 0;
@@ -260,31 +262,50 @@ export class CallManager extends Emitter {
     const hq = p.shareRes === '720' ? { width: { max: 1280 }, height: { max: 720 } } : p.shareRes === 'native' ? {} : { width: { max: 1920 }, height: { max: 1080 } };
     const video = { ...hq, frameRate: { ideal: Number(p.shareFps) || 30, max: Number(p.shareFps) || 30 } };
     let stream = null;
-    try {
-      stream = await this.env.mediaDevices.getDisplayMedia({ video, audio: audio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true } : false });
-    } catch (e1) {
-      try { await native?.chooseScreen(id, false); stream = await this.env.mediaDevices.getDisplayMedia({ video, audio: false }); this.emit('notice', 'Звук системы недоступен — показ без звука'); }
-      catch (e2) { this.emit('notice', 'Не удалось начать показ экрана'); return false; }
+    const tries = audio
+      ? [{ echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true }, { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, false]
+      : [false];
+    for (let i = 0; i < tries.length && !stream; i++) {
+      try {
+        if (i > 0) await native?.chooseScreen(id, !!tries[i]);
+        stream = await this.env.mediaDevices.getDisplayMedia({ video, audio: tries[i] });
+        if (audio && !stream.getAudioTracks().length) this.#log('Показ экрана: поток получен, но без звукового канала (попытка ' + (i + 1) + ')');
+      } catch (e) {
+        this.#log('Показ экрана: getDisplayMedia (попытка ' + (i + 1) + ') — ' + (e?.name || '') + ' ' + (e?.message || ''));
+        if (i === tries.length - 1) { this.emit('notice', 'Не удалось начать показ экрана'); return false; }
+        if (i === tries.length - 2 && audio) this.emit('notice', 'Звук системы недоступен — показываем только экран');
+      }
     }
     const vt = stream.getVideoTracks()[0]; if (!vt) return false;
     vt.contentHint = Number(p.shareFps) > 15 ? 'motion' : 'detail';
     vt.onended = () => this.stopShare();
     this.screen = stream;
     const at = stream.getAudioTracks()[0] || null;
-    if (at && this.mic) this.#mixAudio(at);
+    if (audio && !at) this.emit('notice', 'Звук компьютера захватить не удалось — показываем только экран');
     // 1) видео: подменяем дорожку камеры (без пересогласования) или добавляем новую
     const sender = this.#videoSender();
     await this.c.sendCall({ type: 'call-sdp', to: s.peer, share: true });
     if (sender) { await sender.replaceTrack(vt); const t = this.#videoTransceiver(); if (t && t.direction !== 'sendrecv' && t.direction !== 'sendonly') t.direction = 'sendrecv'; }
     else pc.addTrack(vt, this.localStream());
-    this.#set({ sharing: true, video: true, shareAudio: !!this.mix });
+    // звук компьютера идёт отдельной дорожкой (как в VAV): не смешивается с микрофоном и не искажается обработкой голоса
+    if (at) {
+      try {
+        at.onended = null;
+        if (this.sysSender) await this.sysSender.replaceTrack(at);
+        else this.sysSender = pc.addTrack(at, stream);
+        const sp = this.sysSender.getParameters(); if (!sp.encodings?.length) sp.encodings = [{}];
+        sp.encodings[0].maxBitrate = Number(p.shareAudioBps) || 192000; await this.sysSender.setParameters(sp).catch(() => {});
+        this.#log('Показ экрана: звук компьютера передаётся отдельной дорожкой');
+      } catch (e) { this.#log('Показ экрана: не удалось передать звук — ' + e?.message); this.emit('notice', 'Не удалось передать звук компьютера'); }
+    }
+    this.#set({ sharing: true, video: true, shareAudio: !!(at && this.sysSender?.track) });
     this.#tune(); this.emit('screen', stream);
     return true;
   }
   async stopShare() {
     const s = this.s, pc = this.pc; if (!s || !s.sharing) return;
     const st = this.screen; this.screen = null;
-    this.#unmix();
+    try { await this.sysSender?.replaceTrack(null); } catch {}
     st?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
     const sender = this.#videoSender();
     if (sender) { try { await sender.replaceTrack(this.cam || null); } catch {} }
@@ -430,7 +451,7 @@ export class CallManager extends Emitter {
     if (this.mix) { try { this.mix.sysTrack.stop(); this.mix.ctx.close(); } catch {} this.mix = null; }
     this.ls = null;
   }
-  #closePc() { const pc = this.pc; this.pc = null; if (pc) { pc.onicecandidate = pc.ontrack = pc.oniceconnectionstatechange = pc.onnegotiationneeded = null; try { pc.close(); } catch {} } }
+  #closePc() { const pc = this.pc; this.pc = null; this.sysSender = null; if (pc) { pc.onicecandidate = pc.ontrack = pc.oniceconnectionstatechange = pc.onnegotiationneeded = null; try { pc.close(); } catch {} } }
   #reset() { for (const k of Object.keys(this.timers)) clearTimeout(this.timers[k]); this.timers = {}; this.pendingIce = []; this.iceQueue = []; this.making = false; }
   #finish(note, result) {
     const s = this.s; if (!s) return;

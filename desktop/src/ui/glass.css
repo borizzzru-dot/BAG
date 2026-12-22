@@ -141,3 +141,5 @@ html[data-fx=off]{--g-fill:var(--panel);--g-fill2:var(--panel2);--g-edge:var(--l
 .call .pttbadge{position:absolute;left:50%;top:70px;transform:translateX(-50%);background:rgba(0,0,0,.55);color:#fff;border-radius:16px;padding:5px 14px;font-size:13px;z-index:4}
 .call .pttbadge.talk{background:#1f9e55}
 .call .ctl .cbtn{font-size:20px}
+
+.diagbox{width:100%;font:12px/1.45 Consolas,monospace;resize:vertical;white-space:pre-wrap}

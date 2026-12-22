@@ -1,3 +1,4 @@
+import './diag.js';
 import { BagClient, register, linkJoin, normalizeServerUrl, FILE_LIMIT } from '../core/client.js';
 import { CallManager } from '../core/call.js';
 import { isValidCode, normalizeCode } from '../core/crypto.js';

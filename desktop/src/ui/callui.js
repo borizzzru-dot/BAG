@@ -2,20 +2,34 @@ import { h, clear, avatar, fmtDur } from './util.js';
 import { ico } from './icons.js';
 import { ctx, toast, savePrefs } from './ctx.js';
 import { pickScreen } from './dialogs.js';
+import { dlog } from './diag.js';
 
 let overlay = null, incoming = null, timer = null, popEl = null;
 const els = {};
 
 export function initCallUI() {
   const calls = ctx.calls, c = ctx.client;
-  const audio = h('audio', { autoplay: true }); document.body.append(audio); els.audio = audio; audio.volume = (ctx.prefs.vol ?? 100) / 100;
-  const applySink = () => { const id = ctx.prefs.spk; if (audio.setSinkId) audio.setSinkId(id || '').catch(() => {}); };
-  window.addEventListener('bag-sink', applySink); applySink();
+  // каждая входящая звуковая дорожка (голос, звук компьютера собеседника) играет в своём элементе — Chromium иначе воспроизводит только первую
+  const auds = new Map();
+  els.setVolume = () => auds.forEach((a) => { a.volume = (ctx.prefs.vol ?? 100) / 100; });
+  const applySink = () => { const id = ctx.prefs.spk; auds.forEach((a) => a.setSinkId && a.setSinkId(id || '').catch(() => {})); };
+  window.addEventListener('bag-sink', applySink);
+  const syncAudio = (st) => {
+    const live = st.getAudioTracks();
+    for (const t of live) if (!auds.has(t.id)) {
+      const a = h('audio', { autoplay: true }); a.srcObject = new MediaStream([t]); document.body.append(a); auds.set(t.id, a);
+      a.volume = (ctx.prefs.vol ?? 100) / 100; if (ctx.prefs.spk && a.setSinkId) a.setSinkId(ctx.prefs.spk).catch(() => {});
+      a.play().catch(() => {}); dlog('звонок', 'входящая звуковая дорожка ' + (auds.size));
+    }
+    for (const [id, a] of auds) if (!live.some((t) => t.id === id)) { a.remove(); auds.delete(id); }
+  };
+  els.audio = { get volume() { return 1; }, set volume(v) { auds.forEach((a) => { a.volume = v; }); } };
 
-  calls.on('remote', (st) => { audio.srcObject = st; audio.play().catch(() => {}); refreshVideos(); });
+  calls.on('log', (t) => dlog('звонок', t));
+  calls.on('remote', (st) => { syncAudio(st); refreshVideos(); });
   calls.on('local', () => refreshVideos());
   calls.on('screen', () => refreshVideos());
-  calls.on('notice', (t) => toast(t, 4500));
+  calls.on('notice', (t) => { dlog('уведомление', t); toast(t, 4500); });
   calls.on('taken', () => toast('Звонок принят на другом устройстве'));
   calls.on('incoming', (from, video) => {
     const name = c.nameOf(from);

@@ -36,7 +36,7 @@ function devSelect(label, items, key, onchange) {
 export async function openSettings(tab = 'profile') {
   const c = ctx.client, st = c.state;
   const pane = h('div', { class: 'pane' });
-  const tabs = [['profile', 'Профиль'], ['devices', 'Устройства'], ['calls', 'Звонки и звук'], ['notify', 'Уведомления'], ['privacy', 'Приватность'], ['look', 'Оформление'], ['about', 'О программе']];
+  const tabs = [['profile', 'Профиль'], ['devices', 'Устройства'], ['calls', 'Звонки и звук'], ['notify', 'Уведомления'], ['privacy', 'Приватность'], ['diag', 'Диагностика'], ['look', 'Оформление'], ['about', 'О программе']];
   const nav = h('nav');
   let cleanup = null; let m;
   const show = async (t) => {
@@ -128,6 +128,28 @@ export async function openSettings(tab = 'profile') {
     async look(p) {
       p.append(h('label', { class: 'field' }, h('span', null, 'Эффекты'), h('select', { class: 'inp', onchange: (e) => { ctx.prefs.fx = e.target.value; savePrefs(); applyTheme(); } }, [['liquid', 'Жидкое стекло (с преломлением)'], ['frosted', 'Матовое стекло (легче для слабых ПК)'], ['off', 'Без эффектов']].map(([v, l]) => h('option', { value: v, selected: (ctx.prefs.fx || 'liquid') === v }, l)))), h('p', { class: 'hint' }, 'Если интерфейс тормозит, выберите «Матовое стекло» или «Без эффектов».'));
       p.append(h('label', { class: 'field' }, h('span', null, 'Тема'), h('select', { class: 'inp', onchange: (e) => { ctx.prefs.theme = e.target.value; savePrefs(); applyTheme(); } }, [['auto', 'Как в системе'], ['light', 'Светлая'], ['dark', 'Тёмная']].map(([v, l]) => h('option', { value: v, selected: ctx.prefs.theme === v }, l)))));
+    },
+    async diag(p, reg) {
+      const { diagLines, diagClear, dlog } = await import('./diag.js');
+      const inf = await ctx.native.info();
+      const sys = () => [
+        `BAG для Windows ${inf.version} (Electron ${inf.electron}, Chromium ${inf.chrome}${inf.portable ? ', портативная' : ''})`,
+        `ОС: ${inf.platform}; язык: ${navigator.language}; экран: ${screen.width}×${screen.height} @${devicePixelRatio}`,
+        `Аккаунт: ${st.profile.id}; устройство: ${c.devices.find((d) => d.current)?.name || '—'}; сервер: ${st.serverUrl}`,
+        `Соединение с сервером: ${c.conn}; звонок: ${ctx.calls?.s ? ctx.calls.s.phase + ' (' + (ctx.calls.s.route || 'маршрут не определён') + ')' : 'нет'}`,
+        `Настройки звонков: ${JSON.stringify(ctx.prefs)}`,
+      ].join('\n');
+      const box = h('textarea', { class: 'inp diagbox', readOnly: true, rows: 14, spellcheck: false });
+      const draw = () => { const l = diagLines(); box.value = l.length ? l.join('\n') : 'Ошибок и предупреждений пока нет.'; box.scrollTop = box.scrollHeight; };
+      const status = h('p', { class: 'hint' });
+      const refresh = () => { status.textContent = (c.conn === 'online' ? '● В сети' : '○ ' + c.conn) + ' · ' + (ctx.calls?.s ? 'идёт звонок' : 'звонка нет'); draw(); };
+      refresh(); const tm = setInterval(refresh, 2000); reg(() => clearInterval(tm));
+      p.append(h('h3', null, 'Диагностика'), status, box,
+        h('div', { class: 'row', style: { marginTop: '10px' } },
+          h('button', { class: 'btn primary', onclick: async () => { await navigator.clipboard.writeText('--- BAG: отчёт для поддержки ---\n' + sys() + '\n--- журнал ---\n' + diagLines().join('\n')); toast('Отчёт скопирован — отправьте его разработчику'); } }, 'Копировать отчёт об ошибках'),
+          h('button', { class: 'btn', onclick: () => { diagClear(); dlog('журнал', 'очищен'); draw(); } }, 'Очистить'),
+          h('button', { class: 'btn', onclick: () => { dlog('проверка', 'тестовая запись'); draw(); } }, 'Тестовая запись')),
+        h('p', { class: 'hint' }, 'В отчёт попадают версия программы, настройки звонков и последние события и ошибки. Содержимое переписки, ключи и пароли в него не входят.'));
     },
     async about(p) {
       const inf = await ctx.native.info();
