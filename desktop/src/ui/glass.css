@@ -127,3 +127,7 @@ html[data-fx=off]{--g-fill:var(--panel);--g-fill2:var(--panel2);--g-edge:var(--l
 .msg .reacts{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
 .msg .reacts .rx{background:rgba(127,127,127,.18);border-radius:12px;padding:1px 7px;font-size:13px;cursor:pointer}
 .msg .reacts .rx.mine{background:color-mix(in srgb,var(--accent) 30%,transparent)}
+
+.folders{display:flex;gap:6px;padding:4px 8px 6px}
+.fchip{border:1px solid rgba(127,127,127,.35);background:transparent;color:var(--muted);border-radius:14px;padding:3px 11px;font-size:12.5px;cursor:pointer}
+.fchip.on{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--fg,inherit);border-color:var(--accent)}

@@ -134,12 +134,14 @@ function renderSide() {
   rows = rows.filter((r) => !r.ch.archived && (!q || r.name.toLowerCase().includes(q) || r.id.includes(q)));
   rows.sort((a, b) => (a.id === c.me ? 1 : 0) - (b.id === c.me ? 1 : 0) || (b.last?.time || b.ch.lastTime || 0) - (a.last?.time || a.ch.lastTime || 0));
   clear(ui.list);
+  ui.list.append(h('div', { class: 'folders' }, [['all', 'Все'], ['unread', 'Непрочитанные']].map(([k, t]) => h('button', { class: 'fchip' + ((ctx.folder || 'all') === k ? ' on' : ''), onclick: () => { ctx.folder = k; renderSide(); } }, t))));
+  if (ctx.folder === 'unread') rows = rows.filter((r) => (r.ch.unread || 0) > 0);
   if (q && /^[a-z0-9_]{4,20}$/.test(q) && !rows.some((r) => r.id === q)) ui.list.append(h('div', { class: 'chat-i', onclick: () => startByLookup(q) }, h('div', { class: 'avatar', style: { width: '42px', height: '42px', background: 'var(--accent)' } }, ico('search')), h('div', { class: 'grow' }, h('div', { class: 'nm' }, 'Найти «' + q + '»'), h('div', { class: 'meta' }, 'Начать чат по ID'))));
   for (const r of rows) {
     const unread = r.ch.unread || 0;
     ui.list.append(h('div', { class: 'chat-i' + (r.id === ctx.openChat ? ' on' : ''), onclick: () => openChat(r.id), oncontextmenu: (e) => { e.preventDefault(); menu(e, [['Информация', () => openInfo(r.id)], r.id !== c.me && ['Удалить чат', async () => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(r.id); if (ctx.openChat === r.id) openChat(null); } }, 'dng']]); } },
       avatar(r.id, r.name, 42, c.online.has(r.id)),
-      h('div', { class: 'grow' }, h('div', { class: 'top' }, h('span', { class: 'nm' }, r.name), h('span', { class: 'meta' }, fmtListTime(r.last?.time))), h('div', { class: 'prev' }, h('span', null, c.typing.has(r.id) ? 'печатает…' : preview(r.last)), unread ? h('span', { class: 'badge' }, unread > 99 ? '99+' : unread) : null))));
+      h('div', { class: 'grow' }, h('div', { class: 'top' }, h('span', { class: 'nm' }, r.name), h('span', { class: 'meta' }, fmtListTime(r.last?.time))), h('div', { class: 'prev' }, h('span', null, c.typing.has(r.id) ? 'печатает…' : (r.ch.draft && r.id !== ctx.openChat) ? [h('b', { style: { color: 'var(--danger)' } }, 'Черновик: '), r.ch.draft.replace(/\s+/g, ' ')] : preview(r.last)), unread ? h('span', { class: 'badge' }, unread > 99 ? '99+' : unread) : null))));
   }
   if (q.length >= 2) {
     const found = searchAll(st.messages, q, 30);
@@ -208,6 +210,11 @@ function renderChatPane() {
     h('button', { class: 'ibtn', title: 'Раньше (Enter)', onclick: () => stepHit(-1) }, '▲'), h('button', { class: 'ibtn', title: 'Позже (Shift+Enter)', onclick: () => stepHit(1) }, '▼'), h('button', { class: 'ibtn', title: 'Закрыть (Esc)', onclick: () => toggleSearch(false) }, ico('x')));
   const comp = h('div', { class: 'composer' }, clipB, ta, micB, sendB);
   const autosize = () => { ta.style.height = '40px'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
+  // черновик: сохраняется при наборе, подставляется при открытии чата
+  const dch = c.state.chats[peer]; if (dch?.draft) { ta.value = dch.draft; autosize(); }
+  let draftT = null;
+  const saveDraft = () => { const ch = c.state.chats[peer]; if (!ch || editing) return; const v = ta.value.trim() ? ta.value : ''; if ((ch.draft || '') === v) return; if (v) ch.draft = v; else delete ch.draft; c.changed(); };
+  ta.addEventListener('input', () => { clearTimeout(draftT); draftT = setTimeout(saveDraft, 600); });
   ta.addEventListener('input', () => { autosize(); if (peer !== c.me && Date.now() - lastTyping > 3000 && ta.value) { lastTyping = Date.now(); c.sendTyping(peer); } });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } else if (e.key === 'Escape' && reply) { reply = null; drawReply(); } });
   ta.addEventListener('paste', async (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); for (const x of f) await sendFileObj(x); } });
@@ -225,7 +232,7 @@ function renderChatPane() {
     if (rec) { stopRec(true); return; }
     const t = ta.value.trim(); if (!t) return;
     if (editing) { const e = editing; editing = null; c.editMessage(peer, e, t); ta.value = ''; autosize(); drawReply(); return; }
-    c.sendMessage(peer, t, { reply }); ta.value = ''; autosize(); reply = null; drawReply(); chatUi.stick = true;
+    c.sendMessage(peer, t, { reply }); if (c.state.chats[peer]) delete c.state.chats[peer].draft; ta.value = ''; autosize(); reply = null; drawReply(); chatUi.stick = true;
   }
   setTimeout(() => ta.focus(), 30);
   updateHeader(); renderMessages();
