@@ -25,6 +25,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -224,17 +230,37 @@ private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
             color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = if (glass) 0.dp else 6.dp, shadowElevation = if (glass) 0.dp else 14.dp,
         ) {
-            Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                tabs.forEach { t ->
-                    val sel = route == t.route
-                    val bg by animateColorAsState(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, label = "tabBg")
-                    val fg by animateColorAsState(if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant, label = "tabFg")
-                    Column(
-                        Modifier.weight(1f).clip(RoundedCornerShape(26.dp)).background(bg).clickable { onSelect(t.route) }.padding(vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(24.dp), tint = fg)
-                        Text(t.label, fontSize = 11.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+            // «жидкий» индикатор: плашка выбранной вкладки не мигает цветом, а плывёт между вкладками на пружине
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(6.dp)) {
+                val gap = 4.dp
+                val tabW = (maxWidth - gap * (tabs.size - 1)) / tabs.size
+                val idx = tabs.indexOfFirst { it.route == route }.coerceAtLeast(0)
+                val pillX by androidx.compose.animation.core.animateDpAsState(
+                    (tabW + gap) * idx,
+                    androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 380f), label = "pillX",
+                )
+                Box(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+                    Box(
+                        Modifier.offset(x = pillX).width(tabW).fillMaxHeight()
+                            .clip(RoundedCornerShape(26.dp)).background(MaterialTheme.colorScheme.primaryContainer)
+                            .then(if (glass) Modifier.border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.05f))), RoundedCornerShape(26.dp)) else Modifier),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        tabs.forEach { t ->
+                            val sel = route == t.route
+                            val fg by animateColorAsState(if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant, label = "tabFg")
+                            val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                            val pressed by src.collectIsPressedAsState()
+                            val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.92f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f), label = "tabScale")
+                            Column(
+                                Modifier.width(tabW).clip(RoundedCornerShape(26.dp)).clickable(src, null) { onSelect(t.route) }.padding(vertical = 8.dp)
+                                    .graphicsLayer { scaleX = scale; scaleY = scale },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(24.dp), tint = fg)
+                                Text(t.label, fontSize = 11.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                            }
+                        }
                     }
                 }
             }
