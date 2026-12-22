@@ -311,6 +311,14 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                     if (!s.micOn) audioTrack?.setEnabled(true)
                     mixer = m; mixerRef = m; withAudio = true
                     swapAudioProcessing(voiceMode = false)
+                    // через несколько секунд проверяем, идёт ли звук, и честно говорим, если нет
+                    scope.launch {
+                        delay(7000)
+                        if (mixer === m) {
+                            if (m.mixCalls == 0) _lastEnded.value = "Звук устройства не передаётся: аудиомодуль не запросил данные. Переподключите показ экрана"
+                            else if (m.peak < 50) _lastEnded.value = "Звук устройства пока не слышен: включите воспроизведение. Некоторые приложения запрещают захват своего звука"
+                        }
+                    }
                 } else _lastEnded.value = "Звук устройства захватить не удалось — показываем только экран"
             }
 

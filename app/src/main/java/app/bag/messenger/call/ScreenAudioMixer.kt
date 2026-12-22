@@ -32,6 +32,10 @@ class ScreenAudioMixer {
     private var count = 0
     private var tmp = ShortArray(0)
 
+    /** Диагностика: сколько раз вызывался микс и каков наибольший уровень захваченного звука устройства. */
+    @Volatile var mixCalls = 0; private set
+    @Volatile var peak = 0; private set
+
     @RequiresApi(Build.VERSION_CODES.Q)
     @SuppressLint("MissingPermission")
     fun start(projection: MediaProjection): Boolean {
@@ -77,6 +81,7 @@ class ScreenAudioMixer {
 
     internal fun push(a: ShortArray, n: Int) = synchronized(lock) {
         for (i in 0 until n) {
+            val v = kotlin.math.abs(a[i].toInt()); if (v > peak) peak = v
             ring[wr] = a[i]; wr = (wr + 1) % ring.size
             if (count < ring.size) count++ else rd = (rd + 1) % ring.size
         }
@@ -88,7 +93,9 @@ class ScreenAudioMixer {
     /** Вызывается потоком записи WebRTC (~каждые 10 мс): подмешивает звук устройства в буфер микрофона (PCM 16 бит). */
     fun mix(buf: ByteBuffer, sampleRate: Int, channels: Int) {
         if (channels < 1 || sampleRate < 8000) return
-        val sb = buf.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        mixCalls++
+        // позиция/предел буфера у WebRTC могут быть не «с нуля»: берём весь буфер целиком
+        val sb = buf.duplicate().apply { clear() }.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
         val total = sb.remaining()
         val frames = total / channels
         if (frames <= 0) return

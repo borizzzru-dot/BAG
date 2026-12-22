@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -115,7 +117,27 @@ fun GlassTopAppBar(
     title: @Composable () -> Unit,
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
+    /** Тонкая панель: ниже и с более мелким заголовком (главный экран). */
+    compact: Boolean = false,
 ) {
+    if (compact) {
+        val glass = LocalGlass.current != null
+        val row: @Composable () -> Unit = {
+            androidx.compose.foundation.layout.Row(
+                Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                navigationIcon()
+                androidx.compose.foundation.layout.Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    androidx.compose.material3.ProvideTextStyle(androidx.compose.material3.MaterialTheme.typography.titleMedium) { title() }
+                }
+                actions()
+            }
+        }
+        if (glass) Box(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 2.dp).glassPanel(RoundedCornerShape(24.dp))) { row() }
+        else Box(Modifier.fillMaxWidth().background(androidx.compose.material3.MaterialTheme.colorScheme.surface).statusBarsPadding()) { row() }
+        return
+    }
     if (LocalGlass.current == null) {
         TopAppBar(title = title, navigationIcon = navigationIcon, actions = actions)
         return

@@ -223,15 +223,15 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 
 @Composable
 private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
-    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 56.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
         val glass = LocalGlass.current != null
         Surface(
-            Modifier.fillMaxWidth().glassPanel(RoundedCornerShape(32.dp)), shape = RoundedCornerShape(32.dp),
+            Modifier.fillMaxWidth().glassPanel(RoundedCornerShape(26.dp)), shape = RoundedCornerShape(26.dp),
             color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = if (glass) 0.dp else 6.dp, shadowElevation = if (glass) 0.dp else 14.dp,
         ) {
             // «жидкий» индикатор: плашка выбранной вкладки не мигает цветом, а плывёт между вкладками на пружине
-            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(6.dp)) {
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(4.dp)) {
                 val gap = 4.dp
                 val tabW = (maxWidth - gap * (tabs.size - 1)) / tabs.size
                 val idx = tabs.indexOfFirst { it.route == route }.coerceAtLeast(0)
@@ -242,7 +242,7 @@ private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
                 Box(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
                     Box(
                         Modifier.offset(x = pillX).width(tabW).fillMaxHeight()
-                            .clip(RoundedCornerShape(26.dp)).background(MaterialTheme.colorScheme.primaryContainer)
+                            .clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.primaryContainer)
                             .then(if (glass) Modifier.border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.05f))), RoundedCornerShape(26.dp)) else Modifier),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -253,12 +253,12 @@ private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
                             val pressed by src.collectIsPressedAsState()
                             val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.92f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f), label = "tabScale")
                             Column(
-                                Modifier.width(tabW).clip(RoundedCornerShape(26.dp)).clickable(src, null) { onSelect(t.route) }.padding(vertical = 8.dp)
+                                Modifier.width(tabW).clip(RoundedCornerShape(22.dp)).clickable(src, null) { onSelect(t.route) }.padding(vertical = 4.dp)
                                     .graphicsLayer { scaleX = scale; scaleY = scale },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(24.dp), tint = fg)
-                                Text(t.label, fontSize = 11.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                                Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(20.dp), tint = fg)
+                                Text(t.label, fontSize = 9.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
                             }
                         }
                     }

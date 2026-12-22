@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.data.Chat
 import app.bag.messenger.data.Message
@@ -129,10 +130,11 @@ fun ChatListScreen(
                     actions = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Очистить") } },
                 )
                 else -> GlassTopAppBar(
+                    compact = true,
                     navigationIcon = {
-                        Box(Modifier.padding(start = 12.dp).clickable(onClick = onOpenProfile)) { Avatar(me.name, me.id, 36.dp) }
+                        Box(Modifier.padding(start = 8.dp).clickable(onClick = onOpenProfile)) { Avatar(me.name, me.id, 30.dp) }
                     },
-                    title = { Text("Чаты", fontWeight = FontWeight.SemiBold) },
+                    title = { Text("Чаты", fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
                     actions = {
                         IconButton({ searching = true }) { Icon(Icons.Default.Search, "Поиск") }
                         IconButton(onOpenStatuses) { Icon(Icons.Outlined.CameraAlt, "Статус") }
