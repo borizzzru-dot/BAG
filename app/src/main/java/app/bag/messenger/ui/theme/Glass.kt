@@ -26,6 +26,14 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
 import dev.chrisbanes.haze.hazeSource
+import androidx.compose.foundation.shape.CornerBasedShape
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -37,7 +45,11 @@ import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
 
 /** Окружение темы Liquid Glass: источник размытия (фон) и признак тёмной темы. null — обычная тема. */
-class GlassEnv(val state: HazeState, val dark: Boolean)
+class GlassEnv(
+    val state: HazeState, val dark: Boolean,
+    /** Только Android 13+: слой фона для настоящего преломления (линза). На старых версиях null — работает размытие Haze. */
+    val aurora: LayerBackdrop? = null, val content: LayerBackdrop? = null, val combined: Backdrop? = null,
+)
 
 val LocalGlass = compositionLocalOf<GlassEnv?> { null }
 
@@ -47,6 +59,25 @@ fun Modifier.glassPanel(shape: Shape = RoundedCornerShape(28.dp)): Modifier {
     val env = LocalGlass.current ?: return this
     val dark = env.dark
     val border = Color.White.copy(alpha = if (dark) 0.20f else 0.55f)
+    val bd = env.combined
+    if (bd != null && shape is CornerBasedShape) {
+        // Настоящее жидкое стекло: то, что под панелью, размывается, насыщается и преломляется по краям, как через линзу
+        return this
+            .outerGlow(shape, Color(0xFF1B2F66).copy(alpha = if (dark) 0.50f else 0.20f), spread = if (dark) 16.dp else 14.dp, dy = 5.dp)
+            .drawBackdrop(
+                backdrop = bd,
+                shape = { shape },
+                effects = {
+                    vibrancy()
+                    blur(8.dp.toPx())
+                    lens(12.dp.toPx(), 24.dp.toPx())
+                },
+                onDrawSurface = {
+                    drawRect(Color.White.copy(alpha = if (dark) 0.07f else 0.30f))
+                },
+            )
+            .border(1.dp, Brush.verticalGradient(listOf(border, border.copy(alpha = 0.05f))), shape)
+    }
     return this
         .outerGlow(shape, Color(0xFF1B2F66).copy(alpha = if (dark) 0.50f else 0.20f), spread = if (dark) 16.dp else 14.dp, dy = 5.dp)
         .clip(shape)
@@ -125,7 +156,8 @@ fun Modifier.outerGlow(shape: Shape, color: Color, spread: Dp = 12.dp, dy: Dp = 
 @Composable
 fun Modifier.glassSource(): Modifier {
     val env = LocalGlass.current ?: return this
-    return this.hazeSource(env.state)
+    val c = env.content
+    return this.hazeSource(env.state).let { if (c != null) it.layerBackdrop(c) else it }
 }
 
 /** Карточка в списке (строка чата) в теме Liquid Glass: стеклянная плашка. Вне темы — обычный фон. */

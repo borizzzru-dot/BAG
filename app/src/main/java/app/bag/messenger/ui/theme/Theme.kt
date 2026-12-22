@@ -32,6 +32,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import dev.chrisbanes.haze.rememberHazeState
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
@@ -165,7 +168,13 @@ fun BagTheme(
     else ChatColors(scheme.surfaceVariant, if (accentColor != null) accentColor.copy(alpha = if (dark) 0.36f else 0.22f).compositeOver(scheme.background) else scheme.primaryContainer, dark, bubbleRadius.dp)
     val glass = palette == "glass"
     val haze = rememberHazeState()
-    val env = remember(haze, dark) { GlassEnv(haze, dark) }
+    val lens = glass && Build.VERSION.SDK_INT >= 33
+    val auroraBd = rememberLayerBackdrop()
+    val contentBd = rememberLayerBackdrop()
+    val combinedBd = rememberCombinedBackdrop(auroraBd, contentBd)
+    val env = remember(haze, dark, lens, auroraBd, contentBd, combinedBd) {
+        if (lens) GlassEnv(haze, dark, auroraBd, contentBd, combinedBd) else GlassEnv(haze, dark)
+    }
     MaterialTheme(colorScheme = scheme, shapes = BagShapes) {
       CompositionLocalProvider(LocalChatColors provides chat) {
         // Структура дерева одинакова во всех темах: при смене темы экраны не пересоздаются и вас не выкидывает на главный экран
@@ -174,7 +183,7 @@ fun BagTheme(
                 val drift = rememberInfiniteTransition(label = "aurora")
                 val t by drift.animateFloat(0f, 1f, infiniteRepeatable(tween(48000, easing = LinearEasing), RepeatMode.Reverse), label = "t")
                 // фон со светящимися пятнами, которые медленно плывут — его и размывают стеклянные панели
-                Box(Modifier.fillMaxSize().hazeSource(haze).background(glassBackground(dark)).drawBehind {
+                Box(Modifier.fillMaxSize().hazeSource(haze).let { if (lens) it.layerBackdrop(auroraBd) else it }.background(glassBackground(dark)).drawBehind {
                     val a = if (dark) 0.55f else 0.38f
                     val m = size.minDimension
                     val w = (t * 2 * Math.PI).toFloat()
