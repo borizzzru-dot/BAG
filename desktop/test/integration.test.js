@@ -115,3 +115,27 @@ test('сигналы звонка шифруются и доходят; call-tak
   await b.sendCall({ type: 'ice', to: 'call_a3', sdpMid: '0', sdpMLineIndex: 0, candidate: 'candidate:1' });
   assert.equal((await ice)[0].candidate, 'candidate:1');
 });
+
+test('реакции, правка и удаление у всех доходят до собеседника; чужое сообщение править нельзя', async () => {
+  const a = mk(await register({ url: URL_, name: 'Вера', id: 'vera_t4' }), 'PC'); clients.push(a);
+  const b = mk(await register({ url: URL_, name: 'Глеб', id: 'gleb_t4' }), 'PC'); clients.push(b);
+  await online(a); await online(b);
+  const l = await a.lookup('gleb_t4'); a.ensureContact('gleb_t4', l.name);
+  const got = waitEvent(b, 'message');
+  const m = a.sendMessage('gleb_t4', 'первый вариант');
+  await got;
+  const id = a.state.messages.gleb_t4[0].id;
+  await b.react('vera_t4', id, '👍');
+  await until(() => a.state.messages.gleb_t4[0].reacts?.gleb_t4 === '👍');
+  await b.react('vera_t4', id, '👍');   // повторно — снимает
+  await until(() => !a.state.messages.gleb_t4[0].reacts?.gleb_t4);
+  await a.editMessage('gleb_t4', id, 'исправлено');
+  await until(() => b.state.messages.vera_t4[0].text === 'исправлено' && b.state.messages.vera_t4[0].edited);
+  await b.editMessage('vera_t4', id, 'подделка');   // у Глеба это чужое сообщение
+  await sleep(300);
+  assert.equal(b.state.messages.vera_t4[0].text, 'исправлено');
+  assert.equal(a.state.messages.gleb_t4[0].text, 'исправлено');
+  await a.deleteForEveryone('gleb_t4', id);
+  await until(() => !b.state.messages.vera_t4?.length);
+  assert.equal(a.state.messages.gleb_t4.length, 0);
+});

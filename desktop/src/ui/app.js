@@ -171,7 +171,9 @@ function checkUpdates() {
 
 function menu(e, items) {
   document.querySelector('.menu')?.remove();
-  const m = h('div', { class: 'menu' }, items.filter(Boolean).map(([l, fn, cls]) => h('button', { class: cls || '', onclick: () => { m.remove(); fn(); } }, l)));
+  const m = h('div', { class: 'menu' }, items.filter(Boolean).map(([l, fn, cls]) => cls === 'rxrow'
+    ? h('div', { class: 'rxrow' }, l.split(/\s+/).map((e) => h('button', { onclick: () => { m.remove(); fn(e); } }, e)))
+    : h('button', { class: cls || '', onclick: () => { m.remove(); fn(); } }, l)));
   document.body.append(m);
   const r = m.getBoundingClientRect(); m.style.left = Math.min(e.clientX, innerWidth - r.width - 8) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - r.height - 8) + 'px';
   const off = () => { m.remove(); document.removeEventListener('mousedown', off, true); };
@@ -179,9 +181,9 @@ function menu(e, items) {
 }
 
 // ---------- чат ----------
-let chatUi = null, reply = null, rec = null, lastTyping = 0, renderedFor = null;
+let chatUi = null, editing = null, reply = null, rec = null, lastTyping = 0, renderedFor = null;
 function openChat(peer, jumpId) {
-  ctx.openChat = peer; ctx.client.openChat = peer; reply = null;
+  ctx.openChat = peer; ctx.client.openChat = peer; reply = null; editing = null;
   if (peer) { ctx.client.state.chats[peer] ||= { unread: 0, lastTime: 0 }; ctx.client.markRead(peer); }
   renderChatPane(); queue();
   if (jumpId) setTimeout(() => jumpTo(jumpId), 60);
@@ -217,11 +219,12 @@ function renderChatPane() {
   el.append(msgs, topStack, botStack, fileIn, h('div', { class: 'drop' }, 'Отпустите, чтобы отправить'));
   chatUi = { sbar, sinp, ssel, scount, q: '', filter: 'all', hits: [], idx: -1, hdr, msgs, ta, replyBar, comp, micB, stick: true, els: new Map(), peer, sendB };
   if (window.ResizeObserver) { const fit = () => { el.style.setProperty('--top', topStack.offsetHeight + 12 + 'px'); el.style.setProperty('--bot', botStack.offsetHeight + 12 + 'px'); if (chatUi?.stick) msgs.scrollTop = msgs.scrollHeight; }; new ResizeObserver(fit).observe(topStack); new ResizeObserver(fit).observe(botStack); fit(); }
-  function drawReply() { clear(replyBar); if (!reply) { replyBar.style.display = 'none'; return; } replyBar.style.display = 'flex'; replyBar.append(h('div', null, 'Ответ: ' + reply), h('button', { class: 'ibtn', onclick: () => { reply = null; drawReply(); } }, ico('x'))); ta.focus(); }
+  function drawReply() { clear(replyBar); if (editing) { replyBar.style.display = 'flex'; replyBar.append(h('div', null, '✎ Редактирование'), h('button', { class: 'ibtn', onclick: () => { editing = null; ta.value = ''; autosize(); drawReply(); } }, ico('x'))); ta.focus(); return; } if (!reply) { replyBar.style.display = 'none'; return; } replyBar.style.display = 'flex'; replyBar.append(h('div', null, 'Ответ: ' + reply), h('button', { class: 'ibtn', onclick: () => { reply = null; drawReply(); } }, ico('x'))); ta.focus(); }
   chatUi.drawReply = drawReply;
   async function send() {
     if (rec) { stopRec(true); return; }
     const t = ta.value.trim(); if (!t) return;
+    if (editing) { const e = editing; editing = null; c.editMessage(peer, e, t); ta.value = ''; autosize(); drawReply(); return; }
     c.sendMessage(peer, t, { reply }); ta.value = ''; autosize(); reply = null; drawReply(); chatUi.stick = true;
   }
   setTimeout(() => ta.focus(), 30);
@@ -238,7 +241,7 @@ function updateHeader() {
 }
 
 // --- сообщения ---
-const sigOf = (m) => [m.status, m.text, m.att?.extra, m.att?.has, m.att?.data ? 1 : 0, m.reply, chatUi?.q].join('|');
+const sigOf = (m) => [m.status, m.text, m.edited ? 1 : 0, JSON.stringify(m.reacts || ''), m.att?.extra, m.att?.has, m.att?.data ? 1 : 0, m.reply, chatUi?.q].join('|');
 function renderMessages() {
   if (!chatUi) return;
   const peer = chatUi.peer, list = ctx.client.state.messages[peer] || [];
@@ -268,13 +271,18 @@ function msgEl(m, peer) {
   if (m.reply) body.push(h('div', { class: 'quote' }, m.reply));
   if (a) body.push(attEl(m));
   if (m.text) body.push(h('div', { class: 'txt' }, hlNodes(linkify(m.text, openUrl), chatUi?.q)));
+  const rx = Object.values(m.reacts || {});
+  if (rx.length) { const cnt = {}; rx.forEach((e) => { cnt[e] = (cnt[e] || 0) + 1; }); body.push(h('div', { class: 'reacts' }, Object.entries(cnt).map(([e, n]) => h('span', { class: 'rx' + (m.reacts[ctx.client.me] === e ? ' mine' : ''), onclick: () => ctx.client.react(peer, m.id, e) }, n > 1 ? e + ' ' + n : e)))); }
   const st = m.fromMe ? h('span', { class: 'st ' + m.status, title: m.status === 'failed' ? 'Не отправлено — нажмите, чтобы повторить' : '', onclick: m.status === 'failed' ? () => retry(peer, m) : null }, STATUS[m.status] || '') : null;
   const el = h('div', { class: 'msg' + (m.fromMe ? ' me' : ''), oncontextmenu: (e) => { e.preventDefault(); menu(e, [
+    m.status !== 'failed' && m.status !== 'sending' && ['👍 ❤️ 😂 😮 😢 🙏', (e) => c.react(peer, m.id, e), 'rxrow'],
     ['Ответить', () => { reply = (m.text || preview(m)).slice(0, 120); chatUi.drawReply(); }],
     m.text && ['Копировать', () => navigator.clipboard.writeText(m.text)],
     a && ['photo', 'file', 'music', 'voice', 'vnote'].includes(a.kind) && ['Сохранить как…', () => saveAtt(m)],
     m.fromMe && m.status === 'failed' && ['Повторить отправку', () => retry(peer, m)],
-    ['Удалить у меня', () => c.deleteMessage(peer, m.id), 'dng']]); } }, body, h('div', { class: 'foot' }, fmtClock(m.time), st));
+    m.fromMe && m.text && !a && m.status !== 'failed' && m.status !== 'sending' && ['Изменить', () => { editing = m.id; reply = null; chatUi.ta.value = m.text; chatUi.drawReply(); }],
+    ['Удалить у меня', () => c.deleteMessage(peer, m.id), 'dng'],
+    m.fromMe && m.status !== 'failed' && m.status !== 'sending' && ['Удалить у всех', () => c.deleteForEveryone(peer, m.id), 'dng']]); } }, body, h('div', { class: 'foot' }, m.edited && h('span', null, 'изм.'), fmtClock(m.time), st));
   return el;
 }
 async function retry(peer, m) { if (m.att?.has && !m.att.data) m.att.data = await getBlob(m.id); delete m.att?.has; ctx.client.retry(peer, m.id); }

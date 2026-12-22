@@ -300,7 +300,10 @@ export class BagClient extends Emitter {
     const me = this.me, from = String(m.from).toLowerCase();
     const key = await this.ensureKey(from); if (!key) return;
     const plain = await C.openText(key, `vote|${from}|${me}|${m.id}`, m.enc || ''); if (plain == null) return;
-    let opt = -1; try { opt = Number(JSON.parse(plain).opt); } catch { return; }
+    let body; try { body = JSON.parse(plain); } catch { return; }
+    // «x» — расширенные действия поверх канала голосов (реакция, правка, удаление)
+    if (body && body.x) { this.#applyAction(from, from, m.id, body); return; }
+    const opt = Number(body.opt);
     const msg = this.state.messages[from]?.find((x) => x.id === m.id);
     if (msg) { applyVote(msg, from, opt); this.changed(); }
   }
@@ -311,6 +314,7 @@ export class BagClient extends Emitter {
     const plain = await C.openText(key, `sync|${me}|${me}|${m.id}`, m.enc || ''); if (plain == null) return;
     let p; try { p = JSON.parse(plain); } catch { return; }
     const peer = String(p.peer || '').toLowerCase(); if (!peer) return;
+    if (p.k === 'act') { this.#applyAction(peer, me, p.mid, p); return; }
     if (p.k === 'vote') {
       const msg = this.state.messages[peer]?.find((x) => x.id === p.mid);
       if (msg) { applyVote(msg, me, Number(p.opt)); this.changed(); }
@@ -358,6 +362,49 @@ export class BagClient extends Emitter {
       }
     }
     if (ok) this.#setStatus(peer, m.id, self ? 'delivered' : 'sent', 'sending');
+  }
+  /** Реакция, правка или удаление. who — кто совершил действие, chat — где лежит сообщение. */
+  #applyAction(chat, who, mid, b) {
+    const list = this.state.messages[chat]; const msg = list?.find((x) => x.id === mid); if (!msg) return;
+    const mine = who === this.me;
+    if (b.x === 'react') {
+      const r = { ...(msg.reacts || {}) };
+      if (b.e) r[who] = String(b.e); else delete r[who];
+      msg.reacts = r;
+    } else if (b.x === 'edit') {
+      if (msg.fromMe !== mine) return;   // править можно только своё
+      msg.text = String(b.text || ''); msg.edited = true;
+    } else if (b.x === 'del') {
+      if (msg.fromMe !== mine) return;
+      this.state.messages[chat] = list.filter((x) => x.id !== mid);
+    } else return;
+    this.changed();
+  }
+  async #sendAction(chat, mid, body) {
+    const me = this.me;
+    const own = await this.keyFor(me);
+    if (own) {
+      const sid = crypto.randomUUID();
+      this.send({ type: 'sync', to: me, id: sid, enc: await C.sealText(own, `sync|${me}|${me}|${sid}`, JSON.stringify({ ...body, k: 'act', peer: chat, mid })) });
+    }
+    if (chat !== me) {
+      const key = await this.ensureKey(chat); if (!key) return;
+      this.send({ type: 'vote', to: chat, id: mid, enc: await C.sealText(key, `vote|${me}|${chat}|${mid}`, JSON.stringify(body)) });
+    }
+  }
+  react(chat, mid, emoji) {
+    const cur = this.state.messages[chat]?.find((x) => x.id === mid)?.reacts?.[this.me];
+    const body = { x: 'react', e: cur === emoji ? '' : emoji };
+    this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
+  }
+  editMessage(chat, mid, text) {
+    const t = String(text || '').trim(); if (!t) return;
+    const body = { x: 'edit', text: t };
+    this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
+  }
+  deleteForEveryone(chat, mid) {
+    const body = { x: 'del' };
+    this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
   }
   async vote(chat, msgId, opt) {
     const me = this.me;
