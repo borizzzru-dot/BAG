@@ -39,6 +39,9 @@ data class Message(
     val status: MsgStatus,
     val replyText: String? = null,
     val att: Attachment? = null,
+    /** Реакции: id участника → эмодзи. */
+    val reacts: Map<String, String> = emptyMap(),
+    val edited: Boolean = false,
 ) {
     /** Короткая подпись для списка чатов и уведомлений. */
     fun preview(): String {
@@ -155,6 +158,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
             o.put(chat, JSONArray(list.takeLast(500).map { m ->
                 JSONObject().put("id", m.id).put("me", m.fromMe).put("text", m.text).put("t", m.time)
                     .put("st", m.status.name).put("re", m.replyText)
+                    .put("rx", if (m.reacts.isEmpty()) null else JSONObject(m.reacts)).put("ed", if (m.edited) true else null)
                     .put("att", m.att?.let { a ->
                         JSONObject().put("k", a.kind).put("n", a.name).put("m", a.mime).put("s", a.size)
                             .put("p", a.path).put("x", a.extra)
@@ -215,6 +219,8 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
                     status = runCatching { MsgStatus.valueOf(m.getString("st")) }.getOrDefault(MsgStatus.SENT)
                         .let { if (it == MsgStatus.SENDING) MsgStatus.FAILED else it },
                     replyText = if (m.isNull("re")) null else m.getString("re"),
+                    reacts = m.optJSONObject("rx")?.let { r -> r.keys().asSequence().associateWith { r.optString(it) } }.orEmpty(),
+                    edited = m.optBoolean("ed", false),
                     att = m.optJSONObject("att")?.let { a ->
                         Attachment(
                             a.optString("k"), a.optString("n"), a.optString("m"), a.optLong("s"),

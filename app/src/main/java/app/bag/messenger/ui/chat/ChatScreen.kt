@@ -167,6 +167,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
 
     var text by remember { mutableStateOf("") }
     var reply by remember { mutableStateOf<Message?>(null) }
+    var editing by remember { mutableStateOf<Message?>(null) }
     var attach by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -286,6 +287,16 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     if (glassOn) Modifier.padding(horizontal = 8.dp, vertical = 4.dp).glassPanel(RoundedCornerShape(30.dp)) else Modifier.background(MaterialTheme.colorScheme.surface)
                 )
             ) {
+                editing?.let { e ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.width(3.dp).height(32.dp).background(MaterialTheme.colorScheme.tertiary))
+                        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                            Text("Редактирование", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelMedium)
+                            Text(e.text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                        }
+                        IconButton({ editing = null; text = "" }) { Icon(Icons.Default.Close, "Отменить правку") }
+                    }
+                }
                 reply?.let { r ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.width(3.dp).height(32.dp).background(MaterialTheme.colorScheme.primary))
@@ -355,7 +366,12 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         Spacer(Modifier.width(6.dp))
                         if (text.isNotBlank()) {
                             FilledIconButton(
-                                onClick = { repo.sendMessage(peerId, text, reply?.text); text = ""; reply = null },
+                                onClick = {
+                                    val e = editing
+                                    if (e != null) { repo.editMessage(peerId, e.id, text); editing = null }
+                                    else { repo.sendMessage(peerId, text, reply?.text); reply = null }
+                                    text = ""
+                                },
                                 modifier = Modifier.size(48.dp),
                             ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить") }
                         } else {
@@ -428,6 +444,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     }
                     Spacer(Modifier.height(if (older != null && older.fromMe != m.fromMe) 8.dp else 2.dp))
                     Bubble(m, scale, state.contacts.any { it.id == peerId || it.id == contactIdOf(m) }, onReply = { reply = m }, onRetry = { repo.retry(m) }, onDelete = { repo.deleteMessage(peerId, m.id) },
+                        myId = repo.myId.orEmpty(), onReact = { e -> repo.react(peerId, m.id, e) },
+                        onEdit = { editing = m; reply = null; text = m.text }, onDeleteAll = { repo.deleteForEveryone(peerId, m.id) },
                         onVote = { opt -> repo.vote(peerId, m.id, opt) }, onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") })
                 }
             }
@@ -640,6 +658,7 @@ private fun Bubble(
     m: Message, scale: Float, inContacts: Boolean,
     onReply: () -> Unit, onRetry: () -> Unit, onDelete: () -> Unit,
     onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit,
+    myId: String = "", onReact: (String) -> Unit = {}, onEdit: () -> Unit = {}, onDeleteAll: () -> Unit = {},
 ) {
     val clip = LocalClipboardManager.current
     val density = LocalDensity.current
@@ -656,7 +675,7 @@ private fun Bubble(
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) androidx.compose.foundation.layout.Arrangement.End else androidx.compose.foundation.layout.Arrangement.Start) {
         Box(
-            Modifier.offset { IntOffset(dx.roundToInt(), 0) }
+            Modifier.padding(bottom = if (m.reacts.isNotEmpty()) 14.dp else 0.dp).offset { IntOffset(dx.roundToInt(), 0) }
                 .pointerInput(m.id) {
                     detectHorizontalDragGestures(
                         onDragEnd = { if (dx > threshold) onReply(); dx = 0f },
@@ -684,6 +703,7 @@ private fun Bubble(
                     Text(m.text, style = st.copy(fontSize = st.fontSize * scale, lineHeight = st.lineHeight * scale), modifier = Modifier.padding(top = if (m.att != null) 4.dp else 0.dp))
                 }
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (m.edited) Text("изм. ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(timeText(m.time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (mine) {
                         Spacer(Modifier.width(4.dp))
@@ -698,10 +718,36 @@ private fun Bubble(
                 }
             }
             DropdownMenu(menu, { menu = false }) {
+                if (m.status != MsgStatus.FAILED) Row(Modifier.padding(horizontal = 8.dp)) {
+                    listOf("👍", "❤️", "😂", "😮", "😢", "🙏").forEach { e ->
+                        Text(
+                            e, Modifier.clickable { menu = false; onReact(e) }.padding(horizontal = 6.dp, vertical = 6.dp),
+                            fontSize = 22.sp,
+                        )
+                    }
+                }
                 if (m.status == MsgStatus.FAILED) DropdownMenuItem({ Text("Повторить отправку") }, { menu = false; onRetry() })
                 else DropdownMenuItem({ Text("Ответить") }, { menu = false; onReply() })
                 DropdownMenuItem({ Text("Копировать") }, { menu = false; clip.setText(AnnotatedString(m.text.ifBlank { m.preview() })) })
-                DropdownMenuItem({ Text("Удалить", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
+                if (mine && m.status != MsgStatus.FAILED && m.status != MsgStatus.SENDING && m.text.isNotBlank() && (m.att == null || m.att.kind == "photo"))
+                    DropdownMenuItem({ Text("Изменить") }, { menu = false; onEdit() })
+                DropdownMenuItem({ Text("Удалить у меня", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
+                if (mine && m.status != MsgStatus.FAILED && m.status != MsgStatus.SENDING)
+                    DropdownMenuItem({ Text("Удалить у всех", color = MaterialTheme.colorScheme.error) }, { menu = false; onDeleteAll() })
+            }
+            if (m.reacts.isNotEmpty()) {
+                // реакции сгруппированы по эмодзи: «👍 2»
+                Row(Modifier.align(if (mine) Alignment.BottomEnd else Alignment.BottomStart).offset(y = 12.dp).padding(horizontal = 8.dp)) {
+                    m.reacts.values.groupingBy { it }.eachCount().forEach { (e, n) ->
+                        val mineReact = m.reacts[myId] == e
+                        Surface(
+                            Modifier.padding(end = 3.dp).clickable { onReact(e) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (mineReact) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shadowElevation = 2.dp,
+                        ) { Text(if (n > 1) "$e $n" else e, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), fontSize = 13.sp) }
+                    }
+                }
             }
         }
     }

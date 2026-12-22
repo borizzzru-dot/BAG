@@ -431,8 +431,70 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val id = m.getString("id")
         val key = ensurePeerKey(from) ?: return
         val plain = Crypto.openText(key, aad("vote", from, me, id), m.optString("enc")) ?: return
-        val opt = runCatching { JSONObject(plain).optInt("opt", -1) }.getOrDefault(-1)
-        updateMessage(from, id) { msg -> applyVote(msg, from, opt) }
+        val body = runCatching { JSONObject(plain) }.getOrNull() ?: return
+        // «x» — расширенные действия поверх канала голосов (старые версии их просто игнорируют)
+        if (body.has("x")) { applyAction(from, from, id, body); return }
+        updateMessage(from, id) { msg -> applyVote(msg, from, body.optInt("opt", -1)) }
+    }
+
+    /** Реакция, правка или удаление. [who] — кто совершил действие, [chat] — в каком чате лежит сообщение. */
+    private fun applyAction(chat: String, who: String, mid: String, b: JSONObject) {
+        when (b.optString("x")) {
+            "react" -> updateMessage(chat, mid) { m ->
+                val e = b.optString("e")
+                m.copy(reacts = if (e.isBlank()) m.reacts - who else m.reacts + (who to e))
+            }
+            "edit" -> updateMessage(chat, mid) { m ->
+                // править можно только своё: у получателя сообщение чужое, у отправителя — своё
+                if (m.fromMe != (who == myId)) m else m.copy(text = b.optString("text"), edited = true)
+            }
+            "del" -> mutate { s ->
+                val m = s.messages[chat].orEmpty().find { it.id == mid }
+                if (m == null || m.fromMe != (who == myId)) s
+                else s.copy(messages = s.messages + (chat to s.messages[chat].orEmpty().filterNot { it.id == mid }))
+            }
+        }
+    }
+
+    /** Отправляет действие собеседнику и копию на мои другие устройства. */
+    private fun sendAction(chat: String, mid: String, body: JSONObject) {
+        val me = myId ?: return
+        keyFor(me)?.let { own ->
+            val sid = UUID.randomUUID().toString()
+            val sb = JSONObject(body.toString()).put("k", "act").put("peer", chat).put("mid", mid)
+            signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid).put("enc", Crypto.sealText(own, aad("sync", me, me, sid), sb.toString())))
+        }
+        if (chat != me) scope.launch {
+            val key = ensurePeerKey(chat) ?: return@launch
+            signaling.send(JSONObject().put("type", "vote").put("to", chat).put("id", mid)
+                .put("enc", Crypto.sealText(key, aad("vote", me, chat, mid), body.toString())))
+        }
+    }
+
+    fun react(chat: String, mid: String, emoji: String) {
+        val me = myId ?: return
+        val cur = _state.value.messages[chat].orEmpty().find { it.id == mid }?.reacts?.get(me)
+        val e = if (cur == emoji) "" else emoji   // повторное нажатие снимает реакцию
+        val body = JSONObject().put("x", "react").put("e", e)
+        applyAction(chat, me, mid, body)
+        sendAction(chat, mid, body)
+    }
+
+    fun editMessage(chat: String, mid: String, text: String) {
+        val me = myId ?: return
+        val t = text.trim()
+        if (t.isEmpty()) return
+        val body = JSONObject().put("x", "edit").put("text", t)
+        applyAction(chat, me, mid, body)
+        sendAction(chat, mid, body)
+    }
+
+    /** Удалить сообщение и у собеседника тоже (только своё). */
+    fun deleteForEveryone(chat: String, mid: String) {
+        val me = myId ?: return
+        val body = JSONObject().put("x", "del")
+        applyAction(chat, me, mid, body)
+        sendAction(chat, mid, body)
     }
 
     /** Копия, пришедшая с другого моего устройства: отправленное сообщение или голос. */
@@ -445,6 +507,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val peer = p.optString("peer").lowercase().ifBlank { return }
         val mid = p.optString("mid")
         when (p.optString("k")) {
+            "act" -> applyAction(peer, me, mid, p)
             "vote" -> updateMessage(peer, mid) { applyVote(it, me, p.optInt("opt", -1)) }
             "msg" -> {
                 val att = parseAtt(mid, p.optJSONObject("att"))
