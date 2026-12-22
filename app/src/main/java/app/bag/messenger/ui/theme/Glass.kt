@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -30,6 +31,7 @@ fun Modifier.glassPanel(shape: Shape = RoundedCornerShape(28.dp)): Modifier {
     val dark = env.dark
     val border = Color.White.copy(alpha = if (dark) 0.20f else 0.55f)
     return this
+        .shadow(if (dark) 14.dp else 10.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = if (dark) 0.45f else 0.14f), spotColor = Color(0xFF1B2F66).copy(alpha = if (dark) 0.55f else 0.22f))
         .clip(shape)
         .hazeEffect(env.state, HazeMaterials.thin(containerColor = Color.White.copy(alpha = if (dark) 0.08f else 0.50f)))
         .background(
@@ -37,4 +39,21 @@ fun Modifier.glassPanel(shape: Shape = RoundedCornerShape(28.dp)): Modifier {
             shape,
         )
         .border(1.dp, Brush.verticalGradient(listOf(border, border.copy(alpha = 0.05f))), shape)
+}
+
+/**
+ * Пузырь сообщения в теме Liquid Glass: полупрозрачная заливка с градиентом, мягкая тень и светлый блик по верхней кромке.
+ * Вне темы Liquid Glass возвращает [fallback] — прежнюю сплошную заливку.
+ */
+@Composable
+fun Modifier.glassBubble(shape: Shape, tint: Color, mine: Boolean, fallback: Color): Modifier {
+    val env = LocalGlass.current ?: return this.background(fallback, shape)
+    val dark = env.dark
+    val top = if (mine) tint.copy(alpha = if (dark) 0.62f else 0.55f) else Color.White.copy(alpha = if (dark) 0.16f else 0.78f)
+    val bottom = if (mine) tint.copy(alpha = if (dark) 0.38f else 0.30f) else Color.White.copy(alpha = if (dark) 0.07f else 0.46f)
+    val edge = Color.White.copy(alpha = if (dark) 0.30f else 0.85f)
+    return this
+        .shadow(if (mine) 6.dp else 4.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = if (dark) 0.35f else 0.10f), spotColor = (if (mine) tint else Color(0xFF1B2F66)).copy(alpha = if (dark) 0.45f else 0.30f))
+        .background(Brush.verticalGradient(listOf(top, bottom)), shape)
+        .border(1.dp, Brush.verticalGradient(listOf(edge, edge.copy(alpha = 0.06f))), shape)
 }

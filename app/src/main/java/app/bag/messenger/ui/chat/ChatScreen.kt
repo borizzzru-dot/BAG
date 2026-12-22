@@ -128,6 +128,7 @@ import app.bag.messenger.ui.common.dayOf
 import app.bag.messenger.ui.common.timeText
 import kotlin.math.roundToInt
 import app.bag.messenger.ui.theme.glassPanel
+import app.bag.messenger.ui.theme.glassBubble
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
@@ -646,7 +647,8 @@ private fun Bubble(
     val mine = m.fromMe
     val cc = app.bag.messenger.ui.theme.LocalChatColors.current
     val bg = cc?.let { if (mine) it.outBubble else it.inBubble } ?: if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
-    val r = cc?.radius ?: 18.dp
+    val glassOn = app.bag.messenger.ui.theme.LocalGlass.current != null
+    val r = (cc?.radius ?: 18.dp).let { if (glassOn) maxOf(it, 22.dp) else it }
     val tail = minOf(4.dp, r / 3)
     val shape = RoundedCornerShape(r, r, if (mine) tail else r, if (mine) r else tail)
 
@@ -661,7 +663,10 @@ private fun Bubble(
                 }
         ) {
             Column(
-                Modifier.widthIn(max = 300.dp).background(if (m.status == MsgStatus.FAILED) MaterialTheme.colorScheme.errorContainer else bg, shape)
+                Modifier.widthIn(max = 300.dp).then(
+                    if (m.status == MsgStatus.FAILED) Modifier.background(MaterialTheme.colorScheme.errorContainer, shape)
+                    else Modifier.glassBubble(shape, app.bag.messenger.ui.theme.GlassAccent, mine, bg)
+                )
                     .combinedClickable(onClick = { if (m.status == MsgStatus.FAILED) menu = true }, onLongClick = { menu = true })
                     .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
