@@ -47,6 +47,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import app.bag.messenger.ui.theme.GlassTopAppBar
+import app.bag.messenger.ui.theme.glassCard
+import app.bag.messenger.ui.theme.glassSource
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -149,7 +151,11 @@ fun ChatListScreen(
                 action = "Написать сообщение", onAction = { showNew = true },
             )
         } else {
-            LazyColumn(Modifier.padding(pad).fillMaxSize()) {
+            val glassUnder = app.bag.messenger.ui.theme.LocalGlass.current != null
+            LazyColumn(
+                (if (glassUnder) Modifier else Modifier.padding(pad)).fillMaxSize().glassSource(),
+                contentPadding = if (glassUnder) androidx.compose.foundation.layout.PaddingValues(top = pad.calculateTopPadding() + 4.dp, bottom = pad.calculateBottomPadding() + app.bag.messenger.ui.theme.LocalBottomInset.current + 4.dp) else androidx.compose.foundation.layout.PaddingValues(0.dp),
+            ) {
                 items(chats, key = { it.id }) { chat ->
                     ChatRow(
                         chat, selected = chat.id in selected, selectionMode = selected.isNotEmpty(),
@@ -212,7 +218,7 @@ fun ChatRow(
         enableDismissFromStartToEnd = !selectionMode, enableDismissFromEndToStart = !selectionMode,
         backgroundContent = {
             val end = dismiss.dismissDirection == SwipeToDismissBoxValue.EndToStart
-            Box(
+            if (dismiss.dismissDirection != SwipeToDismissBoxValue.Settled) Box(
                 Modifier.fillMaxSize().background(if (end) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary).padding(horizontal = 24.dp),
                 contentAlignment = if (end) Alignment.CenterEnd else Alignment.CenterStart,
             ) {
@@ -228,7 +234,7 @@ fun ChatRow(
         },
     ) {
         Row(
-            Modifier.fillMaxWidth().background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+            Modifier.fillMaxWidth().glassCard(androidx.compose.foundation.shape.RoundedCornerShape(26.dp), selected, if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -141,7 +142,9 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                 if (tabs.any { it.route == route }) FloatingNavBar(route) { goTab(it) }
             },
         ) { pad ->
-            Column(Modifier.padding(pad).consumeWindowInsets(pad)) {
+            val underBar = LocalGlass.current != null && route == "chats"
+            Column(Modifier.padding(if (underBar) PaddingValues(top = pad.calculateTopPadding()) else pad).consumeWindowInsets(pad)) {
+              androidx.compose.runtime.CompositionLocalProvider(app.bag.messenger.ui.theme.LocalBottomInset provides (if (underBar) pad.calculateBottomPadding() else 0.dp)) {
                 // плашка «идёт звонок» поверх интерфейса, если звонок свёрнут
                 val s = session
                 AnimatedVisibility(s != null && minimized && !(s.video && remoteVideo != null)) {
@@ -185,6 +188,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                         SettingsSectionScreen(e.arguments?.getString("key").orEmpty(), onBack = { nav.popBackStack() }, onEditProfile = { nav.navigate("editprofile") })
                     }
                 }
+              }
             }
         }
 

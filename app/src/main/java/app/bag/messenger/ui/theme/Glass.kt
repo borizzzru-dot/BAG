@@ -16,10 +16,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
+import dev.chrisbanes.haze.hazeSource
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
@@ -38,7 +48,7 @@ fun Modifier.glassPanel(shape: Shape = RoundedCornerShape(28.dp)): Modifier {
     val dark = env.dark
     val border = Color.White.copy(alpha = if (dark) 0.20f else 0.55f)
     return this
-        .shadow(if (dark) 14.dp else 10.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = if (dark) 0.45f else 0.14f), spotColor = Color(0xFF1B2F66).copy(alpha = if (dark) 0.55f else 0.22f))
+        .outerGlow(shape, Color(0xFF1B2F66).copy(alpha = if (dark) 0.50f else 0.20f), spread = if (dark) 16.dp else 14.dp, dy = 5.dp)
         .clip(shape)
         .hazeEffect(env.state, HazeMaterials.thin(containerColor = Color.White.copy(alpha = if (dark) 0.08f else 0.50f)))
         .background(
@@ -60,7 +70,7 @@ fun Modifier.glassBubble(shape: Shape, tint: Color, mine: Boolean, fallback: Col
     val bottom = if (mine) tint.copy(alpha = if (dark) 0.38f else 0.30f) else Color.White.copy(alpha = if (dark) 0.07f else 0.46f)
     val edge = Color.White.copy(alpha = if (dark) 0.30f else 0.85f)
     return this
-        .shadow(if (mine) 6.dp else 4.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = if (dark) 0.35f else 0.10f), spotColor = (if (mine) tint else Color(0xFF1B2F66)).copy(alpha = if (dark) 0.45f else 0.30f))
+        .outerGlow(shape, (if (mine) tint else Color(0xFF1B2F66)).copy(alpha = if (dark) 0.40f else 0.24f), spread = 9.dp, dy = 3.dp, layers = 4)
         .background(Brush.verticalGradient(listOf(top, bottom)), shape)
         .border(1.dp, Brush.verticalGradient(listOf(edge, edge.copy(alpha = 0.06f))), shape)
 }
@@ -87,3 +97,43 @@ fun GlassTopAppBar(
         )
     }
 }
+
+/**
+ * Мягкая тень строго СНАРУЖИ фигуры. Системная тень (Modifier.shadow) просвечивает сквозь полупрозрачное стекло
+ * и даёт грязные тёмные пятна внутри, поэтому рисуем свою и вырезаем из неё область самой фигуры.
+ */
+fun Modifier.outerGlow(shape: Shape, color: Color, spread: Dp = 12.dp, dy: Dp = 4.dp, layers: Int = 5): Modifier = drawBehind {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val hole = Path().apply { addOutline(outline) }
+    val r = (outline as? Outline.Rounded)?.roundRect?.topLeftCornerRadius?.x ?: 0f
+    val sp = spread.toPx(); val off = dy.toPx()
+    clipPath(hole, ClipOp.Difference) {
+        for (i in 1..layers) {
+            val f = i / layers.toFloat()
+            val grow = sp * f
+            drawRoundRect(
+                color.copy(alpha = color.alpha * (1f - f) * 0.55f),
+                topLeft = Offset(-grow, -grow + off),
+                size = Size(size.width + 2 * grow, size.height + 2 * grow),
+                cornerRadius = CornerRadius(r + grow),
+            )
+        }
+    }
+}
+
+/** Помечает содержимое экрана источником для размытия: панели темы Liquid Glass размывают то, что прокручивается под ними. */
+@Composable
+fun Modifier.glassSource(): Modifier {
+    val env = LocalGlass.current ?: return this
+    return this.hazeSource(env.state)
+}
+
+/** Карточка в списке (строка чата) в теме Liquid Glass: стеклянная плашка. Вне темы — обычный фон. */
+@Composable
+fun Modifier.glassCard(shape: Shape, selected: Boolean, fallback: Color): Modifier {
+    if (LocalGlass.current == null) return this.background(fallback)
+    return this.padding(horizontal = 10.dp, vertical = 3.dp).glassBubble(shape, GlassAccent, selected, fallback)
+}
+
+/** Высота нижней панели навигации, под которую уходит список (только в теме Liquid Glass на вкладке «Чаты»). */
+val LocalBottomInset = androidx.compose.runtime.compositionLocalOf { 0.dp }

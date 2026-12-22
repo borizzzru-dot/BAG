@@ -23,6 +23,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.unit.Dp
 import dev.chrisbanes.haze.hazeSource
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -155,21 +163,30 @@ fun BagTheme(
     }.let { if (skin == null && accentColor != null) it.copy(primary = accentColor, secondary = accentColor, onPrimary = if (accentColor.luminance() > 0.45f) Color(0xFF1B0D05) else Color.White) else it }
     val chat = if (skin != null) ChatColors(skin.inBubble, scheme.primaryContainer, skin.dark, bubbleRadius.dp)
     else ChatColors(scheme.surfaceVariant, if (accentColor != null) accentColor.copy(alpha = if (dark) 0.36f else 0.22f).compositeOver(scheme.background) else scheme.primaryContainer, dark, bubbleRadius.dp)
+    val glass = palette == "glass"
+    val haze = rememberHazeState()
+    val env = remember(haze, dark) { GlassEnv(haze, dark) }
     MaterialTheme(colorScheme = scheme, shapes = BagShapes) {
       CompositionLocalProvider(LocalChatColors provides chat) {
-        if (palette == "glass") {
-            val haze = rememberHazeState()
-            Box(Modifier.fillMaxSize()) {
-                // фон со светящимися пятнами — именно его размывают стеклянные панели
+        // Структура дерева одинакова во всех темах: при смене темы экраны не пересоздаются и вас не выкидывает на главный экран
+        Box(Modifier.fillMaxSize()) {
+            if (glass) {
+                val drift = rememberInfiniteTransition(label = "aurora")
+                val t by drift.animateFloat(0f, 1f, infiniteRepeatable(tween(48000, easing = LinearEasing), RepeatMode.Reverse), label = "t")
+                // фон со светящимися пятнами, которые медленно плывут — его и размывают стеклянные панели
                 Box(Modifier.fillMaxSize().hazeSource(haze).background(glassBackground(dark)).drawBehind {
-                    val a = if (dark) 0.55f else 0.35f
-                    drawCircle(Brush.radialGradient(listOf(GlassAccent.copy(alpha = a), Color.Transparent), Offset(size.width * 0.85f, size.height * 0.18f), size.minDimension * 0.7f), size.minDimension * 0.7f, Offset(size.width * 0.85f, size.height * 0.18f))
-                    drawCircle(Brush.radialGradient(listOf(Color(0xFFB04CFF).copy(alpha = a), Color.Transparent), Offset(size.width * 0.1f, size.height * 0.55f), size.minDimension * 0.8f), size.minDimension * 0.8f, Offset(size.width * 0.1f, size.height * 0.55f))
-                    drawCircle(Brush.radialGradient(listOf(Color(0xFF19E6E0).copy(alpha = a * 0.8f), Color.Transparent), Offset(size.width * 0.7f, size.height * 0.92f), size.minDimension * 0.7f), size.minDimension * 0.7f, Offset(size.width * 0.7f, size.height * 0.92f))
+                    val a = if (dark) 0.55f else 0.38f
+                    val m = size.minDimension
+                    val w = (t * 2 * Math.PI).toFloat()
+                    fun blob(color: Color, cx: Float, cy: Float, rad: Float) =
+                        drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), Offset(cx, cy), rad), rad, Offset(cx, cy))
+                    blob(GlassAccent.copy(alpha = a), size.width * (0.85f + 0.10f * kotlin.math.sin(w)), size.height * (0.18f + 0.06f * kotlin.math.cos(w)), m * 0.7f)
+                    blob(Color(0xFFB04CFF).copy(alpha = a), size.width * (0.10f + 0.12f * kotlin.math.cos(w * 1.3f)), size.height * (0.55f + 0.08f * kotlin.math.sin(w * 1.3f)), m * 0.8f)
+                    blob(Color(0xFF19E6E0).copy(alpha = a * 0.8f), size.width * (0.70f + 0.12f * kotlin.math.sin(w * 0.8f)), size.height * (0.92f - 0.07f * kotlin.math.cos(w * 0.8f)), m * 0.7f)
                 })
-                CompositionLocalProvider(LocalGlass provides GlassEnv(haze, dark)) { content() }
             }
-        } else content()
+            CompositionLocalProvider(LocalGlass provides (if (glass) env else null)) { content() }
+        }
       }
     }
 }

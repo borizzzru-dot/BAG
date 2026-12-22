@@ -128,6 +128,7 @@ import app.bag.messenger.ui.common.dayOf
 import app.bag.messenger.ui.common.timeText
 import kotlin.math.roundToInt
 import app.bag.messenger.ui.theme.glassPanel
+import app.bag.messenger.ui.theme.glassSource
 import app.bag.messenger.ui.theme.glassBubble
 import android.Manifest
 import android.content.pm.PackageManager
@@ -413,10 +414,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             }
         },
     ) { pad ->
-      Box(Modifier.padding(pad).fillMaxSize()) {
+      val glassUnder = app.bag.messenger.ui.theme.LocalGlass.current != null
+      Box((if (glassUnder) Modifier else Modifier.padding(pad)).fillMaxSize().glassSource()) {
         app.bag.messenger.ui.theme.ChatWallpaper(state.settings.wall)
         if (msgs.isEmpty()) EmptyState("Напишите первое сообщение", if (self) "Сохраняйте здесь заметки и ссылки" else "Здесь появится ваша переписка с $name")
-        else LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+        else LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true, contentPadding = if (glassUnder) androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = pad.calculateTopPadding() + 8.dp, bottom = pad.calculateBottomPadding() + 8.dp) else androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
             itemsIndexed(rev, key = { _, m -> m.id }) { i, m ->
                 val older = rev.getOrNull(i + 1)
                 val newer = rev.getOrNull(i - 1)
