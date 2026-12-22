@@ -19,6 +19,7 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -185,13 +186,27 @@ class VideoNoteController(private val ctx: Context) {
     companion object { const val MAX_SEC = 15 }
 }
 
-/** Круглый предпросмотр видеокружка над панелью ввода. */
+/** Круглый предпросмотр видеокружка: изображение строго внутри круга, без прямоугольных краёв. */
 @Composable
 fun VideoNotePreview(controller: VideoNoteController, owner: LifecycleOwner, modifier: Modifier = Modifier) {
-    Box(modifier.size(220.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)) {
+    Box(
+        modifier.size(240.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Color.Black)
+            .border(3.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f), CircleShape),
+    ) {
         AndroidView(
-            factory = { c -> PreviewView(c).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE; scaleType = PreviewView.ScaleType.FILL_CENTER; controller.bind(owner, this) } },
-            modifier = Modifier.size(220.dp),
+            factory = { c ->
+                PreviewView(c).apply {
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                    // Compose-обрезка не действует на видеоповерхность — обрезаем саму вьюху по овалу
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(v: android.view.View, o: android.graphics.Outline) { o.setOval(0, 0, v.width, v.height) }
+                    }
+                    clipToOutline = true
+                    controller.bind(owner, this)
+                }
+            },
+            modifier = Modifier.size(240.dp),
         )
     }
 }
@@ -233,28 +248,5 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit) {
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
-    }
-}
-
-/** Видеокружок: круглое окно, касание — воспроизвести/пауза. */
-@Composable
-fun VideoNoteBubble(a: Attachment, onMissing: () -> Unit) {
-    val f = a.path?.let { File(it) }?.takeIf { it.exists() }
-    if (f == null) { Text("Видео недоступно", color = MaterialTheme.colorScheme.onSurfaceVariant); return }
-    var playing by remember { mutableStateOf(false) }
-    val holder = remember(a.path) { arrayOfNulls<android.widget.VideoView>(1) }
-    Box(Modifier.size(200.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant).clickable {
-        val v = holder[0] ?: return@clickable
-        if (v.isPlaying) { v.pause(); playing = false } else { v.start(); playing = true }
-    }, contentAlignment = Alignment.Center) {
-        AndroidView(factory = { c ->
-            android.widget.VideoView(c).apply {
-                setVideoPath(f.path)
-                setOnPreparedListener { mp -> mp.isLooping = false; seekTo(1) }
-                setOnCompletionListener { playing = false; seekTo(1) }
-                holder[0] = this
-            }
-        }, modifier = Modifier.size(200.dp))
-        if (!playing) Icon(Icons.Default.PlayArrow, null, Modifier.size(44.dp), tint = androidx.compose.ui.graphics.Color.White)
     }
 }

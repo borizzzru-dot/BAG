@@ -72,6 +72,8 @@ data class Chat(
     val lastTime: Long = 0L,
     /** Неотправленный черновик. */
     val draft: String = "",
+    /** Закреплённое сообщение (id), общее для обоих участников. */
+    val pinMsg: String = "",
 )
 
 data class Story(val sid: String, val authorId: String, val text: String, val color: Int, val time: Long)
@@ -153,7 +155,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
     put("chats", JSONArray(chats.map {
         JSONObject().put("id", it.id).put("pin", it.pinned).put("mute", it.muted)
             .put("arch", it.archived).put("unread", it.unread).put("t", it.lastTime)
-            .put("mu", it.muteUntil).put("si", it.silent).put("dr", if (it.draft.isBlank()) null else it.draft)
+            .put("mu", it.muteUntil).put("si", it.silent).put("dr", if (it.draft.isBlank()) null else it.draft).put("pm", if (it.pinMsg.isBlank()) null else it.pinMsg)
     }))
     put("messages", JSONObject().also { o ->
         messages.forEach { (chat, list) ->
@@ -239,7 +241,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         },
         contacts = o.optJSONArray("contacts")?.mapObjects { Contact(it.getString("id"), it.getString("name"), it.optBoolean("fav"), it.optString("pub"), it.optBoolean("kc"), it.optString("pp")) }.orEmpty(),
         chats = o.optJSONArray("chats")?.mapObjects {
-            Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optLong("mu"), it.optBoolean("si"), it.optInt("unread"), it.optLong("t"), it.optString("dr"))
+            Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optLong("mu"), it.optBoolean("si"), it.optInt("unread"), it.optLong("t"), it.optString("dr"), it.optString("pm"))
         }.orEmpty(),
         messages = msgs,
         stories = o.optJSONArray("stories")?.mapObjects { Story(it.getString("sid"), it.getString("a"), it.getString("text"), it.optInt("c"), it.getLong("t")) }.orEmpty(),

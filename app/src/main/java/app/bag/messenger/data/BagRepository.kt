@@ -448,6 +448,12 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 // править можно только своё: у получателя сообщение чужое, у отправителя — своё
                 if (m.fromMe != (who == myId)) m else m.copy(text = b.optString("text"), edited = true)
             }
+            "pin" -> mutate { s ->
+                val on = b.optBoolean("on", true)
+                s.copy(chats = s.chats.map { c ->
+                    if (c.id != chat) c else if (on) c.copy(pinMsg = mid) else if (c.pinMsg == mid) c.copy(pinMsg = "") else c
+                })
+            }
             "del" -> mutate { s ->
                 val m = s.messages[chat].orEmpty().find { it.id == mid }
                 if (m == null || m.fromMe != (who == myId)) s
@@ -487,6 +493,26 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val body = JSONObject().put("x", "edit").put("text", t)
         applyAction(chat, me, mid, body)
         sendAction(chat, mid, body)
+    }
+
+    /** Закрепить или открепить сообщение у обоих участников. */
+    fun pinMessage(chat: String, mid: String, on: Boolean) {
+        val me = myId ?: return
+        val body = JSONObject().put("x", "pin").put("on", on)
+        applyAction(chat, me, mid, body)
+        sendAction(chat, mid, body)
+    }
+
+    /** Переслать сообщение в другой чат (вложение берётся из локального файла). */
+    fun forwardMessage(target: String, m: Message) {
+        val att = m.att?.let { a ->
+            if (a.kind == "poll") {
+                val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
+                o?.put("votes", JSONObject())
+                a.copy(extra = o?.toString() ?: a.extra)
+            } else a
+        }
+        sendMessage(target, m.text, "↪ Переслано", att)
     }
 
     /** Удалить сообщение и у собеседника тоже (только своё). */

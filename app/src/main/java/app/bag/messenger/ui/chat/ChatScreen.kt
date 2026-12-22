@@ -34,6 +34,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -168,6 +170,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var text by remember(peerId) { mutableStateOf(state.chats.find { it.id == peerId }?.draft.orEmpty()) }
     var reply by remember { mutableStateOf<Message?>(null) }
     var editing by remember { mutableStateOf<Message?>(null) }
+    var forwarding by remember { mutableStateOf<Message?>(null) }
     var attach by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -293,13 +296,18 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 )
             ) {
                 editing?.let { e ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.width(3.dp).height(32.dp).background(MaterialTheme.colorScheme.tertiary))
-                        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp)
+                            .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                            .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Default.Edit, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.tertiary)
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text("Редактирование", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelMedium)
                             Text(e.text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                         }
-                        IconButton({ editing = null; text = "" }) { Icon(Icons.Default.Close, "Отменить правку") }
+                        IconButton({ editing = null; text = "" }, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Отменить правку", Modifier.size(20.dp)) }
                     }
                 }
                 reply?.let { r ->
@@ -451,8 +459,30 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     Bubble(m, scale, state.contacts.any { it.id == peerId || it.id == contactIdOf(m) }, onReply = { reply = m }, onRetry = { repo.retry(m) }, onDelete = { repo.deleteMessage(peerId, m.id) },
                         myId = repo.myId.orEmpty(), onReact = { e -> repo.react(peerId, m.id, e) },
                         onEdit = { editing = m; reply = null; text = m.text }, onDeleteAll = { repo.deleteForEveryone(peerId, m.id) },
+                        pinned = chat?.pinMsg == m.id, onPin = { repo.pinMessage(peerId, m.id, chat?.pinMsg != m.id) }, onForward = { forwarding = m },
                         onVote = { opt -> repo.vote(peerId, m.id, opt) }, onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") })
                 }
+            }
+        }
+        // закреплённое сообщение: плашка под верхней панелью, касание прокручивает к нему
+        val pinnedMsg = chat?.pinMsg?.takeIf { it.isNotEmpty() }?.let { id -> msgs.find { it.id == id } }
+        if (pinnedMsg != null && !searching) {
+            Row(
+                Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding() + 6.dp, start = 16.dp, end = 16.dp).fillMaxWidth()
+                    .then(if (glassUnder) Modifier.glassPanel(RoundedCornerShape(20.dp)) else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(20.dp)))
+                    .clickable {
+                        val idx = rev.indexOfFirst { it.id == pinnedMsg.id }
+                        if (idx >= 0) scope.launch { listState.animateScrollToItem(idx) }
+                    }
+                    .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.PushPin, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                    Text("Закреплённое сообщение", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(pinnedMsg.text.ifBlank { pinnedMsg.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton({ repo.pinMessage(peerId, pinnedMsg.id, false) }, Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Открепить", Modifier.size(18.dp)) }
             }
         }
         vctl?.let { c ->
@@ -462,6 +492,24 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
       }
     }
 
+    forwarding?.let { fm ->
+        val targets = (state.chats.map { it.id } + state.contacts.map { it.id }).distinct()
+        AlertDialog(
+            onDismissRequest = { forwarding = null },
+            title = { Text("Переслать в…") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(targets) { id ->
+                        Text(
+                            if (id == repo.myId) "Избранное" else repo.nameOf(id),
+                            Modifier.fillMaxWidth().clickable { repo.forwardMessage(id, fm); forwarding = null; actions.toast("Переслано") }.padding(vertical = 12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {}, dismissButton = { TextButton({ forwarding = null }) { Text("Отмена") } },
+        )
+    }
     when (dialog) {
         "notify" -> NotifyDialog(
             current = when {
@@ -664,6 +712,7 @@ private fun Bubble(
     onReply: () -> Unit, onRetry: () -> Unit, onDelete: () -> Unit,
     onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit,
     myId: String = "", onReact: (String) -> Unit = {}, onEdit: () -> Unit = {}, onDeleteAll: () -> Unit = {},
+    pinned: Boolean = false, onPin: () -> Unit = {}, onForward: () -> Unit = {},
 ) {
     val clip = LocalClipboardManager.current
     val density = LocalDensity.current
@@ -741,6 +790,8 @@ private fun Bubble(
                 }
                 if (m.status == MsgStatus.FAILED) DropdownMenuItem({ Text("Повторить отправку") }, { menu = false; onRetry() })
                 else DropdownMenuItem({ Text("Ответить") }, { menu = false; onReply() })
+                if (m.status != MsgStatus.FAILED) DropdownMenuItem({ Text("Переслать") }, { menu = false; onForward() })
+                if (m.status != MsgStatus.FAILED && m.status != MsgStatus.SENDING) DropdownMenuItem({ Text(if (pinned) "Открепить" else "Закрепить") }, { menu = false; onPin() })
                 DropdownMenuItem({ Text("Копировать") }, { menu = false; clip.setText(AnnotatedString(m.text.ifBlank { m.preview() })) })
                 if (canEdit)
                     DropdownMenuItem({ Text("Изменить") }, { menu = false; onEdit() })
