@@ -611,7 +611,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             val chat = s.chats.find { it.id == peer } ?: Chat(peer)
             s.copy(
                 messages = s.messages + (peer to (s.messages[peer].orEmpty() + msg)),
-                chats = upsertChat(s.chats, chat.copy(lastTime = msg.time, archived = false)),
+                chats = upsertChat(s.chats, chat.copy(lastTime = msg.time, archived = false, draft = "")),
             )
         }
         resend(msg)
@@ -739,6 +739,11 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun markRead(chat: String) = mutate { s ->
         if (s.chats.find { it.id == chat }?.unread in listOf(null, 0)) s
         else s.copy(chats = s.chats.map { if (it.id == chat) it.copy(unread = 0) else it })
+    }
+
+    fun setDraft(chat: String, text: String) = mutate { s ->
+        val c = s.chats.find { it.id == chat }
+        if (c == null || c.draft == text) s else s.copy(chats = s.chats.map { if (it.id == chat) it.copy(draft = text) else it })
     }
 
     fun markUnread(chat: String) = mutate { s -> s.copy(chats = s.chats.map { if (it.id == chat) it.copy(unread = maxOf(1, it.unread)) else it }) }

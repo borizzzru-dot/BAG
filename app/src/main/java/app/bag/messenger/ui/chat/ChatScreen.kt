@@ -165,7 +165,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val chat = state.chats.find { it.id == peerId }
     val contact = state.contacts.find { it.id == peerId }
 
-    var text by remember { mutableStateOf("") }
+    var text by remember(peerId) { mutableStateOf(state.chats.find { it.id == peerId }?.draft.orEmpty()) }
     var reply by remember { mutableStateOf<Message?>(null) }
     var editing by remember { mutableStateOf<Message?>(null) }
     var attach by remember { mutableStateOf(false) }
@@ -178,6 +178,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var menu by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
 
+    // черновик: сохраняется при наборе и при выходе из чата
+    val latestText by androidx.compose.runtime.rememberUpdatedState(text)
+    val latestEditing by androidx.compose.runtime.rememberUpdatedState(editing)
+    LaunchedEffect(text, editing) { if (editing == null) { kotlinx.coroutines.delay(500); repo.setDraft(peerId, text) } }
+    DisposableEffect(peerId) { onDispose { if (latestEditing == null) repo.setDraft(peerId, latestText) } }
     DisposableEffect(peerId) {
         repo.openChatId = peerId
         onDispose { if (repo.openChatId == peerId) repo.openChatId = null }

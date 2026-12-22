@@ -93,8 +93,9 @@ fun ChatListScreen(
     var showNew by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    val chats = remember(state.chats, state.messages) {
-        state.chats.filter { !it.archived }
+    var folder by remember { mutableStateOf(0) }   // 0 — все, 1 — непрочитанные, 2 — закреплённые
+    val chats = remember(state.chats, state.messages, folder) {
+        state.chats.filter { !it.archived && (folder == 0 || (folder == 1 && it.unread > 0) || (folder == 2 && it.pinned)) }
             .sortedWith(compareByDescending<Chat> { it.pinned }.thenByDescending { it.lastTime })
     }
     val archivedUnread = state.chats.any { it.archived && it.unread > 0 }
@@ -145,7 +146,7 @@ fun ChatListScreen(
     ) { pad ->
         if (searching && query.isNotBlank()) {
             SearchResults(query, Modifier.padding(pad), onOpenChat)
-        } else if (chats.isEmpty() && !hasArchive) {
+        } else if (chats.isEmpty() && folder == 0 && !hasArchive) {
             EmptyState(
                 "Пока нет чатов", "Начните общение или пригласите друзей", Modifier.padding(pad),
                 action = "Написать сообщение", onAction = { showNew = true },
@@ -156,6 +157,16 @@ fun ChatListScreen(
                 (if (glassUnder) Modifier else Modifier.padding(pad)).fillMaxSize().glassSource(),
                 contentPadding = if (glassUnder) androidx.compose.foundation.layout.PaddingValues(top = pad.calculateTopPadding() + 4.dp, bottom = pad.calculateBottomPadding() + app.bag.messenger.ui.theme.LocalBottomInset.current + 4.dp) else androidx.compose.foundation.layout.PaddingValues(0.dp),
             ) {
+                item(key = "folders") {
+                    androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                        listOf("Все", "Непрочитанные", "Закреплённые").forEachIndexed { i, t ->
+                            androidx.compose.material3.FilterChip(
+                                selected = folder == i, onClick = { folder = i }, label = { Text(t) },
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        }
+                    }
+                }
                 items(chats, key = { it.id }) { chat ->
                     ChatRow(
                         chat, selected = chat.id in selected, selectionMode = selected.isNotEmpty(),
@@ -247,8 +258,9 @@ fun ChatRow(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val typingNow = chat.id in typing
+                    if (!typingNow && chat.draft.isNotBlank()) Text("Черновик: ", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        if (typingNow) "печатает…" else last?.let { (if (it.fromMe) "Вы: " else "") + it.preview() } ?: "Нет сообщений",
+                        if (typingNow) "печатает…" else if (chat.draft.isNotBlank()) chat.draft else last?.let { (if (it.fromMe) "Вы: " else "") + it.preview() } ?: "Нет сообщений",
                         color = if (typingNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = if (three) 2 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
