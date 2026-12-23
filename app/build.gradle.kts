@@ -16,8 +16,8 @@ android {
         applicationId = "app.bag.messenger"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.7.1"
+        versionCode = 13
+        versionName = "0.7.2"
         // Встроенный сервер BAG. Менять адрес можно в Настройки → Сервер (для опытных)
         buildConfigField("String", "DEFAULT_SERVER", "\"wss://bag.al29bag.site:8443\"")
         // Публичный STUN нужен только для обнаружения внешнего адреса; медиа идёт напрямую между устройствами
