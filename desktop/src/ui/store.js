@@ -19,7 +19,7 @@ const blobSaved = new Set();
 export async function loadState(native) {
   const meta = await kvGet('meta'); if (!meta) return null;
   const sec = await native.secretGet();
-  if (!sec?.priv || !sec?.token) return null;
+  if (!sec?.priv || !sec?.token) { console.error('Профиль найден, но секрет устройства не прочитан (secret.bin отсутствует или не расшифрован)'); return null; }
   const st = { ...meta, profile: { ...meta.profile, priv: sec.priv, token: sec.token }, messages: {} };
   for (const peer of Object.keys(st.chats)) {
     const l = await kvGet('m:' + peer); if (l) st.messages[peer] = l;

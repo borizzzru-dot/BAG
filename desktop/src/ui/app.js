@@ -74,6 +74,9 @@ function startMain(st) {
   ctx.client = client; ctx.openChat = null;
   ctx.calls = new CallManager(client, () => ctx.prefs);
   window.addEventListener('beforeunload', () => client.flush());
+  native.onFlush?.(async () => { client.flush(); await saving; });
+  client.flush();                      // свежий аккаунт сразу записывается на диск, не дожидаясь первого изменения
+  setInterval(() => client.flush(), 30000);
   client.on('state', queue); client.on('presence', queue); client.on('conn', queue); client.on('devices', () => {});
   client.on('typing', (id) => { if (id === ctx.openChat) updateHeader(); });
   client.on('message', onIncoming);

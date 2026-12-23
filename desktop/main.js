@@ -173,7 +173,17 @@ function setupIpc() {
 }
 
 app.on('second-instance', showWin);
-app.on('before-quit', () => { quitting = true; });
+let flushed = false;
+app.on('before-quit', (e) => {
+  quitting = true;
+  // перед выходом даём окну дописать данные на диск (иначе обновление/выход могут оборвать запись)
+  if (!flushed && win && !win.isDestroyed()) {
+    e.preventDefault(); flushed = true;
+    const done = () => app.quit();
+    ipcMain.once('app:flushed', done); setTimeout(done, 2000);
+    try { win.webContents.send('app:flush'); } catch { done(); }
+  }
+});
 app.on('window-all-closed', () => { if (quitting) app.quit(); });
 app.whenReady().then(() => {
   loadPrefs(); registerProtocol(); setupSession(); setupIpc(); createWindow(); createTray();

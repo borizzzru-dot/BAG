@@ -2,6 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const on = (ch) => (fn) => { const h = (_e, ...a) => fn(...a); ipcRenderer.on(ch, h); return () => ipcRenderer.removeListener(ch, h); };
 contextBridge.exposeInMainWorld('native', {
+  onFlush: (fn) => { ipcRenderer.on('app:flush', async () => { try { await fn(); } catch {} ipcRenderer.send('app:flushed'); }); },
   secretGet: () => ipcRenderer.invoke('secret:get'),
   secretSet: (o) => ipcRenderer.invoke('secret:set', o),
   secretClear: () => ipcRenderer.invoke('secret:clear'),
