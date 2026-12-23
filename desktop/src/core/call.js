@@ -180,17 +180,17 @@ export class CallManager extends Emitter {
     } catch (e) { this.#finish(e.message || 'Не удалось начать звонок', 'failed'); }
   }
 
-  async accept() {
+  async accept(withCam = true) {
     const s = this.s, offer = this.pendingOffer;
     if (!s || !s.incoming || s.phase !== 'ringing' || !offer) return;
     this.#ringStop(); clearTimeout(this.timers.ring);
     this.#notifyOthers(s.peer);
-    this.#set({ phase: 'connecting', camOn: s.video });
+    this.#set({ phase: 'connecting', camOn: s.video && withCam });
     this.timers.conn = setTimeout(() => { if (this.s && !this.s.startedAt) this.#finish('Не удалось установить соединение. Проверьте интернет у обоих', 'failed'); }, CONNECT_MS);
     try {
       if (this.peerXk && (this.getPrefs().xenc || 'auto') !== 'off') await this.#xPrepare(this.peerXk);
       this.mic = await this.#getMic();
-      if (s.video) { this.cam = await this.#getCam(); if (!this.cam) { this.#set({ camOn: false }); this.emit('notice', 'Камера недоступна — вы видите собеседника, он вас нет'); } }
+      if (s.video && withCam) { this.cam = await this.#getCam(); if (!this.cam) { this.#set({ camOn: false }); this.emit('notice', 'Камера недоступна — вы видите собеседника, он вас нет'); } }
       if (!this.s) { this.#stopLocal(); return; }
       const pc = this.#createPc();
       await pc.setRemoteDescription({ type: 'offer', sdp: offer });
