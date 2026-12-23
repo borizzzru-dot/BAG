@@ -99,6 +99,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
     val appState by repo.state.collectAsStateWithLifecycle()
     val cfg = appState.settings
     var gear by remember { mutableStateOf(false) }
+    var controls by remember { mutableStateOf(true) }   // нажатие на экран прячет и возвращает панели
     val name = repo.nameOf(s.peerId)
     val elapsed by produceState(0, s.startedAt) {
         while (true) { value = s.startedAt?.let { ((System.currentTimeMillis() - it) / 1000).toInt() } ?: 0; delay(500) }
@@ -134,7 +135,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
     var drag by remember { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var previewSize by remember { mutableStateOf(IntSize.Zero) }
-    Box(Modifier.fillMaxSize().onSizeChanged { boxSize = it }.background(Brush.verticalGradient(listOf(Color(0xFF3A1A86), Color(0xFF1B0B3A), Color(0xFF12032E)))).pointerInput(Unit) { detectTapGestures { } }) {
+    Box(Modifier.fillMaxSize().onSizeChanged { boxSize = it }.background(Brush.verticalGradient(listOf(Color(0xFF3A1A86), Color(0xFF1B0B3A), Color(0xFF12032E)))).pointerInput(Unit) { detectTapGestures { controls = !controls; gear = false } }) {
         // слой с аватаром виден всегда: пока нет первого кадра видео, экран не «чёрный»
         Column(Modifier.fillMaxSize().statusBarsPadding().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(name, s.peerId, 144.dp)
@@ -220,6 +221,11 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                 key(swap, epoch) { VideoView(if (swap) remote else local, calls.eglBase, mirror = if (swap) cfg.vidMirrorRemote else cfg.vidMirrorSelf, Modifier.fillMaxSize()) }
             }
         }
+        androidx.compose.animation.AnimatedVisibility(
+            controls || ringingIn, Modifier.align(Alignment.TopStart),
+            enter = androidx.compose.animation.slideInVertically { -it } + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.slideOutVertically { -it } + androidx.compose.animation.fadeOut(),
+        ) {
         Row(Modifier.statusBarsPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onMinimize) { Icon(Icons.Default.KeyboardArrowDown, "Свернуть", tint = Color.White) }
             if (s.video && !ringingIn) Box {
@@ -240,8 +246,14 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                 }
             }
         }
+        }
 
-        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        androidx.compose.animation.AnimatedVisibility(
+            controls || ringingIn, Modifier.align(Alignment.BottomCenter),
+            enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut(),
+        ) {
+        Column(Modifier.navigationBarsPadding().padding(bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (ringingIn) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 56.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     RoundButton(Icons.Default.CallEnd, "Отклонить", Red) { calls.decline() }
@@ -271,6 +283,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     RoundButton(Icons.Default.CallEnd, "Завершить", Red) { calls.hangUp() }
                 }
             }
+        }
         }
     }
 }
