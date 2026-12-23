@@ -147,7 +147,8 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         val swap = swapped && localShown && remote != null
         if (videoShown || (swap && localShown)) {
             val bigTrack = if (swap) local else remote
-            val bigMirror = swap
+            // кадры фронтальной камеры WebRTC уже отзеркалены в самом потоке: повторное отзеркаливание делало превью «наоборот»
+            val bigMirror = false
             key(swap) {
                 if (!swap && s.peerSharing && remoteAspect > 0f) {
                     // экран собеседника показываем целиком; щипок — приближение, двойной тап — сброс
@@ -211,7 +212,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                         }
                     },
             ) {
-                key(swap) { VideoView(if (swap) remote else local, calls.eglBase, mirror = !swap, Modifier.fillMaxSize()) }
+                key(swap) { VideoView(if (swap) remote else local, calls.eglBase, mirror = false, Modifier.fillMaxSize()) }
             }
         }
         IconButton(onMinimize, Modifier.statusBarsPadding().padding(8.dp)) { Icon(Icons.Default.KeyboardArrowDown, "Свернуть", tint = Color.White) }

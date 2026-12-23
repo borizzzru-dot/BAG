@@ -157,8 +157,11 @@ class MainActivity : ComponentActivity() {
                 toast = { toast(it) },
                 enableCamera = { withPerms(true) { app.calls.enableCamera() } },
                 shareScreen = {
-                    val mpm = getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
-                    projectionLauncher.launch(mpm.createScreenCaptureIntent())
+                    // для звука устройства (AudioPlaybackCapture) нужен доступ к записи звука: запрашиваем до системного окна показа экрана
+                    withPerms(false) {
+                        val mpm = getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+                    }
                 },
             )
         }

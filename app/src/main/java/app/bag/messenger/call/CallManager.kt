@@ -303,7 +303,9 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
             // звук устройства (Android 10+)
             var withAudio = false
-            if (cfg.shareAudio && Build.VERSION.SDK_INT >= 29) {
+            if (cfg.shareAudio && Build.VERSION.SDK_INT >= 29 && androidx.core.content.ContextCompat.checkSelfPermission(app, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                _lastEnded.value = "Нет доступа к записи звука: разрешите микрофон в настройках приложения, иначе звук устройства не передать"
+            } else if (cfg.shareAudio && Build.VERSION.SDK_INT >= 29) {
                 val m = ScreenAudioMixer()
                 if (m.start(proj)) {
                     // выключенный микрофон не должен глушить звук устройства: трек остаётся включённым, а голос обнуляем в миксере
