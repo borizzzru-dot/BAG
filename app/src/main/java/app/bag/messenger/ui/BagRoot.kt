@@ -223,7 +223,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 
 @Composable
 private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
-    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 56.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 36.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         val glass = LocalGlass.current != null
         Surface(
             Modifier.fillMaxWidth().glassPanel(RoundedCornerShape(26.dp)), shape = RoundedCornerShape(26.dp),
@@ -253,12 +253,12 @@ private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
                             val pressed by src.collectIsPressedAsState()
                             val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.92f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f), label = "tabScale")
                             Column(
-                                Modifier.width(tabW).clip(RoundedCornerShape(22.dp)).clickable(src, null) { onSelect(t.route) }.padding(vertical = 4.dp)
+                                Modifier.width(tabW).clip(RoundedCornerShape(22.dp)).clickable(src, null) { onSelect(t.route) }.padding(vertical = 6.dp)
                                     .graphicsLayer { scaleX = scale; scaleY = scale },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(20.dp), tint = fg)
-                                Text(t.label, fontSize = 9.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                                Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(24.dp), tint = fg)
+                                Text(t.label, fontSize = 11.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
                             }
                         }
                     }

@@ -129,12 +129,8 @@ fun ChatListScreen(
                     },
                     actions = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Очистить") } },
                 )
-                else -> GlassTopAppBar(
-                    compact = true,
-                    navigationIcon = {
-                        Box(Modifier.padding(start = 8.dp).clickable(onClick = onOpenProfile)) { Avatar(me.name, me.id, 30.dp) }
-                    },
-                    title = { Text("Чаты", fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
+                else -> androidx.compose.material3.TopAppBar(
+                    title = { Text("Чаты", fontWeight = FontWeight.SemiBold) },
                     actions = {
                         IconButton({ searching = true }) { Icon(Icons.Default.Search, "Поиск") }
                         IconButton(onOpenStatuses) { Icon(Icons.Outlined.CameraAlt, "Статус") }
