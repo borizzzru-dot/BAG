@@ -37,7 +37,9 @@ export class CallManager extends Emitter {
     }
     return [{ urls: 'stun:stun.l.google.com:19302' }];
   }
-  get busy() { return !!this.s; }
+  get busy() { return !!this.s || !!this.groupBusy?.(); }
+  ringOn() { this.#ring(); }
+  ringOff() { this.#ringStop(); }
 
   // ---------- медиа ----------
   #audioConstraints() {
@@ -156,7 +158,7 @@ export class CallManager extends Emitter {
 
   // ---------- публичное API ----------
   async startCall(peer, video) {
-    if (this.s) return;
+    if (this.s || this.groupBusy?.()) return;
     if (this.c.conn !== 'online') { this.emit('ended', 'Нет соединения с сервером'); return; }
     this.#reset(); this.s = { peer, video, incoming: false, phase: 'ringing', micOn: true, camOn: video, sharing: false, peerSharing: false, startedAt: null, route: '', ice: '' };
     this.emit('session', this.s); this.#ringback(true);
@@ -396,6 +398,7 @@ export class CallManager extends Emitter {
 
   async #onSignal(m) {
     const from = m.from;
+    if (m.gid) return;                         // сигналы групповых звонков обрабатывает GroupCall
     switch (m.type) {
       case 'call-taken': {
         if (from !== this.c.me) return;
@@ -410,7 +413,7 @@ export class CallManager extends Emitter {
         if (cur && !cur.incoming && cur.peer === from && cur.phase === 'ringing') {
           if (me < from) return;                   // встречные вызовы: звонящим остаётся «меньший» id
           clearTimeout(this.timers.ring); this.#ringStop(); this.#stopLocal(); this.#closePc(); this.s = null; glare = true;
-        } else if (cur) {
+        } else if (cur || this.groupBusy?.()) {
           if (this.c.devices.length <= 1) this.c.sendCall({ type: 'call-reject', to: from, reason: 'busy' });
           return;
         }

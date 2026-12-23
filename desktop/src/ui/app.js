@@ -8,6 +8,8 @@ import { ctx, toast, errText, applyTheme, open as openUrl } from './ctx.js';
 import { loadState, saveState, getBlob, wipe } from './store.js';
 import { openSettings, openInfo, openPollDialog, openContactPicker, confirmBox, lightbox, cmpVer, modal } from './dialogs.js';
 import { initCallUI } from './callui.js';
+import { initGroupUI, openGroupPicker } from './groupui.js';
+import { GroupCall } from '../core/group.js';
 import { FILTERS, searchChat, searchAll, snippet, parseDay, splitHits } from './search.js';
 
 const native = ctx.native;
@@ -73,6 +75,8 @@ function startMain(st) {
   client.focused = document.hasFocus();
   ctx.client = client; ctx.openChat = null;
   ctx.calls = new CallManager(client, () => ctx.prefs);
+  ctx.group = new GroupCall(client, () => ctx.prefs, ctx.calls);
+  ctx.calls.groupBusy = () => ctx.group.active;
   window.addEventListener('beforeunload', () => client.flush());
   native.onFlush?.(async () => { client.flush(); await saving; });
   client.flush();                      // свежий аккаунт сразу записывается на диск, не дожидаясь первого изменения
@@ -92,7 +96,7 @@ function startMain(st) {
   root.append(h('div', { class: 'app' }, side, chat));
   ui = { side, chat };
   buildSide(); renderChatPane();
-  initCallUI();
+  initCallUI(); initGroupUI();
   client.start();
   checkUpdates();
   queue();
@@ -118,7 +122,7 @@ function buildSide() {
   ui.banner = h('div');
   ui.search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const t = ui.search.value.trim().toLowerCase(); const first = ui.list.querySelector('.chat-i'); if (first) first.click(); else if (/^[a-z0-9_]{4,20}$/.test(t)) startByLookup(t); } });
   ui.meAv = h('div');
-  ui.side.append(h('div', { class: 'side-h' }, h('div', { class: 'me', onclick: () => openSettings('profile') }, ui.meAv, h('div', { class: 'grow' }, ui.meName, ui.conn)), h('button', { class: 'ibtn', title: 'Настройки', onclick: () => openSettings() }, ico('gear'))), ui.banner, h('div', { class: 'search' }, ui.search), ui.list);
+  ui.side.append(h('div', { class: 'side-h' }, h('div', { class: 'me', onclick: () => openSettings('profile') }, ui.meAv, h('div', { class: 'grow' }, ui.meName, ui.conn)), h('button', { class: 'ibtn', title: 'Групповой звонок', onclick: () => openGroupPicker() }, ico('video')), h('button', { class: 'ibtn', title: 'Настройки', onclick: () => openSettings() }, ico('gear'))), ui.banner, h('div', { class: 'search' }, ui.search), ui.list);
 }
 
 function lastOf(peer) { const l = ctx.client.state.messages[peer]; return l?.[l.length - 1]; }

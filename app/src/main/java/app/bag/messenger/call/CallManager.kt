@@ -445,6 +445,12 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
     private fun onSignal(m: JSONObject) {
         val from = m.optString("from")
+        // Групповые звонки (поле gid) поддерживает пока только Windows-версия: вежливо отклоняем приглашение, остальное игнорируем
+        if (m.has("gid")) {
+            if (m.optString("type") == "call-offer" && m.optString("g") == "inv" && repo.devices.value.size <= 1)
+                repo.sendCall(JSONObject().put("type", "call-reject").put("to", from).put("gid", m.optString("gid")).put("reason", "busy"))
+            return
+        }
         when (m.optString("type")) {
             "call-taken" -> {
                 if (from != repo.myId) return

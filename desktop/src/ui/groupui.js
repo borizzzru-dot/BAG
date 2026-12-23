@@ -1,0 +1,120 @@
+// Интерфейс групповых звонков: выбор участников, входящее приглашение, окно с плитками.
+import { h, clear, avatar } from './util.js';
+import { ico } from './icons.js';
+import { ctx, toast } from './ctx.js';
+import { modal, pickScreen } from './dialogs.js';
+import { GROUP_MAX } from '../core/group.js';
+import { dlog } from './diag.js';
+
+let ov = null, tiles = new Map(), timerT = null, grid = null, head = null, btn = {};
+
+export function openGroupPicker(pre = []) {
+  const c = ctx.client, g = ctx.group;
+  if (g.active || ctx.calls.busy) { toast('Сначала завершите текущий звонок'); return; }
+  const list = c.state.contacts.filter((x) => x.id !== c.me);
+  if (list.length < 2) { toast('Для группового звонка нужно минимум два контакта'); return; }
+  const chosen = new Set(pre); let video = true;
+  const cnt = h('small', null);
+  const upd = () => { cnt.textContent = 'Выбрано: ' + chosen.size + ' из ' + (GROUP_MAX - 1); };
+  const rows = list.map((x) => {
+    const cb = h('input', { type: 'checkbox', checked: chosen.has(x.id), onchange: (e) => {
+      if (e.target.checked) { if (chosen.size >= GROUP_MAX - 1) { e.target.checked = false; toast('Максимум ' + GROUP_MAX + ' человек в звонке'); return; } chosen.add(x.id); } else chosen.delete(x.id); upd(); } });
+    return h('label', { class: 'chat-i gsel' }, avatar(x.id, x.name, 38), h('div', { class: 'grow' }, h('div', { class: 'nm' }, x.name), h('div', { class: 'prev' }, '@' + x.id)), cb);
+  });
+  upd();
+  const body = h('div', null, h('p', { class: 'hint' }, 'Групповой звонок работает между приложениями BAG для Windows. Видео и голос шифруются; каждый участник соединяется с каждым напрямую.'),
+    h('div', { class: 'gsel-list' }, rows), h('label', { class: 'setrow' }, h('div', null, 'С видео'), h('label', { class: 'sw' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => { video = e.target.checked; } }), h('i'))), cnt);
+  modal('Групповой звонок', body, { cls: 'sm', buttons: [{ label: 'Отмена' }, { label: 'Позвонить', cls: 'primary', onclick: async () => {
+    if (chosen.size < 1) { toast('Выберите хотя бы одного участника'); return false; }
+    try { await g.start([...chosen], video); } catch (e) { toast(e.message || 'Не удалось начать звонок'); return false; }
+  } }] });
+}
+
+export function initGroupUI() {
+  const g = ctx.group, c = ctx.client;
+  g.on('log', (t) => dlog('группа', t));
+  g.on('notice', (t) => { dlog('группа', t); toast(t, 4500); });
+  g.on('taken', () => toast('Звонок принят на другом устройстве'));
+  g.on('ended', (note) => { closeOverlay(); if (note) toast(note, 4000); });
+  g.on('incoming', (i) => {
+    const names = i.members.map((x) => c.nameOf(x)).join(', ');
+    if (c.state.settings.notify) ctx.native.notify({ title: 'Групповой звонок', body: c.nameOf(i.from) + ' зовёт вас (' + names + ')', call: true, silent: true });
+    if (ctx.prefs.front !== false) ctx.native.show();
+    ctx.native.attention(true);
+    showIncoming(i, names);
+  });
+  g.on('state', (s) => { if (!s) { closeOverlay(); return; } if (s.phase === 'active') render(s); });
+}
+
+let incoming = null;
+function showIncoming(i, names) {
+  incoming?.remove();
+  const done = () => { incoming?.remove(); incoming = null; ctx.native.attention(false); };
+  incoming = h('div', { class: 'ov gin' }, h('div', { class: 'dlg sm' }, h('div', { class: 'dlg-b', style: { textAlign: 'center' } },
+    avatar(i.from, ctx.client.nameOf(i.from), 72), h('h2', null, 'Групповой ' + (i.video ? 'видеозвонок' : 'звонок')),
+    h('p', null, ctx.client.nameOf(i.from) + ' приглашает вас'), h('p', { class: 'hint' }, 'Участники: ' + names),
+    h('div', { class: 'row', style: { justifyContent: 'center', gap: '10px', flexWrap: 'wrap' } },
+      h('button', { class: 'btn danger', onclick: () => { done(); ctx.group.decline(); } }, 'Отклонить'),
+      i.video && h('button', { class: 'btn', onclick: () => { done(); ctx.group.accept(false); } }, 'Без камеры'),
+      h('button', { class: 'btn primary', onclick: () => { done(); ctx.group.accept(true); } }, 'Принять')))));
+  document.body.append(incoming);
+  const off = () => { if (!ctx.group.active || ctx.group.g?.phase !== 'ringing') { done(); ctx.group.off?.('state', off); } };
+  ctx.group.on('state', off);
+}
+
+function closeOverlay() { clearInterval(timerT); ov?.remove(); ov = null; tiles.forEach((t) => t.el.remove()); tiles.clear(); incoming?.remove(); incoming = null; ctx.native.attention(false); }
+
+function ensureOverlay() {
+  if (ov) return;
+  const g = ctx.group;
+  head = h('div', { class: 'gc-head' });
+  grid = h('div', { class: 'gc-grid' });
+  const mk = (k, title, fn, txt) => (btn[k] = h('button', { class: 'cbtn', title, onclick: fn }, txt));
+  const bar = h('div', { class: 'ctl' },
+    mk('mic', 'Микрофон', () => g.setMic(!g.snapshot().micOn), '🎤'),
+    mk('cam', 'Камера', () => g.setCam(!g.snapshot().camOn), '📷'),
+    mk('share', 'Показ экрана', async () => { if (g.snapshot().sharing) { g.stopShare(); return; } const p = await pickScreen(); if (p) g.startShare(p); }, '🖥'),
+    mk('add', 'Добавить участника', addMenu, '➕'),
+    h('button', { class: 'cbtn hang', title: 'Выйти из звонка', onclick: () => g.leave() }, ico('hang')));
+  ov = h('div', { class: 'gcall' }, head, grid, bar); document.body.append(ov);
+  timerT = setInterval(() => ctx.group.snapshot() && head && updHead(ctx.group.snapshot()), 1000);
+}
+function addMenu(e) {
+  const s = ctx.group.snapshot(), c = ctx.client; if (!s) return;
+  const room = new Set([c.me, ...s.members]);
+  const free = c.state.contacts.filter((x) => !room.has(x.id));
+  if (!free.length) { toast('Все ваши контакты уже в звонке'); return; }
+  const m = modal('Добавить в звонок', h('div', null, free.map((x) => h('div', { class: 'chat-i', onclick: () => { if (ctx.group.invite(x.id)) toast('Приглашение отправлено: ' + x.name); else toast('В звонке не больше ' + GROUP_MAX + ' человек'); m.close(); } }, avatar(x.id, x.name, 38), h('div', { class: 'grow' }, h('div', { class: 'nm' }, x.name))))), { cls: 'sm' });
+}
+const fmt = (ms) => { const s = Math.floor(ms / 1000); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+function updHead(s) {
+  const n = s.peers.filter((p) => p.state === 'connected' || p.state === 'weak').length + 1;
+  head.textContent = 'Групповой звонок · ' + n + ' в звонке' + (s.pending.length ? ' · ждём: ' + s.pending.map((x) => ctx.client.nameOf(x)).join(', ') : '') + (s.startedAt ? ' · ' + fmt(Date.now() - s.startedAt) : '');
+}
+function tile(id, name) {
+  let t = tiles.get(id);
+  if (!t) {
+    const v = h('video', { autoplay: true, playsinline: true }); if (id === ctx.client.me) v.muted = true;
+    const lab = h('div', { class: 'gc-name' }), av = h('div', { class: 'gc-av' }, avatar(id, name, 72));
+    const el = h('div', { class: 'gc-tile' }, v, av, lab);
+    t = { el, v, lab, av, stream: null }; tiles.set(id, t); grid.append(el);
+  }
+  return t;
+}
+function render(s) {
+  ensureOverlay(); updHead(s);
+  const me = ctx.client.me, seen = new Set([me]);
+  const lt = tile(me, 'Вы'); lt.lab.textContent = 'Вы' + (s.sharing ? ' · экран' : ''); lt.v.classList.toggle('mirror', !s.sharing && ctx.prefs.mirror !== false);
+  if (lt.stream !== s.local) { lt.v.srcObject = s.local; lt.stream = s.local; }
+  const lv = s.local.getVideoTracks().some((x) => x.readyState === 'live'); lt.av.style.display = lv ? 'none' : ''; lt.v.style.visibility = lv ? '' : 'hidden';
+  for (const p of s.peers) {
+    seen.add(p.id); const t = tile(p.id, ctx.client.nameOf(p.id));
+    t.lab.textContent = ctx.client.nameOf(p.id) + (p.enc ? ' 🔒' : '') + (p.sharing ? ' · экран' : '') + (p.state === 'weak' ? ' · слабая связь' : p.state === 'connecting' ? ' · соединение…' : '');
+    if (t.stream !== p.stream) { t.v.srcObject = p.stream; t.stream = p.stream; t.v.volume = (ctx.prefs.vol ?? 100) / 100; if (ctx.prefs.spk && t.v.setSinkId) t.v.setSinkId(ctx.prefs.spk).catch(() => {}); t.v.play().catch(() => {}); }
+    const hasV = p.stream.getVideoTracks().some((x) => x.readyState === 'live' && !x.muted);
+    t.av.style.display = hasV ? 'none' : ''; t.v.style.visibility = hasV ? '' : 'hidden';
+  }
+  for (const [id, t] of tiles) if (!seen.has(id)) { t.el.remove(); tiles.delete(id); }
+  grid.dataset.n = String(tiles.size);
+  btn.mic.classList.toggle('off', !s.micOn); btn.cam.classList.toggle('off', !s.camOn); btn.share.classList.toggle('share-on', s.sharing);
+}
