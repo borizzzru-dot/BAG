@@ -76,7 +76,7 @@ data class Chat(
     val pinMsg: String = "",
 )
 
-data class Story(val sid: String, val authorId: String, val text: String, val color: Int, val time: Long)
+data class Story(val sid: String, val authorId: String, val text: String, val color: Int, val time: Long, val img: String? = null)
 
 enum class CallResult { MISSED, DECLINED, DONE, FAILED }
 
@@ -171,7 +171,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         }
     })
     put("stories", JSONArray(stories.map {
-        JSONObject().put("sid", it.sid).put("a", it.authorId).put("text", it.text).put("c", it.color).put("t", it.time)
+        JSONObject().put("sid", it.sid).put("a", it.authorId).put("text", it.text).put("c", it.color).put("t", it.time).apply { it.img?.let { i -> put("img", i) } }
     }))
     put("calls", JSONArray(calls.takeLast(200).map {
         JSONObject().put("p", it.peerId).put("in", it.incoming).put("v", it.video)
@@ -244,7 +244,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
             Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optLong("mu"), it.optBoolean("si"), it.optInt("unread"), it.optLong("t"), it.optString("dr"), it.optString("pm"))
         }.orEmpty(),
         messages = msgs,
-        stories = o.optJSONArray("stories")?.mapObjects { Story(it.getString("sid"), it.getString("a"), it.getString("text"), it.optInt("c"), it.getLong("t")) }.orEmpty(),
+        stories = o.optJSONArray("stories")?.mapObjects { Story(it.getString("sid"), it.getString("a"), it.getString("text"), it.optInt("c"), it.getLong("t"), it.optString("img").ifBlank { null }) }.orEmpty(),
         calls = o.optJSONArray("calls")?.mapObjects {
             CallLog(it.getString("p"), it.getBoolean("in"), it.getBoolean("v"),
                 runCatching { CallResult.valueOf(it.getString("r")) }.getOrDefault(CallResult.DONE), it.getLong("t"), it.optInt("d"))

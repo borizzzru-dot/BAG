@@ -25,6 +25,7 @@ const RELAY_TYPES = new Set([
   'call-offer', 'call-sdp', 'call-answer', 'ice', 'call-end', 'call-reject', 'call-taken',
 ]);
 const MAX_DEVICES = 5;
+const STORY_IMG_MAX = 160000;
 const fcm = require('./fcm').create(process.env.FCM_KEY_FILE || '/var/lib/bag/fcm-key.json');
 if (fcm) console.log('FCM включён, проект', fcm.project);
 const lastWake = new Map();      // «id#устройство» -> время последнего пуша (не чаще раза в 15 с для сообщений)
@@ -222,6 +223,7 @@ wss.on('connection', (ws) => {
           send(ws, { type: 'presence', id, online: visibleOnline(id) });
           if (users[id] && users[id].pub) send(ws, { type: 'pubkey', id, pub: users[id].pub });
           if (users[id] && users[id].avatar) send(ws, { type: 'avatar', id, data: users[id].avatar });
+          if (users[id] && users[id].stories) { const day = Date.now() - 24 * 3600 * 1000; for (const s of users[id].stories) if (s.time >= day) send(ws, { type: 'status', from: id, sid: s.sid, text: s.text, color: s.color, time: s.time, ...(s.img ? { img: s.img } : {}) }); }
         }
         return;
       }
@@ -290,9 +292,23 @@ wss.on('connection', (ws) => {
       case 'status': {
         // статус (stories) получают те, кто подписан на автора
         const set = watchers.get(ws.id);
-        if (!set) return;
-        const out = { type: 'status', from: ws.id, sid: m.sid, text: String(m.text || '').slice(0, 500), color: m.color | 0, time: Date.now() };
-        for (const w of set) send(w, out);
+        const out = { type: 'status', from: ws.id, sid: String(m.sid || '').slice(0, 60), text: String(m.text || '').slice(0, 500), color: m.color | 0, time: Date.now() };
+        if (typeof m.img === 'string' && m.img.length > 100 && m.img.length <= STORY_IMG_MAX) out.img = m.img;   // фото-статус: JPEG в base64
+        // статусы живут 24 часа и хранятся на сервере, чтобы контакты видели их и после входа в сеть
+        const rec = users[ws.id];
+        if (rec && out.sid) {
+          const day = Date.now() - 24 * 3600 * 1000;
+          rec.stories = (rec.stories || []).filter((x) => x.time >= day && x.sid !== out.sid).concat([{ sid: out.sid, text: out.text, color: out.color, time: out.time, ...(out.img ? { img: out.img } : {}) }]).slice(-8);
+          saveUsers();
+        }
+        if (set) for (const w of set) send(w, out);
+        return;
+      }
+      case 'status-del': {
+        const sid = String(m.sid || ''), rec = users[ws.id];
+        if (rec && rec.stories) { rec.stories = rec.stories.filter((x) => x.sid !== sid); saveUsers(); }
+        const set = watchers.get(ws.id);
+        if (set) for (const w of set) send(w, { type: 'status-del', from: ws.id, sid });
         return;
       }
       default: {

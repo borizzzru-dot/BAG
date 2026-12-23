@@ -30,6 +30,14 @@ import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material3.Badge
@@ -81,6 +89,9 @@ fun ChatListScreen(
     onOpenStatuses: () -> Unit,
     onOpenArchive: () -> Unit,
     onOpenContacts: () -> Unit,
+    onOpenCalls: () -> Unit,
+    onOpenFavorites: () -> Unit,
+    onOpenQr: () -> Unit,
 ) {
     val repo = LocalRepo.current
     val actions = LocalActions.current
@@ -93,6 +104,10 @@ fun ChatListScreen(
     var selected by remember { mutableStateOf(setOf<String>()) }
     var showNew by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var scanned by remember { mutableStateOf<String?>(null) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    scanned?.let { app.bag.messenger.ui.more.ScannedContactDialog(it, { scanned = null }, onOpenChat) }
 
     var folder by remember { mutableStateOf(0) }   // 0 — все, 1 — непрочитанные, 2 — закреплённые
     val chats = remember(state.chats, state.messages, folder) {
@@ -132,8 +147,27 @@ fun ChatListScreen(
                 else -> androidx.compose.material3.TopAppBar(
                     title = { Text("Чаты", fontWeight = FontWeight.SemiBold) },
                     actions = {
-                        IconButton({ searching = true }) { Icon(Icons.Default.Search, "Поиск") }
-                        IconButton(onOpenStatuses) { Icon(Icons.Outlined.CameraAlt, "Статус") }
+                        Box {
+                            IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
+                            val dark = state.settings.theme == app.bag.messenger.data.ThemeMode.DARK ||
+                                (state.settings.theme == app.bag.messenger.data.ThemeMode.SYSTEM && androidx.compose.foundation.isSystemInDarkTheme())
+                            androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
+                                @Composable fun entry(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, click: () -> Unit) =
+                                    androidx.compose.material3.DropdownMenuItem({ Text(label) }, { menu = false; click() }, leadingIcon = { Icon(icon, null) })
+                                entry(if (dark) "Дневной режим" else "Ночной режим", if (dark) Icons.Default.LightMode else Icons.Default.DarkMode) {
+                                    repo.updateSettings { it.copy(theme = if (dark) app.bag.messenger.data.ThemeMode.LIGHT else app.bag.messenger.data.ThemeMode.DARK) }
+                                }
+                                entry("Поиск", Icons.Default.Search) { searching = true }
+                                entry("Статусы", Icons.Outlined.CameraAlt, onOpenStatuses)
+                                entry("Контакты", Icons.Default.Person, onOpenContacts)
+                                entry("Звонки", Icons.Default.Call, onOpenCalls)
+                                entry("Избранное", Icons.Default.Bookmark, onOpenFavorites)
+                                entry("Мой QR-код", Icons.Default.QrCode2, onOpenQr)
+                                entry("Сканировать QR-код", Icons.Default.QrCodeScanner) {
+                                    app.bag.messenger.ui.more.startQrScan(ctx, { scanned = it }) { actions.toast(it) }
+                                }
+                            }
+                        }
                     },
                 )
             }
@@ -155,6 +189,7 @@ fun ChatListScreen(
                 (if (glassUnder) Modifier else Modifier.padding(pad)).fillMaxSize().glassSource(),
                 contentPadding = if (glassUnder) androidx.compose.foundation.layout.PaddingValues(top = pad.calculateTopPadding() + 4.dp, bottom = pad.calculateBottomPadding() + app.bag.messenger.ui.theme.LocalBottomInset.current + 4.dp) else androidx.compose.foundation.layout.PaddingValues(0.dp),
             ) {
+                item(key = "stories") { app.bag.messenger.ui.status.StoriesBar(onOpenChat) }
                 item(key = "folders") {
                     androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
                         listOf("Все", "Непрочитанные", "Закреплённые").forEachIndexed { i, t ->

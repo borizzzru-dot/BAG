@@ -30,6 +30,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -130,34 +133,112 @@ fun StatusesScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
 }
 
 @Composable
-private fun ComposeStory(onDismiss: () -> Unit) {
+internal fun ComposeStory(onDismiss: () -> Unit) {
     val repo = LocalRepo.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     var text by remember { mutableStateOf("") }
     var color by remember { mutableIntStateOf(0) }
+    var img by remember { mutableStateOf<String?>(null) }
+    val preview = remember(img) { decodeStoryImage(img) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) img = compressStoryImage(ctx, uri)
+    }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Новый статус", style = MaterialTheme.typography.titleLarge)
             Box(
-                Modifier.fillMaxWidth().height(220.dp).background(Brush.linearGradient(StoryColors[color].toList()), androidx.compose.foundation.shape.RoundedCornerShape(20.dp)).padding(16.dp),
+                Modifier.fillMaxWidth().height(220.dp).background(if (preview != null) Brush.linearGradient(listOf(Color.Black, Color.Black)) else Brush.linearGradient(StoryColors[color].toList()), androidx.compose.foundation.shape.RoundedCornerShape(20.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text.ifEmpty { "Напишите что-нибудь…" }, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                if (preview != null) androidx.compose.foundation.Image(preview, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+                else Text(text.ifEmpty { "Напишите что-нибудь…" }, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp))
             }
-            OutlinedTextField(text, { text = it.take(200) }, label = { Text("Текст статуса") }, modifier = Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StoryColors.forEachIndexed { i, c ->
+            OutlinedTextField(text, { text = it.take(200) }, label = { Text(if (preview != null) "Подпись (необязательно)" else "Текст статуса") }, modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (preview == null) StoryColors.forEachIndexed { i, c ->
                     Box(Modifier.size(36.dp).background(Brush.linearGradient(c.toList()), CircleShape).border(if (i == color) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape).clickable { color = i })
                 }
+                Spacer(Modifier.weight(1f))
+                if (preview != null) androidx.compose.material3.TextButton({ img = null }) { Text("Убрать фото") }
+                androidx.compose.material3.OutlinedButton({ picker.launch("image/*") }) { Icon(Icons.Default.PhotoCamera, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Фото") }
             }
-            Text("Статус увидят ваши контакты, пока они в сети. Он исчезнет через 24 часа.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(enabled = text.isNotBlank(), onClick = { repo.postStory(text, color); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text("Опубликовать") }
+            Text("Статус увидят ваши контакты. Он исчезнет через 24 часа. Фото сжимается для быстрой отправки.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(enabled = text.isNotBlank() || img != null, onClick = { repo.postStory(text, color, img); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text("Опубликовать") }
         }
     }
 }
 
+/** Фото-статус: уменьшаем до 1080 по большей стороне и сжимаем JPEG, пока не уложимся в ~110 КБ. */
+internal fun compressStoryImage(ctx: android.content.Context, uri: android.net.Uri): String? = runCatching {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+    var sample = 1; while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2200) sample *= 2
+    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+    var bm = ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) } ?: return null
+    val exifRot = ctx.contentResolver.openInputStream(uri)?.use { runCatching { androidx.exifinterface.media.ExifInterface(it).rotationDegrees }.getOrDefault(0) } ?: 0
+    var maxSide = 1080
+    var out: ByteArray? = null
+    while (out == null) {
+        val k = minOf(1f, maxSide.toFloat() / maxOf(bm.width, bm.height))
+        val m = android.graphics.Matrix().apply { postScale(k, k); if (exifRot != 0) postRotate(exifRot.toFloat()) }
+        val scaled = android.graphics.Bitmap.createBitmap(bm, 0, 0, bm.width, bm.height, m, true)
+        var q = 80
+        while (q >= 45) {
+            val bos = java.io.ByteArrayOutputStream(); scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, bos)
+            if (bos.size() <= 110_000) { out = bos.toByteArray(); break }
+            q -= 10
+        }
+        if (out == null) { maxSide = (maxSide * 0.8f).toInt(); if (maxSide < 320) return null }
+    }
+    android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP)
+}.getOrNull()
+
+internal fun decodeStoryImage(b64: String?): androidx.compose.ui.graphics.ImageBitmap? {
+    if (b64.isNullOrBlank()) return null
+    return runCatching {
+        val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    }.getOrNull()
+}
+
+/** Лента историй над списком чатов: своя с «+», затем контакты с цветным кольцом. */
+@Composable
+fun StoriesBar(onOpenChat: (String) -> Unit) {
+    val repo = LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val me = state.profile ?: return
+    val dayAgo = System.currentTimeMillis() - 24 * 3600_000L
+    val active = state.stories.filter { it.time >= dayAgo }
+    val mine = active.filter { it.authorId == me.id }.sortedBy { it.time }
+    val others = active.filter { it.authorId != me.id }.groupBy { it.authorId }.map { (a, l) -> a to l.sortedBy { it.time } }.sortedByDescending { it.second.last().time }
+    var composing by remember { mutableStateOf(false) }
+    var viewing by remember { mutableStateOf<List<Story>?>(null) }
+    androidx.compose.foundation.lazy.LazyRow(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        item(key = "me") {
+            Column(Modifier.width(66.dp).clickable { if (mine.isEmpty()) composing = true else viewing = mine }, horizontalAlignment = Alignment.CenterHorizontally) {
+                Box {
+                    Box(Modifier.then(if (mine.isNotEmpty()) Modifier.border(2.5.dp, Brush.sweepGradient(listOf(BagCyan, BagViolet, BagMagenta, BagOrange, BagCyan)), CircleShape).padding(3.dp) else Modifier.padding(3.dp))) { Avatar(me.name, me.id, 54.dp) }
+                    Box(Modifier.align(Alignment.BottomEnd).size(22.dp).background(MaterialTheme.colorScheme.primary, CircleShape).clickable { composing = true }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Add, "Добавить статус", Modifier.size(15.dp), tint = Color.White)
+                    }
+                }
+                Text(me.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        items(others, key = { it.first }) { (author, list) ->
+            Column(Modifier.width(66.dp).clickable { viewing = list }, horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.border(2.5.dp, Brush.sweepGradient(listOf(BagCyan, BagViolet, BagMagenta, BagOrange, BagCyan)), CircleShape).padding(3.dp)) { Avatar(repo.nameOf(author), author, 54.dp) }
+                Text(repo.nameOf(author), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+    if (composing) ComposeStory(onDismiss = { composing = false })
+    viewing?.let { StoryViewer(it, onClose = { viewing = null }, onReply = { author, text -> repo.sendMessage(author, text); viewing = null; onOpenChat(author) }) }
+}
+
 /** Тап справа — дальше, слева — назад, удержание — пауза, ✕ — закрыть. Ответ уходит в личный чат. */
 @Composable
-private fun StoryViewer(stories: List<Story>, onClose: () -> Unit, onReply: (String, String) -> Unit) {
+internal fun StoryViewer(stories: List<Story>, onClose: () -> Unit, onReply: (String, String) -> Unit) {
     val repo = LocalRepo.current
     var index by remember { mutableIntStateOf(0) }
     var paused by remember { mutableStateOf(false) }
@@ -165,6 +246,7 @@ private fun StoryViewer(stories: List<Story>, onClose: () -> Unit, onReply: (Str
     val progress = remember(index) { Animatable(0f) }
     val st = stories[index]
     val mine = st.authorId == repo.myId
+    val bmp = remember(st.sid) { decodeStoryImage(st.img) }
 
     LaunchedEffect(index, paused) {
         if (!paused) {
@@ -174,7 +256,7 @@ private fun StoryViewer(stories: List<Story>, onClose: () -> Unit, onReply: (Str
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(
-            Modifier.fillMaxSize().background(Brush.linearGradient(StoryColors[st.color.coerceIn(0, StoryColors.lastIndex)].toList()))
+            Modifier.fillMaxSize().background(if (bmp != null) Brush.linearGradient(listOf(Color.Black, Color.Black)) else Brush.linearGradient(StoryColors[st.color.coerceIn(0, StoryColors.lastIndex)].toList()))
                 .pointerInput(index) {
                     detectTapGestures(
                         onPress = { paused = true; tryAwaitRelease(); paused = false },
@@ -183,7 +265,11 @@ private fun StoryViewer(stories: List<Story>, onClose: () -> Unit, onReply: (Str
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Text(st.text, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.padding(32.dp))
+            if (bmp != null) {
+                androidx.compose.foundation.Image(bmp, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+                if (st.text.isNotBlank()) Text(st.text, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (mine) 24.dp else 90.dp).background(Color.Black.copy(alpha = 0.45f), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(12.dp, 8.dp))
+            } else Text(st.text, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.padding(32.dp))
             Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     stories.forEachIndexed { i, _ ->
@@ -198,6 +284,7 @@ private fun StoryViewer(stories: List<Story>, onClose: () -> Unit, onReply: (Str
                     Spacer(Modifier.width(8.dp))
                     Text(if (mine) "Мой статус" else repo.nameOf(st.authorId), color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Text(listTime(st.time), color = Color.White.copy(alpha = 0.8f))
+                    if (mine) IconButton({ repo.deleteStory(st.sid); onClose() }) { Icon(Icons.Default.Delete, "Удалить статус", tint = Color.White) }
                     IconButton(onClose) { Icon(Icons.Default.Close, "Закрыть", tint = Color.White) }
                 }
             }

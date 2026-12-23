@@ -371,6 +371,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             "ack" -> setStatus(m.getString("from"), m.getString("id"), MsgStatus.DELIVERED)
             "typing" -> onTyping(m.getString("from"))
             "status" -> onStatus(m)
+            "status-del" -> onStatusDel(m)
             "undelivered" -> {
                 val kind = m.optString("kind")
                 if (kind == "msg") setStatus(m.getString("to"), m.optString("id"), MsgStatus.FAILED)
@@ -584,8 +585,14 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private fun onStatus(m: JSONObject) {
         val from = m.getString("from")
         if (_state.value.contacts.none { it.id == from }) return
-        val story = Story(m.optString("sid", UUID.randomUUID().toString()), from, m.getString("text"), m.optInt("color"), System.currentTimeMillis())
+        val time = m.optLong("time", 0L).takeIf { it > 0 } ?: System.currentTimeMillis()
+        val story = Story(m.optString("sid", UUID.randomUUID().toString()), from, m.optString("text"), m.optInt("color"), time, m.optString("img").ifBlank { null })
         mutate { s -> if (s.stories.any { it.sid == story.sid }) s else s.copy(stories = pruneStories(s.stories + story)) }
+    }
+
+    private fun onStatusDel(m: JSONObject) {
+        val sid = m.optString("sid"); val from = m.optString("from")
+        mutate { s -> s.copy(stories = s.stories.filterNot { it.sid == sid && it.authorId == from }) }
     }
 
     private fun pruneStories(l: List<Story>): List<Story> {
@@ -831,11 +838,17 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun setArchived(id: String, v: Boolean) = updateChat(id) { it.copy(archived = v, pinned = if (v) false else it.pinned) }
 
     // ---------------- статусы ----------------
-    fun postStory(text: String, color: Int) {
+    /** img — JPEG в base64 (уже сжатый, до ~110 КБ) или null для текстового статуса. */
+    fun postStory(text: String, color: Int, img: String? = null) {
         val me = myId ?: return
-        val st = Story(UUID.randomUUID().toString(), me, text.trim(), color, System.currentTimeMillis())
+        val st = Story(UUID.randomUUID().toString(), me, text.trim(), color, System.currentTimeMillis(), img)
         mutate { it.copy(stories = pruneStories(it.stories + st)) }
-        signaling.send(JSONObject().put("type", "status").put("sid", st.sid).put("text", st.text).put("color", color))
+        signaling.send(JSONObject().put("type", "status").put("sid", st.sid).put("text", st.text).put("color", color).apply { img?.let { put("img", it) } })
+    }
+
+    fun deleteStory(sid: String) {
+        mutate { s -> s.copy(stories = s.stories.filterNot { it.sid == sid }) }
+        signaling.send(JSONObject().put("type", "status-del").put("sid", sid))
     }
 
     // ---------------- звонки ----------------

@@ -164,6 +164,9 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                             onOpenStatuses = { nav.navigate("status") },
                             onOpenArchive = { nav.navigate("archive") },
                             onOpenContacts = { nav.navigate("contacts") },
+                            onOpenCalls = { nav.navigate("calls") },
+                            onOpenFavorites = { nav.navigate("chat/${state.profile?.id}") },
+                            onOpenQr = { nav.navigate("qr") },
                         )
                     }
                     composable("contacts") { ContactsScreen(onOpenChat = { nav.navigate("chat/$it") }, onOpenProfile = { nav.navigate("peer/$it") }) }
@@ -185,6 +188,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                         ContactProfileScreen(e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") { launchSingleTop = true } })
                     }
                     composable("archive") { ArchiveScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
+                    composable("qr") { app.bag.messenger.ui.more.QrScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
                     composable("calls") { CallHistoryScreen(onBack = { nav.popBackStack() }) }
                     composable("editprofile") { EditProfileScreen(onBack = { nav.popBackStack() }) }
                     composable("settings") {

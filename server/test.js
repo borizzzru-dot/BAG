@@ -145,6 +145,20 @@ server.listen(0, async () => {
     rev.j({ type: 'hello', id: 'multi_u', name: 'Multi', token: 'tok-2' });
     assert.strictEqual((await rev.next((m) => m.type === 'error')).code, 'id-taken');
 
+    // статусы: фото-статус хранится на сервере и приходит подписчику, который вошёл позже; удаление
+    const sa = await client(port); sa.j({ type: 'hello', id: 'story_a', name: 'SA', token: 'tsa' }); await sa.next((m) => m.type === 'hello-ok');
+    const img = 'A'.repeat(500);
+    sa.j({ type: 'status', sid: 's1', text: 'привет', color: 1, img });
+    await new Promise((r) => setTimeout(r, 100));
+    const sb = await client(port); sb.j({ type: 'hello', id: 'story_b', name: 'SB', token: 'tsb' }); await sb.next((m) => m.type === 'hello-ok');
+    sb.j({ type: 'subscribe', ids: ['story_a'] });
+    const stGot = await sb.next((m) => m.type === 'status' && m.sid === 's1');
+    assert.strictEqual(stGot.img, img); assert.strictEqual(stGot.from, 'story_a'); assert.strictEqual(stGot.text, 'привет');
+    sa.j({ type: 'status-del', sid: 's1' });
+    assert.strictEqual((await sb.next((m) => m.type === 'status-del')).sid, 's1');
+    sb.j({ type: 'subscribe', ids: ['story_a'] }); await new Promise((r) => setTimeout(r, 100));
+    assert.ok(!(await sb.next((m) => m.type === 'status', 300).catch(() => null)), 'удалённый статус не должен приходить');
+
     console.log('OK: все проверки сервера пройдены');
     process.exit(0);
   } catch (e) { console.error('FAIL', e); process.exit(1); }
