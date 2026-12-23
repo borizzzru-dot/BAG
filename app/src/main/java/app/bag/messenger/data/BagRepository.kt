@@ -106,7 +106,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private fun deviceName(): String = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
         .filter { !it.isNullOrBlank() }.joinToString(" ").take(40).ifBlank { "Android" }
 
-    private fun startSignaling(url: String, p: Profile) = signaling.start(url, p.id, p.name, p.token, deviceName(), p.pub)
+    private fun startSignaling(url: String, p: Profile) = signaling.start(url, p.id, p.name, p.token, deviceName(), p.pub, app.bag.messenger.push.Push.token(ctx))
 
     /** Аккаунты, созданные до появления шифрования, получают ключ при первом подключении. */
     private fun ensureAccountKeys(p: Profile): Profile? {
@@ -118,6 +118,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         mutate { it.copy(profile = np) }
         return np
     }
+
+    fun sendPushToken(t: String) { signaling.send(JSONObject().put("type", "push-token").put("token", t)) }
 
     fun disconnect() { signaling.stop(); _online.value = emptySet() }
 

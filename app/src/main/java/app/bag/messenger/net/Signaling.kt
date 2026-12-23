@@ -44,9 +44,9 @@ class Signaling(private val scope: CoroutineScope) {
     /** Причина последнего сбоя соединения (для показа пользователю). */
     @Volatile var lastError: String? = null
 
-    fun start(serverUrl: String, id: String, name: String, token: String, device: String = "", pub: String = "") {
+    fun start(serverUrl: String, id: String, name: String, token: String, device: String = "", pub: String = "", push: String = "") {
         startRaw(serverUrl, JSONObject().put("type", "hello").put("id", id).put("name", name).put("token", token)
-            .put("device", device).put("pub", pub))
+            .put("device", device).put("pub", pub).apply { if (push.isNotBlank()) put("fcm", push) })
     }
 
     /** Подключение с произвольным первым сообщением (привязка устройства по коду: link-join). */

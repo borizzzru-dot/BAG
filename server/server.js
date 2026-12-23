@@ -25,6 +25,18 @@ const RELAY_TYPES = new Set([
   'call-offer', 'call-sdp', 'call-answer', 'ice', 'call-end', 'call-reject', 'call-taken',
 ]);
 const MAX_DEVICES = 5;
+const fcm = require('./fcm').create(process.env.FCM_KEY_FILE || '/var/lib/bag/fcm-key.json');
+if (fcm) console.log('FCM включён, проект', fcm.project);
+const lastWake = new Map();      // «id#устройство» -> время последнего пуша (не чаще раза в 15 с для сообщений)
+async function wakeDevice(id, d, kind) {
+  if (!fcm || !d.fcm) return false;
+  const k = id + '#' + d.h, now = Date.now();
+  if (kind !== 'call' && now - (lastWake.get(k) || 0) < 15000) return true;
+  lastWake.set(k, now);
+  fcm.wake(d.fcm, kind).then((r) => { if (r === 'gone') { delete d.fcm; saveUsers(); } });
+  return true;
+}
+const CALL_QUEUE_MS = 45 * 1000;  // вызов, пришедший пока устройство спало, доставляется только если ему меньше 45 с
 const LINK_TTL_MS = 10 * 60 * 1000;
 
 // ---- TURN: временные учётные данные (схема coturn use-auth-secret) ----
@@ -90,7 +102,7 @@ function flushPending(ws) {
   delete pending[key];
   savePending();
   const now = Date.now();
-  for (const it of list) if (now - it.ts <= QUEUE_TTL_MS) send(ws, it.out);
+  for (const it of list) if (now - it.ts <= (it.out.type === 'call-offer' ? CALL_QUEUE_MS : QUEUE_TTL_MS)) send(ws, it.out);
 }
 
 const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
@@ -146,11 +158,12 @@ wss.on('connection', (ws) => {
       const h = hash(m.token);
       let rec = users[id];
       if (!rec) {
-        rec = users[id] = { name: String(m.name || id).slice(0, 40), devices: [{ h, name: String(m.device || 'Устройство').slice(0, 40), added: Date.now(), seen: Date.now() }] };
+        rec = users[id] = { name: String(m.name || id).slice(0, 40), devices: [{ h, name: String(m.device || 'Устройство').slice(0, 40), added: Date.now(), seen: Date.now(), ...(typeof m.fcm === 'string' && m.fcm.length > 20 && m.fcm.length < 400 ? { fcm: m.fcm } : {}) }] };
       } else {
         const dev = rec.devices.find((d) => d.h === h);
         if (!dev) { send(ws, { type: 'error', code: 'id-taken' }); return; }
         dev.seen = Date.now();
+        if (typeof m.fcm === 'string' && m.fcm.length > 20 && m.fcm.length < 400) dev.fcm = m.fcm;
         if (m.name) rec.name = String(m.name).slice(0, 40);
       }
       // открытый ключ аккаунта фиксируется первым устройством и дальше не меняется
@@ -259,6 +272,12 @@ wss.on('connection', (ws) => {
         notifyPresence(ws.id);
         return;
       }
+      case 'push-token': {
+        const rec = users[ws.id], dev = rec && rec.devices.find((x) => x.h === ws.dev);
+        if (dev && typeof m.token === 'string' && m.token.length > 20 && m.token.length < 400) { dev.fcm = m.token; saveUsers(); }
+        else if (dev && !m.token && dev.fcm) { delete dev.fcm; saveUsers(); }
+        return;
+      }
       case 'avatar': {
         const d = String(m.data || '');
         if (!d || d.length > 60000) return;
@@ -286,14 +305,20 @@ wss.on('connection', (ws) => {
         const rec = users[to];
         if (!rec) { send(ws, { type: 'undelivered', to, kind: m.type, id: m.id }); return; }
         const live = online.get(to) || new Map();
-        let delivered = 0, queued = 0;
+        let delivered = 0, queued = 0, pushed = 0;
+        const isCall = m.type === 'call-offer';
         for (const d of rec.devices) {
           if (self && d.h === ws.dev) continue;
           const w = live.get(d.h);
           if (w) { send(w, out); delivered++; }
-          else if (QUEUE_TYPES.has(m.type)) { enqueue(qkey(to, d.h), out); queued++; }
+          else if (QUEUE_TYPES.has(m.type)) { enqueue(qkey(to, d.h), out); queued++; if (m.type === 'msg') wakeDevice(to, d, 'msg'); }
+          else if (isCall && d.fcm) { out.ts = Date.now(); enqueue(qkey(to, d.h), out); pushed++; wakeDevice(to, d, 'call'); }
+          else if (m.type === 'call-end' || m.type === 'call-taken') {   // вызов отменён, пока устройство спало: убираем его из очереди
+            const key = qkey(to, d.h), l = pending[key];
+            if (l) { pending[key] = l.filter((x) => !(x.out.type === 'call-offer' && x.out.from === ws.id)); if (!pending[key].length) delete pending[key]; savePending(); }
+          }
         }
-        if (!delivered && !queued && !self) { send(ws, { type: 'undelivered', to, kind: m.type, id: m.id }); return; }
+        if (!delivered && !queued && !pushed && !self) { send(ws, { type: 'undelivered', to, kind: m.type, id: m.id }); return; }
         if (!delivered && queued) send(ws, { type: 'queued', to, kind: m.type, id: m.id });
       }
     }

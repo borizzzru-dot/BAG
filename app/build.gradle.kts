@@ -61,6 +61,8 @@ android {
 }
 
 dependencies {
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -85,3 +87,6 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
+
+// Push-уведомления (FCM) включаются, когда рядом лежит google-services.json из Firebase Console; без него приложение собирается как раньше
+if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")

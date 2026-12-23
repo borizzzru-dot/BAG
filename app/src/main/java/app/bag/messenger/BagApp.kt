@@ -30,6 +30,7 @@ class BagApp : Application() {
         calls = CallManager(this, repo, scope)
         updater = app.bag.messenger.net.Updater(this, scope)
         repo.connectIfReady()
+        app.bag.messenger.push.Push.init(this)
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 repo.appInForeground = true
