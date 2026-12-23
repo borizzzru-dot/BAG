@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.DarkMode
@@ -151,7 +153,7 @@ fun ChatListScreen(
                             IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
                             val dark = state.settings.theme == app.bag.messenger.data.ThemeMode.DARK ||
                                 (state.settings.theme == app.bag.messenger.data.ThemeMode.SYSTEM && androidx.compose.foundation.isSystemInDarkTheme())
-                            androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
+                            androidx.compose.material3.DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                                 @Composable fun entry(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, click: () -> Unit) =
                                     androidx.compose.material3.DropdownMenuItem({ Text(label) }, { menu = false; click() }, leadingIcon = { Icon(icon, null) })
                                 entry(if (dark) "Дневной режим" else "Ночной режим", if (dark) Icons.Default.LightMode else Icons.Default.DarkMode) {
@@ -173,7 +175,7 @@ fun ChatListScreen(
             }
         },
         floatingActionButton = {
-            if (!searching && selected.isEmpty()) FloatingActionButton({ showNew = true }) { Icon(Icons.Default.Edit, "Новый чат") }
+            if (!searching && selected.isEmpty()) FloatingActionButton({ showNew = true }, Modifier.padding(bottom = app.bag.messenger.ui.theme.LocalBottomInset.current)) { Icon(Icons.Default.Edit, "Новый чат") }
         },
     ) { pad ->
         if (searching && query.isNotBlank()) {
@@ -344,11 +346,15 @@ private fun NewChatSheet(onDismiss: () -> Unit, onOpenChat: (String) -> Unit, on
     val repo = LocalRepo.current
     val state by repo.state.collectAsStateWithLifecycle()
     var add by remember { mutableStateOf(false) }
+    var group by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState()) {
         Column(Modifier.padding(bottom = 24.dp)) {
             Text("Новый чат", Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), style = MaterialTheme.typography.titleLarge)
             Row(Modifier.fillMaxWidth().clickable { add = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.PersonAdd, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(16.dp)); Text("Добавить по BAG ID")
+            }
+            Row(Modifier.fillMaxWidth().clickable { group = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Groups, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(16.dp)); Text("Создать группу")
             }
             LazyColumn(Modifier.fillMaxWidth()) {
                 items(state.contacts.sortedBy { it.name.lowercase() }, key = { it.id }) { c ->
@@ -359,6 +365,7 @@ private fun NewChatSheet(onDismiss: () -> Unit, onOpenChat: (String) -> Unit, on
             }
         }
     }
+    if (group) CreateGroupDialog(onDismiss = { group = false }, onCreated = { group = false; onOpenChat(it) })
     if (add) AddContactDialog(onDismiss = { add = false }, onAdded = { add = false; onOpenChat(it) })
 }
 
@@ -381,4 +388,40 @@ fun ArchiveScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
             }
         }
     }
+}
+
+/** Создание группы: название и выбор участников из контактов. */
+@Composable
+private fun CreateGroupDialog(onDismiss: () -> Unit, onCreated: (String) -> Unit) {
+    val repo = LocalRepo.current
+    val actions = LocalActions.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    var title by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf(setOf<String>()) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Новая группа") },
+        text = {
+            Column {
+                androidx.compose.material3.OutlinedTextField(title, { title = it.take(40) }, label = { Text("Название группы") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("Участники: ${picked.size}", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge)
+                if (state.contacts.isEmpty()) Text("Сначала добавьте контакты", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                    items(state.contacts.sortedBy { it.name.lowercase() }, key = { it.id }) { c ->
+                        Row(Modifier.fillMaxWidth().clickable { picked = if (c.id in picked) picked - c.id else picked + c.id }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(c.id in picked, { picked = if (c.id in picked) picked - c.id else picked + c.id })
+                            Avatar(c.name, c.id, 36.dp); Spacer(Modifier.width(10.dp)); Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(enabled = title.isNotBlank() && picked.isNotEmpty(), onClick = {
+                val gid = repo.createGroup(title, picked.toList())
+                if (gid != null) onCreated(gid) else actions.toast("Не удалось создать группу")
+            }) { Text("Создать") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text("Отмена") } },
+    )
 }

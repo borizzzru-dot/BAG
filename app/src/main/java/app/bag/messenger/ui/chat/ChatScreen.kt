@@ -162,6 +162,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val online by repo.online.collectAsStateWithLifecycle()
     val typing by repo.typing.collectAsStateWithLifecycle()
     val self = peerId == repo.myId
+    val isGroup = peerId.startsWith("g-")
     val name = repo.nameOf(peerId)
     val msgs = state.messages[peerId].orEmpty()
     val chat = state.chats.find { it.id == peerId }
@@ -254,12 +255,13 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             ) else GlassTopAppBar(
                 navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                 title = {
-                    Row(Modifier.clickable { if (!self) onOpenProfile(peerId) }, verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.clickable { if (!self && !isGroup) onOpenProfile(peerId) }, verticalAlignment = Alignment.CenterVertically) {
                         Avatar(name, peerId, 40.dp)
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                            if (!self) Text(
+                            if (isGroup) Text("${chat?.members?.size ?: 0} участн.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            else if (!self) Text(
                                 when { peerId in typing -> "печатает…"; peerId in online -> "в сети"; else -> "не в сети" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (peerId in typing || peerId in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -268,13 +270,13 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     }
                 },
                 actions = {
-                    if (!self && webrtc) {
+                    if (!self && !isGroup && webrtc) {
                         IconButton({ actions.startCall(peerId, false) }) { Icon(Icons.Default.Call, "Звонок") }
                         IconButton({ actions.startCall(peerId, true) }) { Icon(Icons.Default.Videocam, "Видеозвонок") }
                     }
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
-                        DropdownMenu(menu, { menu = false }) {
+                        DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                             DropdownMenuItem(
                                 { Text("Уведомления") },
                                 { menu = false; dialog = "notify" },
@@ -753,6 +755,10 @@ private fun Bubble(
                     )
                     .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
+                if (!mine && m.from.isNotBlank()) Text(
+                    LocalRepo.current.nameOf(m.from), color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 2.dp),
+                )
                 m.replyText?.let {
                     Row(Modifier.padding(bottom = 4.dp)) {
                         Box(Modifier.width(3.dp).height(28.dp).background(MaterialTheme.colorScheme.primary))
@@ -779,7 +785,7 @@ private fun Bubble(
                     }
                 }
             }
-            DropdownMenu(menu, { menu = false }) {
+            DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 if (m.status != MsgStatus.FAILED) Row(Modifier.padding(horizontal = 8.dp)) {
                     listOf("👍", "❤️", "😂", "😮", "😢", "🙏").forEach { e ->
                         Text(

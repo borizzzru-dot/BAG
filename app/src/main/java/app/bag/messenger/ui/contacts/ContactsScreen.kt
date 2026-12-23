@@ -137,7 +137,7 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
                             }
                             TextButton({ onOpenChat(c.id) }) { Text("Написать") }
                         }
-                        DropdownMenu(menuFor?.id == c.id, { menuFor = null }) {
+                        DropdownMenu(menuFor?.id == c.id, { menuFor = null }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                             DropdownMenuItem({ Text("Написать") }, { menuFor = null; onOpenChat(c.id) })
                             DropdownMenuItem({ Text("Позвонить") }, { menuFor = null; actions.startCall(c.id, false) })
                             DropdownMenuItem({ Text("Видеозвонок") }, { menuFor = null; actions.startCall(c.id, true) })

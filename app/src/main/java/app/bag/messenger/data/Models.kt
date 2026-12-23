@@ -42,6 +42,8 @@ data class Message(
     /** Реакции: id участника → эмодзи. */
     val reacts: Map<String, String> = emptyMap(),
     val edited: Boolean = false,
+    /** В группе: id автора (для своих — пусто). */
+    val from: String = "",
 ) {
     /** Короткая подпись для списка чатов и уведомлений. */
     fun preview(): String {
@@ -74,7 +76,12 @@ data class Chat(
     val draft: String = "",
     /** Закреплённое сообщение (id), общее для обоих участников. */
     val pinMsg: String = "",
-)
+    /** Группа: название и участники (включая меня). У обычного чата пусто. */
+    val title: String = "",
+    val members: List<String> = emptyList(),
+) {
+    val isGroup get() = members.isNotEmpty()
+}
 
 data class Story(val sid: String, val authorId: String, val text: String, val color: Int, val time: Long, val img: String? = null)
 
@@ -156,13 +163,14 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         JSONObject().put("id", it.id).put("pin", it.pinned).put("mute", it.muted)
             .put("arch", it.archived).put("unread", it.unread).put("t", it.lastTime)
             .put("mu", it.muteUntil).put("si", it.silent).put("dr", if (it.draft.isBlank()) null else it.draft).put("pm", if (it.pinMsg.isBlank()) null else it.pinMsg)
+            .put("gt", if (it.title.isBlank()) null else it.title).put("gm", if (it.members.isEmpty()) null else JSONArray(it.members))
     }))
     put("messages", JSONObject().also { o ->
         messages.forEach { (chat, list) ->
             o.put(chat, JSONArray(list.takeLast(500).map { m ->
                 JSONObject().put("id", m.id).put("me", m.fromMe).put("text", m.text).put("t", m.time)
                     .put("st", m.status.name).put("re", m.replyText)
-                    .put("rx", if (m.reacts.isEmpty()) null else JSONObject(m.reacts)).put("ed", if (m.edited) true else null)
+                    .put("rx", if (m.reacts.isEmpty()) null else JSONObject(m.reacts)).put("ed", if (m.edited) true else null).put("fr", if (m.from.isBlank()) null else m.from)
                     .put("att", m.att?.let { a ->
                         JSONObject().put("k", a.kind).put("n", a.name).put("m", a.mime).put("s", a.size)
                             .put("p", a.path).put("x", a.extra)
@@ -224,7 +232,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
                         .let { if (it == MsgStatus.SENDING) MsgStatus.FAILED else it },
                     replyText = if (m.isNull("re")) null else m.getString("re"),
                     reacts = m.optJSONObject("rx")?.let { r -> r.keys().asSequence().associateWith { r.optString(it) } }.orEmpty(),
-                    edited = m.optBoolean("ed", false),
+                    edited = m.optBoolean("ed", false), from = m.optString("fr"),
                     att = m.optJSONObject("att")?.let { a ->
                         Attachment(
                             a.optString("k"), a.optString("n"), a.optString("m"), a.optLong("s"),
@@ -241,7 +249,8 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         },
         contacts = o.optJSONArray("contacts")?.mapObjects { Contact(it.getString("id"), it.getString("name"), it.optBoolean("fav"), it.optString("pub"), it.optBoolean("kc"), it.optString("pp")) }.orEmpty(),
         chats = o.optJSONArray("chats")?.mapObjects {
-            Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optLong("mu"), it.optBoolean("si"), it.optInt("unread"), it.optLong("t"), it.optString("dr"), it.optString("pm"))
+            Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optLong("mu"), it.optBoolean("si"), it.optInt("unread"), it.optLong("t"), it.optString("dr"), it.optString("pm"),
+                it.optString("gt"), it.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i) } }.orEmpty())
         }.orEmpty(),
         messages = msgs,
         stories = o.optJSONArray("stories")?.mapObjects { Story(it.getString("sid"), it.getString("a"), it.getString("text"), it.optInt("c"), it.getLong("t"), it.optString("img").ifBlank { null }) }.orEmpty(),

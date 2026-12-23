@@ -368,7 +368,12 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             "vote" -> scope.launch { onVote(m) }
             "sync" -> scope.launch { onSync(m) }
             "queued" -> {}
-            "ack" -> setStatus(m.getString("from"), m.getString("id"), MsgStatus.DELIVERED)
+            "ack" -> {
+                val aid = m.getString("id"); val af = m.getString("from")
+                val chatKey = if (_state.value.messages[af].orEmpty().any { it.id == aid }) af
+                    else _state.value.chats.firstOrNull { it.isGroup && _state.value.messages[it.id].orEmpty().any { x -> x.id == aid } }?.id ?: af
+                setStatus(chatKey, aid, MsgStatus.DELIVERED)
+            }
             "typing" -> onTyping(m.getString("from"))
             "status" -> onStatus(m)
             "status-del" -> onStatusDel(m)
@@ -401,30 +406,37 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val p = runCatching { JSONObject(plain) }.getOrNull() ?: return
         val me = from
         val att = parseAtt(id, p.optJSONObject("att"))
+        val gid = p.optString("gid")
+        val group = gid.startsWith("g-")
+        val chatId = if (group) gid else from
         val msg = Message(
-            id = id, chatId = me, fromMe = false, text = p.optString("text"),
+            id = id, chatId = chatId, fromMe = false, text = p.optString("text"),
             time = m.optLong("ts", 0L).takeIf { it > 0 } ?: System.currentTimeMillis(), status = MsgStatus.DELIVERED,
-            replyText = p.optString("reply").ifBlank { null }, att = att,
+            replyText = p.optString("reply").ifBlank { null }, att = att, from = if (group) from else "",
         )
-        ensureContact(me, p.optString("name").ifBlank { me })
-        val reading = openChatId == me && appInForeground
+        ensureContact(from, p.optString("name").ifBlank { from })
+        val gMembers = if (group) p.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i).lowercase() } }.orEmpty() else emptyList()
+        if (group && me0 !in gMembers) return   // меня нет в составе группы
+        val reading = openChatId == chatId && appInForeground
         var added = false
         mutate { s ->
-            if (s.messages[me].orEmpty().any { it.id == msg.id }) return@mutate s
+            if (s.messages[chatId].orEmpty().any { it.id == msg.id }) return@mutate s
             added = true
-            val chat = s.chats.find { it.id == me } ?: Chat(me)
+            val chat = (s.chats.find { it.id == chatId } ?: Chat(chatId)).let {
+                if (group) it.copy(title = p.optString("gt").ifBlank { it.title.ifBlank { "Группа" } }, members = gMembers) else it
+            }
             s.copy(
-                messages = s.messages + (me to (s.messages[me].orEmpty() + msg).sortedBy { it.time }),
+                messages = s.messages + (chatId to (s.messages[chatId].orEmpty() + msg).sortedBy { it.time }),
                 chats = upsertChat(s.chats, chat.copy(unread = if (reading) 0 else chat.unread + 1, lastTime = maxOf(chat.lastTime, msg.time))),
             )
         }
-        if (_state.value.settings.sendReceipts) signaling.send(JSONObject().put("type", "ack").put("to", me).put("id", msg.id))
-        _typing.update { it - me }
+        if (_state.value.settings.sendReceipts) signaling.send(JSONObject().put("type", "ack").put("to", from).put("id", msg.id))
+        _typing.update { it - from }
         val st = _state.value
-        val chat = st.chats.find { it.id == me }
+        val chat = st.chats.find { it.id == chatId }
         if (added && !reading && !appInForeground && st.settings.notifyMessages && !isMuted(chat)) {
-            val text = if (st.settings.notifyPreview) msg.preview() else "Новое сообщение"
-            Notifier.message(ctx, me, nameOf(me), text, silent = chat?.silent == true)
+            val text = if (st.settings.notifyPreview) (if (group) nameOf(from) + ": " else "") + msg.preview() else "Новое сообщение"
+            Notifier.message(ctx, chatId, nameOf(chatId), text, silent = chat?.silent == true)
         }
     }
 
@@ -436,7 +448,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val plain = Crypto.openText(key, aad("vote", from, me, id), m.optString("enc")) ?: return
         val body = runCatching { JSONObject(plain) }.getOrNull() ?: return
         // «x» — расширенные действия поверх канала голосов (старые версии их просто игнорируют)
-        if (body.has("x")) { applyAction(from, from, id, body); return }
+        if (body.has("x")) { applyAction(body.optString("gid").takeIf { it.startsWith("g-") } ?: from, from, id, body); return }
         updateMessage(from, id) { msg -> applyVote(msg, from, body.optInt("opt", -1)) }
     }
 
@@ -473,7 +485,17 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             val sb = JSONObject(body.toString()).put("k", "act").put("peer", chat).put("mid", mid)
             signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid).put("enc", Crypto.sealText(own, aad("sync", me, me, sid), sb.toString())))
         }
-        if (chat != me) scope.launch {
+        if (chat.startsWith("g-")) {
+            val members = _state.value.chats.find { it.id == chat }?.members.orEmpty().filter { it != me }
+            val gb = JSONObject(body.toString()).put("gid", chat)
+            members.forEach { to -> scope.launch {
+                val key = ensurePeerKey(to) ?: return@launch
+                signaling.send(JSONObject().put("type", "vote").put("to", to).put("id", mid)
+                    .put("enc", Crypto.sealText(key, aad("vote", me, to, mid), gb.toString())))
+            } }
+            return
+        }
+        if (chat != me && !chat.startsWith("g-")) scope.launch {
             val key = ensurePeerKey(chat) ?: return@launch
             signaling.send(JSONObject().put("type", "vote").put("to", chat).put("id", mid)
                 .put("enc", Crypto.sealText(key, aad("vote", me, chat, mid), body.toString())))
@@ -544,10 +566,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     mid, peer, true, p.optString("text"), p.optLong("ts", System.currentTimeMillis()),
                     if (peer == me) MsgStatus.DELIVERED else MsgStatus.SENT, p.optString("reply").ifBlank { null }, att,
                 )
-                if (peer != me) ensureContact(peer, nameOf(peer))
+                if (peer != me && !peer.startsWith("g-")) ensureContact(peer, nameOf(peer))
+                val gMembers = p.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i).lowercase() } }.orEmpty()
                 mutate { s ->
                     if (s.messages[peer].orEmpty().any { it.id == mid }) return@mutate s
-                    val chat = s.chats.find { it.id == peer } ?: Chat(peer)
+                    val chat = (s.chats.find { it.id == peer } ?: Chat(peer)).let {
+                        if (peer.startsWith("g-") && gMembers.isNotEmpty()) it.copy(title = p.optString("gt").ifBlank { it.title }, members = gMembers) else it
+                    }
                     s.copy(
                         messages = s.messages + (peer to (s.messages[peer].orEmpty() + msg).sortedBy { it.time }),
                         chats = upsertChat(s.chats, chat.copy(lastTime = maxOf(chat.lastTime, msg.time))),
@@ -628,6 +653,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun nameOf(id: String): String {
         val s = _state.value
         if (id == s.profile?.id) return "Избранное"
+        if (id.startsWith("g-")) return s.chats.find { it.id == id }?.title?.ifBlank { null } ?: "Группа"
         return s.contacts.find { it.id == id }?.name ?: id
     }
 
@@ -710,8 +736,63 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
     }
 
+    /** Создаёт группу: у каждого участника сообщения приходят отдельным зашифрованным сообщением. */
+    fun createGroup(title: String, members: List<String>): String? {
+        val me = myId ?: return null
+        val all = (members.map { it.lowercase() } + me).distinct()
+        if (all.size < 2 || title.isBlank()) return null
+        val gid = "g-" + UUID.randomUUID().toString().replace("-", "").take(10)
+        mutate { s -> s.copy(chats = upsertChat(s.chats, Chat(gid, lastTime = System.currentTimeMillis(), title = title.trim().take(40), members = all))) }
+        sendMessage(gid, "Группа «${title.trim().take(40)}» создана")
+        return gid
+    }
+
+    /** Отправка в группу: каждому участнику отдельно (ключи попарные), плюс копия на мои устройства. */
+    private fun resendGroup(m: Message) {
+        val me = myId ?: return
+        val chat = _state.value.chats.find { it.id == m.chatId } ?: return
+        val others = chat.members.filter { it != me }
+        if (others.any { keyFor(it) == null }) {
+            if (signaling.state.value != ConnState.ONLINE) return
+            scope.launch {
+                if (others.all { ensurePeerKey(it) != null }) resend(m) else setStatus(m.chatId, m.id, MsgStatus.FAILED)
+            }
+            return
+        }
+        val payload = JSONObject().put("text", m.text).put("reply", m.replyText.orEmpty())
+            .put("name", _state.value.profile?.name.orEmpty())
+            .put("gid", chat.id).put("gt", chat.title).put("gm", JSONArray(chat.members))
+        m.att?.let { a ->
+            val ao = JSONObject().put("kind", a.kind)
+            when (a.kind) {
+                "photo", "file", "music", "voice", "vnote" -> {
+                    val data = attachments.base64(a)
+                    if (data == null) { setStatus(m.chatId, m.id, MsgStatus.FAILED); return }
+                    ao.put("name", a.name).put("mime", a.mime).put("data", data)
+                }
+                else -> ao.put("extra", a.extra.orEmpty())
+            }
+            payload.put("att", ao)
+        }
+        var ok = true
+        for (to in others) {
+            val key = keyFor(to) ?: continue
+            val enc = Crypto.sealText(key, aad("msg", me, to, m.id), payload.toString())
+            if (!signaling.send(JSONObject().put("type", "msg").put("to", to).put("id", m.id).put("enc", enc))) ok = false
+        }
+        if (ok) keyFor(me)?.let { own ->
+            val sid = "s-" + m.id
+            val body = JSONObject(payload.toString()).put("k", "msg").put("peer", m.chatId).put("mid", m.id).put("ts", m.time)
+            ok = signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid)
+                .put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
+        }
+        if (ok) setStatus(m.chatId, m.id, MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
+        else if (m.status != MsgStatus.SENDING) setStatus(m.chatId, m.id, MsgStatus.SENDING)
+    }
+
     private fun resend(m: Message) {
         val me = myId ?: return
+        if (m.chatId.startsWith("g-")) { resendGroup(m); return }
         val self = m.chatId == me
         val key = keyFor(m.chatId)
         if (key == null) {
@@ -785,7 +866,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun sendTyping(peer: String) {
         val now = System.currentTimeMillis()
-        if (peer == myId || !_state.value.settings.sendTyping || now - lastTypingSent < 2500) return
+        if (peer == myId || peer.startsWith("g-") || !_state.value.settings.sendTyping || now - lastTypingSent < 2500) return
         lastTypingSent = now
         signaling.send(JSONObject().put("type", "typing").put("to", peer))
     }
