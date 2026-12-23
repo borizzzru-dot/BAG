@@ -1,5 +1,7 @@
 // Звонки BAG на WebRTC Chromium. Совместимо с Android (CallManager.kt): те же сигналы, SDP Unified Plan, trickle ICE.
 import { Emitter } from './client.js';
+import * as X from './xenc.js';
+import { toB64, fromB64 } from './crypto.js';
 
 const CAM_RES = { 360: [640, 360], 720: [1280, 720], 1080: [1920, 1080] };
 const RING_MS = 45000, CONNECT_MS = 30000;
@@ -61,7 +63,7 @@ export class CallManager extends Emitter {
   }
 
   #createPc() {
-    const pc = new this.env.RTCPeerConnection({ iceServers: this.#iceServers(), bundlePolicy: 'max-bundle', iceCandidatePoolSize: 2 });
+    const pc = new this.env.RTCPeerConnection({ iceServers: this.#iceServers(), bundlePolicy: 'max-bundle', iceCandidatePoolSize: 2, ...(this.xst ? { encodedInsertableStreams: true } : {}) });
     this.pc = pc; this.remoteSet = false; this.sigReady = false; this.negotiationOn = false; this.restartAttempts = 0;
     this.remote = new MediaStream(); this.emit('remote', this.remote);
     pc.onicecandidate = (e) => {
@@ -71,6 +73,7 @@ export class CallManager extends Emitter {
       this.c.sendCall(o).then((ok) => { if (!ok) (this.iceQueue ||= []).push(o); });
     };
     pc.ontrack = (e) => {
+      this.#xHook();
       const st = this.remote;
       if (!st.getTracks().includes(e.track)) st.addTrack(e.track);
       e.track.onended = () => { try { st.removeTrack(e.track); } catch {} this.emit('remote', st); };
@@ -85,6 +88,21 @@ export class CallManager extends Emitter {
     pc.onnegotiationneeded = () => { if (this.negotiationOn) this.#renegotiate().catch((e) => console.error('reneg', e)); };
     return pc;
   }
+  // ---------- шифрование кадров ----------
+  #xHook() {
+    const pc = this.pc, st = this.xst; if (!pc || !st) return;
+    try {
+      for (const t of pc.getTransceivers()) {
+        const sk = t.sender.track?.kind || t.receiver.track?.kind; if (!sk) continue;
+        X.hook(t.sender, sk, st, true); X.hook(t.receiver, sk, st, false);
+      }
+    } catch (e) { this.#log('xenc hook: ' + (e.message || e)); }
+  }
+  async #xPrepare(keyBytes) {   // создаёт состояние шифрования для звонка
+    const st = X.newState(); st.key = await X.importKey(keyBytes); st.required = (this.getPrefs().xenc === 'required'); this.xst = st; return st;
+  }
+  #xOn() { if (!this.xst) return; this.xst.on = true; this.#set({ enc: true }); this.#log('Шифрование кадров включено'); this.#xHook(); }
+  xStats() { return this.xst ? { ...this.xst.stats, on: this.xst.on } : null; }
   #flushIce() { if (!this.sigReady) return; const q = this.iceQueue || []; this.iceQueue = []; q.forEach((o) => this.c.sendCall(o)); }
 
   #onIce(st) {
@@ -127,6 +145,7 @@ export class CallManager extends Emitter {
   async #renegotiate() {
     const s = this.s, pc = this.pc;
     if (!s || !pc || pc.signalingState !== 'stable' || !this.remoteSet) return;
+    this.#xHook();
     this.making = true;
     try {
       const offer = await pc.createOffer(); if (pc.signalingState !== 'stable') return;
@@ -142,6 +161,7 @@ export class CallManager extends Emitter {
     this.#reset(); this.s = { peer, video, incoming: false, phase: 'ringing', micOn: true, camOn: video, sharing: false, peerSharing: false, startedAt: null, route: '', ice: '' };
     this.emit('session', this.s); this.#ringback(true);
     try {
+      if ((this.getPrefs().xenc || 'auto') !== 'off') { this.xkRaw = X.newKeyBytes(); await this.#xPrepare(this.xkRaw); }
       this.mic = await this.#getMic();
       if (video) { this.cam = await this.#getCam(); if (!this.cam) { this.#set({ video: false, camOn: false }); this.emit('notice', 'Камера недоступна — звонок без видео'); } }
       if (!this.s) { this.#stopLocal(); return; }
@@ -149,10 +169,11 @@ export class CallManager extends Emitter {
       pc.addTrack(this.mic, this.localStream());
       if (this.cam) pc.addTrack(this.cam, this.localStream());
       else if (video) pc.addTransceiver('video', { direction: 'recvonly' });
+      this.#xHook();
       this.#tune();
       const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
       this.emit('local', this.localStream());
-      const ok = await this.c.sendCall({ type: 'call-offer', to: peer, sdp: offer.sdp, video: !!this.s?.video });
+      const ok = await this.c.sendCall({ type: 'call-offer', to: peer, sdp: offer.sdp, video: !!this.s?.video, ...(this.xkRaw ? { xk: toB64(this.xkRaw) } : {}) });
       if (!ok) return this.#finish('Нет соединения с сервером', 'failed');
       this.sigReady = true; this.#flushIce();
       this.timers.ring = setTimeout(() => { if (this.s?.phase === 'ringing') this.hangUp('Нет ответа', 'missed'); }, RING_MS);
@@ -167,6 +188,7 @@ export class CallManager extends Emitter {
     this.#set({ phase: 'connecting', camOn: s.video });
     this.timers.conn = setTimeout(() => { if (this.s && !this.s.startedAt) this.#finish('Не удалось установить соединение. Проверьте интернет у обоих', 'failed'); }, CONNECT_MS);
     try {
+      if (this.peerXk && (this.getPrefs().xenc || 'auto') !== 'off') await this.#xPrepare(this.peerXk);
       this.mic = await this.#getMic();
       if (s.video) { this.cam = await this.#getCam(); if (!this.cam) { this.#set({ camOn: false }); this.emit('notice', 'Камера недоступна — вы видите собеседника, он вас нет'); } }
       if (!this.s) { this.#stopLocal(); return; }
@@ -180,10 +202,12 @@ export class CallManager extends Emitter {
         else if (kind === 'video') { if (this.cam) { t.sender.replaceTrack(this.cam); t.direction = 'sendrecv'; t.sender.setStreams(this.localStream()); } else t.direction = 'recvonly'; }
       }
       for (const c of this.pendingIce.splice(0)) { try { await pc.addIceCandidate(c); } catch {} }
+      this.#xHook();
       this.#tune();
       const ans = await pc.createAnswer(); await pc.setLocalDescription(ans);
       this.emit('local', this.localStream());
-      await this.c.sendCall({ type: 'call-answer', to: s.peer, sdp: ans.sdp });
+      await this.c.sendCall({ type: 'call-answer', to: s.peer, sdp: ans.sdp, ...(this.xst ? { xa: 1 } : {}) });
+      if (this.xst) this.#xOn();
       this.sigReady = true; this.#flushIce();
     } catch (e) { this.#finish(e.message || 'Ошибка соединения', 'failed'); }
   }
@@ -390,6 +414,8 @@ export class CallManager extends Emitter {
           return;
         }
         this.#reset();
+        if (m.xk) { try { this.peerXk = fromB64(m.xk); } catch { this.peerXk = null; } }
+        if (this.getPrefs().xenc === 'required' && !this.peerXk) { this.c.sendCall({ type: 'call-reject', to: from, reason: 'noenc' }); this.emit('notice', 'Входящий звонок отклонён: у собеседника нет шифрования кадров (включён режим «Обязательно»)'); return; }
         this.pendingOffer = m.sdp; this.pendingIce = []; this.remoteSet = false;
         this.s = { peer: from, video: !!m.video, incoming: true, phase: 'ringing', micOn: true, camOn: !!m.video, sharing: false, peerSharing: false, startedAt: null, route: '', ice: '' };
         this.emit('session', this.s);
@@ -404,6 +430,7 @@ export class CallManager extends Emitter {
         clearTimeout(this.timers.ring); this.#ringback(false);
         this.#set({ phase: 'connecting' });
         this.timers.conn = setTimeout(() => { if (this.s && !this.s.startedAt) this.#finish('Не удалось установить соединение. Проверьте интернет у обоих', 'failed'); }, CONNECT_MS);
+        if (this.xst) { if (m.xa) this.#xOn(); else if (this.xst.required) return this.#finish('Собеседник не поддерживает шифрование кадров (режим «Обязательно»)', 'failed'); else { this.xst = null; this.#log('Собеседник без шифрования кадров'); } }
         try { await this.pc.setRemoteDescription({ type: 'answer', sdp: m.sdp }); this.remoteSet = true; for (const c of this.pendingIce.splice(0)) { try { await this.pc.addIceCandidate(c); } catch {} } }
         catch (e) { this.#finish('Ошибка соединения', 'failed'); }
         return;
@@ -417,6 +444,7 @@ export class CallManager extends Emitter {
           const polite = this.c.me > from;
           if (collision && !polite) return;
           await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
+          this.#xHook();
           // если собеседник включил камеру, а у нас её нет — просто принимаем (recvonly); свои дорожки не трогаем
           const ans = await pc.createAnswer(); await pc.setLocalDescription(ans);
           await this.c.sendCall({ type: 'call-sdp', to: from, sdpType: 'answer', sdp: ans.sdp });
@@ -438,7 +466,7 @@ export class CallManager extends Emitter {
       }
       case 'call-reject': {
         const s = this.s; if (!s || from !== s.peer) return;
-        this.#finish({ busy: 'Абонент занят', disabled: 'У абонента отключены звонки' }[m.reason] || 'Звонок отклонён', 'declined'); return;
+        this.#finish({ busy: 'Абонент занят', disabled: 'У абонента отключены звонки', noenc: 'У абонента нет шифрования кадров, а у вас режим «Обязательно»' }[m.reason] || 'Звонок отклонён', 'declined'); return;
       }
       default: return;
     }
@@ -452,7 +480,7 @@ export class CallManager extends Emitter {
     this.ls = null;
   }
   #closePc() { const pc = this.pc; this.pc = null; this.sysSender = null; if (pc) { pc.onicecandidate = pc.ontrack = pc.oniceconnectionstatechange = pc.onnegotiationneeded = null; try { pc.close(); } catch {} } }
-  #reset() { for (const k of Object.keys(this.timers)) clearTimeout(this.timers[k]); this.timers = {}; this.pendingIce = []; this.iceQueue = []; this.making = false; }
+  #reset() { for (const k of Object.keys(this.timers)) clearTimeout(this.timers[k]); this.timers = {}; this.pendingIce = []; this.iceQueue = []; this.making = false; this.xst = null; this.xkRaw = null; this.peerXk = null; }
   #finish(note, result) {
     const s = this.s; if (!s) return;
     const dur = s.startedAt ? Date.now() - s.startedAt : 0;

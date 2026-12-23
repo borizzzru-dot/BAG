@@ -272,7 +272,7 @@ function update(s) {
   els.title.textContent = c.nameOf(s.peer);
   const dur = s.startedAt ? fmtDur(Date.now() - s.startedAt) : '';
   const route = s.route === 'relay' ? ' · через сервер' : s.route === 'direct' ? ' · напрямую' : '';
-  els.sub.textContent = (s.phase === 'ringing' ? 'вызов…' : s.phase === 'connecting' ? 'соединение…' : dur + route) + (els.safe ? ' · 🔒 ' + els.safe : '');
+  els.sub.textContent = (s.phase === 'ringing' ? 'вызов…' : s.phase === 'connecting' ? 'соединение…' : dur + route) + (s.enc ? ' · кадры зашифрованы' : (ctx.prefs.xenc === 'off' ? '' : (s.phase === 'active' ? ' · кадры не шифруются' : ''))) + (els.safe ? ' · 🔒 ' + els.safe : '');
   if (s.phase === 'active' && els.safe == null) { els.safe = ''; ctx.calls.safetyCode().then((c) => { els.safe = c || null; }).catch(() => { els.safe = null; }); }
   if (ctx.prefs.autoRec && s.phase === 'active' && !els.recDone && !rec) { els.recDone = true; toggleRec(); }
   if (els.ptt) els.ptt.style.display = ctx.prefs.ptt && s.phase === 'active' ? 'block' : 'none';
