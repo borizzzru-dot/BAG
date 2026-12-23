@@ -1,7 +1,7 @@
 {
   "name": "bag-desktop",
   "productName": "BAG",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "BAG — мессенджер для Windows: чаты, звонки и показ экрана; один аккаунт с Android",
   "main": "main.js",
   "type": "commonjs",

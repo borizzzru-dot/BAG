@@ -1,4 +1,4 @@
 <resources>
-    <color name="bag_bg">#0B001D</color>
-    <color name="bag_icon_bg">#0B001D</color>
+    <color name="bag_bg">#FFFFFF</color>
+    <color name="bag_icon_bg">#FFFFFF</color>
 </resources>
