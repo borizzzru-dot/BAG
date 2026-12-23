@@ -6,7 +6,7 @@ const RING_MS = 45000, CONNECT_MS = 30000;
 // потолки битрейта показа экрана — как в Android
 const SHARE_BPS = { 720: [2_500_000, 3_500_000], 1080: [4_000_000, 6_000_000], native: [6_000_000, 9_000_000] };
 
-export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100 });
+export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100, camBps: 2500000, shareAudioBps: 192000, ringVol: 100, autoAnswer: false, front: true, autoRec: false, callChat: 'side', xenc: 'auto', view: { remote: 'show', local: 'show' }, pipSize: 'M', pipCorner: 'br', fit: 'cover' });
 
 export class CallManager extends Emitter {
   /** @param client BagClient  @param getPrefs () => defaultMediaPrefs()-подобный объект  @param env окружение (для тестов): {mediaDevices, RTCPeerConnection, AudioContext, native} */
@@ -343,7 +343,7 @@ export class CallManager extends Emitter {
     const p = this.getPrefs(), sharing = !!this.s?.sharing;
     const pr = sender.getParameters(); if (!pr.encodings?.length) pr.encodings = [{}];
     const [lo, hi] = SHARE_BPS[p.shareRes] || SHARE_BPS[1080];
-    pr.encodings[0].maxBitrate = sharing ? (Number(p.shareFps) > 30 ? hi : lo) : 2_500_000;
+    pr.encodings[0].maxBitrate = sharing ? (Number(p.shareFps) > 30 ? hi : lo) : (Number(p.camBps) || 2_500_000);
     pr.degradationPreference = sharing ? 'maintain-resolution' : 'balanced';
     pr.encodings[0].networkPriority = 'high';
     sender.setParameters(pr).catch(() => {});
@@ -471,7 +471,7 @@ export class CallManager extends Emitter {
   #loopSound(pattern, period, vol) {
     const AC = this.env.AudioContext; if (!AC) return null;
     const ctx = new AC(); const spk = this.getPrefs().spk; if (spk && ctx.setSinkId) ctx.setSinkId(spk).catch(() => {});
-    const play = () => { const t = ctx.currentTime + 0.05; pattern.forEach(([dt, f, d]) => this.#tone(ctx, t + dt, f, d, vol)); };
+    const play = () => { const t = ctx.currentTime + 0.05; pattern.forEach(([dt, f, d]) => this.#tone(ctx, t + dt, f, d, vol * ((this.getPrefs().ringVol ?? 100) / 100))); };
     play(); const iv = setInterval(play, period);
     return () => { clearInterval(iv); try { ctx.close(); } catch {} };
   }

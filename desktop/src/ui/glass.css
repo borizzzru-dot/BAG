@@ -143,3 +143,24 @@ html[data-fx=off]{--g-fill:var(--panel);--g-fill2:var(--panel2);--g-edge:var(--l
 .call .ctl .cbtn{font-size:20px}
 
 .diagbox{width:100%;font:12px/1.45 Consolas,monospace;resize:vertical;white-space:pre-wrap}
+
+/* вид камер, чат во время звонка */
+.call[data-pip=S] .pip{width:150px}.call[data-pip=L] .pip{width:340px}
+.call[data-corner=bl] .pip{right:auto;left:18px}
+.call[data-corner=tr] .pip{bottom:auto;top:70px}
+.call[data-corner=tl] .pip{right:auto;left:18px;bottom:auto;top:70px}
+.call.fit-contain video.remote{object-fit:contain}
+.call .pop.viewpop{position:absolute;left:16px;bottom:140px;min-width:260px;z-index:5;padding:12px 16px;color:#fff}
+.call .ctl{flex-wrap:wrap;gap:10px}
+.call .ctl .cbtn{width:48px;height:48px;font-size:19px}
+.call .ctl:before{width:min(900px,96vw)!important}
+.cbtn.chatb{position:relative}
+.cbtn.chatb[data-n]:not([data-n=""]):after{content:attr(data-n);position:absolute;top:-4px;right:-4px;background:#ff4d4d;color:#fff;border-radius:10px;font-size:11px;padding:1px 6px}
+.callchat{position:absolute;right:14px;top:60px;bottom:140px;width:330px;z-index:6;display:flex;flex-direction:column;border-radius:22px;overflow:hidden;color:#fff;background:rgba(20,24,34,.62);border:1px solid rgba(255,255,255,.3);-webkit-backdrop-filter:blur(22px) saturate(1.5);backdrop-filter:blur(22px) saturate(1.5)}
+.callchat .cc-h{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;font-weight:700;border-bottom:1px solid rgba(255,255,255,.15)}
+.callchat .cc-list{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:6px}
+.callchat .cc-m{max-width:85%;padding:6px 10px;border-radius:14px;background:rgba(255,255,255,.16);align-self:flex-start;word-break:break-word}
+.callchat .cc-m.me{align-self:flex-end;background:color-mix(in srgb,var(--accent) 55%,transparent)}
+.callchat .cc-m small{display:block;opacity:.6;font-size:10px;text-align:right}
+.callchat .cc-in{display:flex;gap:6px;padding:8px}
+.call.with-chat .pip{right:360px}
