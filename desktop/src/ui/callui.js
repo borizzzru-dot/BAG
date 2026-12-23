@@ -225,13 +225,26 @@ function toggleRec() {
     const remoteA = calls.remote.getAudioTracks()[0];
     if (remoteA) ac.createMediaStreamSource(new MediaStream([remoteA])).connect(dest);
     if (calls.mic) ac.createMediaStreamSource(new MediaStream([calls.mic])).connect(dest);
-    const vt = calls.remote.getVideoTracks().find((t) => t.readyState === 'live');
+    let vt = calls.remote.getVideoTracks().find((t) => t.readyState === 'live');
+    const lt = ctx.prefs.recSelf !== false && !calls.s?.sharing ? calls.cam?.readyState === 'live' && calls.cam : null;
+    let stopMix = null;
+    if (lt) {   // картинка собеседника + своя камера окошком в углу
+      const mk = (t) => { const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = new MediaStream([t]); v.play().catch(() => {}); return v; };
+      const rv = vt ? mk(vt) : null, lv = mk(lt), cv = document.createElement('canvas'); cv.width = 1280; cv.height = 720;
+      const g = cv.getContext('2d');
+      const fit = (v, x, y, w, hh) => { const r = Math.min(w / (v.videoWidth || w), hh / (v.videoHeight || hh)); const dw = (v.videoWidth || w) * r, dh = (v.videoHeight || hh) * r; g.drawImage(v, x + (w - dw) / 2, y + (hh - dh) / 2, dw, dh); };
+      const iv = setInterval(() => {
+        g.fillStyle = '#000'; g.fillRect(0, 0, 1280, 720);
+        if (rv) { fit(rv, 0, 0, 1280, 720); fit(lv, 1280 - 340, 720 - 200, 320, 180); } else fit(lv, 0, 0, 1280, 720);
+      }, 40);
+      vt = cv.captureStream(25).getVideoTracks()[0]; stopMix = () => { clearInterval(iv); rv?.pause(); lv.pause(); };
+    }
     const stream = new MediaStream([...dest.stream.getAudioTracks(), ...(vt ? [vt] : [])]);
     const mime = ['video/webm;codecs=vp8,opus', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
     const mr = new MediaRecorder(vt ? stream : new MediaStream(dest.stream.getAudioTracks()), vt && mime ? { mimeType: mime } : undefined), chunks = [];
     mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     mr.onstop = async () => {
-      rec = null; ac.close().catch(() => {}); els.rec?.classList.remove('share-on');
+      rec = null; stopMix?.(); ac.close().catch(() => {}); els.rec?.classList.remove('share-on');
       const blob = new Blob(chunks, { type: vt ? 'video/webm' : 'audio/webm' });
       if (blob.size && await ctx.native.saveFile('BAG-звонок-' + stamp() + (vt ? '.webm' : '.weba'), await blob.arrayBuffer())) toast('Запись сохранена');
     };

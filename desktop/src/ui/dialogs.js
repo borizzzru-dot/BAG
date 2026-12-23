@@ -1,5 +1,6 @@
 import { h, clear, avatar, fmtLastSeen, fmtSize } from './util.js';
 import { ico } from './icons.js';
+import { CallManager } from '../core/call.js';
 import { FILTERS, searchChat } from './search.js';
 import { ctx, savePrefs, applyTheme, toast, errText, open } from './ctx.js';
 
@@ -107,6 +108,22 @@ export async function openSettings(tab = 'profile') {
         setrow('Выводить окно вперёд', 'При входящем звонке показывать BAG поверх других окон', sw(ctx.prefs.front !== false, live('front'))),
         setrow('Всегда записывать разговоры', 'Запись начинается сразу после соединения и сохраняется файлом по окончании', sw(!!ctx.prefs.autoRec, live('autoRec'))),
         h('label', { class: 'field' }, h('span', null, 'Чат во время звонка'), h('select', { class: 'inp', onchange: (e) => live('callChat')(e.target.value) }, [['side', 'Сбоку (кнопка в панели звонка)'], ['off', 'Отключить']].map(([v, l]) => h('option', { value: v, selected: (ctx.prefs.callChat || 'side') === v }, l)))),
+        setrow('Звонки от не-контактов', 'Выключите, чтобы принимать звонки только от людей из контактов', sw(ctx.prefs.strangers !== false, live('strangers'))),
+        setrow('Записывать своё видео', 'В записи звонка своя камера показывается маленьким окном рядом с собеседником', sw(ctx.prefs.recSelf !== false, live('recSelf'))),
+        (() => {
+          const nameEl = h('small', null, ctx.prefs.ringName ? 'Файл: ' + ctx.prefs.ringName : 'Стандартная мелодия');
+          const inp = h('input', { type: 'file', accept: 'audio/*', style: 'display:none', onchange: async (e) => {
+            const f = e.target.files[0]; if (!f) return;
+            if (f.size > 2.5 * 1024 * 1024) { toast('Файл больше 2,5 МБ — выберите короче'); return; }
+            const url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+            if (!CallManager.setRing(url)) { toast('Не удалось сохранить файл'); return; }
+            ctx.prefs.ringName = f.name; savePrefs(); nameEl.textContent = 'Файл: ' + f.name;
+          } });
+          return h('div', { class: 'setrow' }, h('div', null, 'Своя мелодия вызова', nameEl), h('div', { class: 'row-btns' },
+            inp, h('button', { class: 'btn', onclick: () => inp.click() }, 'Выбрать файл'),
+            h('button', { class: 'btn', onclick: () => ctx.calls.previewRing() }, 'Прослушать'),
+            h('button', { class: 'btn', onclick: () => { CallManager.setRing(''); ctx.prefs.ringName = ''; savePrefs(); nameEl.textContent = 'Стандартная мелодия'; ctx.calls.stopPreview(); } }, 'Сбросить')));
+        })(),
         h('label', { class: 'field' }, h('span', null, 'Громкость мелодии вызова'), h('input', { type: 'range', min: 0, max: 100, value: ctx.prefs.ringVol ?? 100, oninput: (e) => live('ringVol')(Number(e.target.value)) })),
         h('h3', null, 'Битрейт'),
         h('label', { class: 'field' }, h('span', null, 'Потолок битрейта камеры'), h('select', { class: 'inp', onchange: (e) => live('camBps')(Number(e.target.value)) }, [[500000, '0,5 Мбит/с (экономия)'], [1500000, '1,5 Мбит/с'], [2500000, '2,5 Мбит/с (по умолчанию)'], [4000000, '4 Мбит/с'], [6000000, '6 Мбит/с (максимум)']].map(([v, l]) => h('option', { value: v, selected: Number(ctx.prefs.camBps) === v }, l)))),

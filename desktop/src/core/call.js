@@ -8,7 +8,7 @@ const RING_MS = 45000, CONNECT_MS = 30000;
 // потолки битрейта показа экрана — как в Android
 const SHARE_BPS = { 720: [2_500_000, 3_500_000], 1080: [4_000_000, 6_000_000], native: [6_000_000, 9_000_000] };
 
-export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100, camBps: 2500000, shareAudioBps: 192000, ringVol: 100, autoAnswer: false, front: true, autoRec: false, callChat: 'side', xenc: 'auto', view: { remote: 'show', local: 'show' }, pipSize: 'M', pipCorner: 'br', fit: 'cover' });
+export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100, camBps: 2500000, shareAudioBps: 192000, ringVol: 100, autoAnswer: false, front: true, autoRec: false, callChat: 'side', xenc: 'auto', view: { remote: 'show', local: 'show' }, pipSize: 'M', pipCorner: 'br', fit: 'cover', strangers: true, recSelf: true, ringName: '' });
 
 export class CallManager extends Emitter {
   /** @param client BagClient  @param getPrefs () => defaultMediaPrefs()-подобный объект  @param env окружение (для тестов): {mediaDevices, RTCPeerConnection, AudioContext, native} */
@@ -406,6 +406,7 @@ export class CallManager extends Emitter {
       case 'call-offer': {
         const me = this.c.me; let glare = false;
         const cur = this.s;
+        if (this.getPrefs().strangers === false && !this.c.state.contacts.some((x) => x.id === from)) { this.c.sendCall({ type: 'call-reject', to: from, reason: 'nocontact' }); this.emit('notice', 'Звонок от неизвестного отклонён (включён приём только от контактов)'); return; }
         if (cur && !cur.incoming && cur.peer === from && cur.phase === 'ringing') {
           if (me < from) return;                   // встречные вызовы: звонящим остаётся «меньший» id
           clearTimeout(this.timers.ring); this.#ringStop(); this.#stopLocal(); this.#closePc(); this.s = null; glare = true;
@@ -466,7 +467,7 @@ export class CallManager extends Emitter {
       }
       case 'call-reject': {
         const s = this.s; if (!s || from !== s.peer) return;
-        this.#finish({ busy: 'Абонент занят', disabled: 'У абонента отключены звонки', noenc: 'У абонента нет шифрования кадров, а у вас режим «Обязательно»' }[m.reason] || 'Звонок отклонён', 'declined'); return;
+        this.#finish({ busy: 'Абонент занят', disabled: 'У абонента отключены звонки', nocontact: 'Абонент принимает звонки только от контактов', noenc: 'У абонента нет шифрования кадров, а у вас режим «Обязательно»' }[m.reason] || 'Звонок отклонён', 'declined'); return;
       }
       default: return;
     }
@@ -503,7 +504,20 @@ export class CallManager extends Emitter {
     play(); const iv = setInterval(play, period);
     return () => { clearInterval(iv); try { ctx.close(); } catch {} };
   }
-  #ring() { this.#ringStop(); this.ringtone = this.#loopSound([[0, 880, 0.35], [0.45, 660, 0.35], [0.9, 880, 0.35], [1.35, 660, 0.35]], 3000, 0.25); }
+  static RING_KEY = 'bag.ringtone';
+  static getRing() { try { return localStorage.getItem(CallManager.RING_KEY) || ''; } catch { return ''; } }
+  static setRing(dataUrl) { try { if (dataUrl) localStorage.setItem(CallManager.RING_KEY, dataUrl); else localStorage.removeItem(CallManager.RING_KEY); return true; } catch { return false; } }
+  #fileRing() {
+    const url = CallManager.getRing(); if (!url) return null;
+    try {
+      const a = new Audio(url); a.loop = true; a.volume = Math.max(0, Math.min(1, (this.getPrefs().ringVol ?? 100) / 100));
+      const spk = this.getPrefs().spk; if (spk && a.setSinkId) a.setSinkId(spk).catch(() => {});
+      a.play().catch(() => {}); return () => { try { a.pause(); a.src = ''; } catch {} };
+    } catch { return null; }
+  }
+  previewRing() { this.#ringStop(); this.#ring(); clearTimeout(this.timers.prev); this.timers.prev = setTimeout(() => this.#ringStop(), 6000); }
+  stopPreview() { clearTimeout(this.timers.prev); this.#ringStop(); }
+  #ring() { this.#ringStop(); const f = this.#fileRing(); if (f) { this.ringtone = f; return; } this.ringtone = this.#loopSound([[0, 880, 0.35], [0.45, 660, 0.35], [0.9, 880, 0.35], [1.35, 660, 0.35]], 3000, 0.25); }
   #ringStop() { this.ringtone?.(); this.ringtone = null; }
   #ringback(on) { this.ringback?.(); this.ringback = on ? this.#loopSound([[0, 425, 1.0]], 4000, 0.08) : null; }
 }
