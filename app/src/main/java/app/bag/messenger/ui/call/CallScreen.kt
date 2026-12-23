@@ -199,7 +199,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                 Modifier.align(Alignment.TopEnd)
                     .offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
                     .statusBarsPadding().padding(12.dp)
-                    .width(if (landscape) 160.dp else 110.dp).aspectRatio(if (landscape) 1.6f else 0.62f)
+                    .width(if (landscape) 144.dp else 99.dp).aspectRatio(if (landscape) 1.6f else 0.62f)
                     .onSizeChanged { previewSize = it }
                     .clip(RoundedCornerShape(16.dp))
                     .pointerInput(remote != null) { detectTapGestures { if (remote != null) swapped = !swapped } }

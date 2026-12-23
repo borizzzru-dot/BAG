@@ -145,7 +145,7 @@ html[data-fx=off]{--g-fill:var(--panel);--g-fill2:var(--panel2);--g-edge:var(--l
 .diagbox{width:100%;font:12px/1.45 Consolas,monospace;resize:vertical;white-space:pre-wrap}
 
 /* вид камер, чат во время звонка */
-.call[data-pip=S] .pip{width:150px}.call[data-pip=L] .pip{width:340px}
+.call[data-pip=S] .pip{width:135px}.call[data-pip=L] .pip{width:306px}
 .call[data-corner=bl] .pip{right:auto;left:18px}
 .call[data-corner=tr] .pip{bottom:auto;top:70px}
 .call[data-corner=tl] .pip{right:auto;left:18px;bottom:auto;top:70px}
