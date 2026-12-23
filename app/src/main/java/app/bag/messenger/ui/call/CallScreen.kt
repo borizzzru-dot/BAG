@@ -57,6 +57,7 @@ import kotlin.math.roundToInt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -94,6 +95,10 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
     val actions = LocalActions.current
     val remote by calls.remoteVideo.collectAsStateWithLifecycle()
     val local by calls.localVideo.collectAsStateWithLifecycle()
+    val epoch by calls.cameraEpoch.collectAsStateWithLifecycle()
+    val appState by repo.state.collectAsStateWithLifecycle()
+    val cfg = appState.settings
+    var gear by remember { mutableStateOf(false) }
     val name = repo.nameOf(s.peerId)
     val elapsed by produceState(0, s.startedAt) {
         while (true) { value = s.startedAt?.let { ((System.currentTimeMillis() - it) / 1000).toInt() } ?: 0; delay(500) }
@@ -148,8 +153,8 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         if (videoShown || (swap && localShown)) {
             val bigTrack = if (swap) local else remote
             // кадры фронтальной камеры WebRTC уже отзеркалены в самом потоке: повторное отзеркаливание делало превью «наоборот»
-            val bigMirror = false
-            key(swap) {
+            val bigMirror = if (swap) cfg.vidMirrorSelf else cfg.vidMirrorRemote
+            key(swap, epoch) {
                 if (!swap && s.peerSharing && remoteAspect > 0f) {
                     // экран собеседника показываем целиком; щипок — приближение, двойной тап — сброс
                     var zoom by remember { mutableFloatStateOf(1f) }
@@ -169,7 +174,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                         contentAlignment = Alignment.Center,
                     ) {
                         VideoView(
-                            bigTrack, calls.eglBase, mirror = false,
+                            bigTrack, calls.eglBase, mirror = bigMirror,
                             Modifier.aspectRatio(remoteAspect).graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y },
                         ) { w, h -> remoteAspect = w / h.toFloat() }
                     }
@@ -182,7 +187,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     VideoView(bigTrack, calls.eglBase, mirror = bigMirror, Modifier.fillMaxSize()) { w, h -> if (!swap) remoteAspect = w / h.toFloat() }
                 }
             }
-            Column(Modifier.statusBarsPadding().padding(start = 72.dp, top = 12.dp)) {
+            Column(Modifier.statusBarsPadding().padding(start = 112.dp, top = 12.dp)) {
                 Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Text(status, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
             }
@@ -194,7 +199,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
             color = Color.White, style = MaterialTheme.typography.labelMedium,
         )
         // маленькое окно: своё видео (или собеседник, если окна поменяли местами)
-        if (localShown) {
+        if (localShown && cfg.vidShowSelf) {
             Box(
                 Modifier.align(Alignment.TopEnd)
                     .offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
@@ -212,10 +217,29 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                         }
                     },
             ) {
-                key(swap) { VideoView(if (swap) remote else local, calls.eglBase, mirror = false, Modifier.fillMaxSize()) }
+                key(swap, epoch) { VideoView(if (swap) remote else local, calls.eglBase, mirror = if (swap) cfg.vidMirrorRemote else cfg.vidMirrorSelf, Modifier.fillMaxSize()) }
             }
         }
-        IconButton(onMinimize, Modifier.statusBarsPadding().padding(8.dp)) { Icon(Icons.Default.KeyboardArrowDown, "Свернуть", tint = Color.White) }
+        Row(Modifier.statusBarsPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onMinimize) { Icon(Icons.Default.KeyboardArrowDown, "Свернуть", tint = Color.White) }
+            if (s.video && !ringingIn) Box {
+                IconButton({ gear = true }, Modifier.size(36.dp)) { Icon(Icons.Default.Settings, "Параметры видео", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                androidx.compose.material3.DropdownMenu(gear, { gear = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    @Composable fun check(label: String, on: Boolean, click: () -> Unit) = androidx.compose.material3.DropdownMenuItem(
+                        { Text(label) }, { click() },
+                        trailingIcon = { androidx.compose.material3.Switch(on, { click() }) },
+                    )
+                    check("Отзеркалить себя", cfg.vidMirrorSelf) { repo.updateSettings { it.copy(vidMirrorSelf = !it.vidMirrorSelf) } }
+                    check("Отзеркалить собеседника", cfg.vidMirrorRemote) { repo.updateSettings { it.copy(vidMirrorRemote = !it.vidMirrorRemote) } }
+                    check("Показывать своё окно", cfg.vidShowSelf) { repo.updateSettings { it.copy(vidShowSelf = !it.vidShowSelf) } }
+                    if (s.phase == Phase.ACTIVE) androidx.compose.material3.DropdownMenuItem(
+                        { Text(if (s.sharing) "Остановить показ экрана" else "Показать экран") },
+                        { gear = false; if (s.sharing) calls.stopScreenShare() else shareDialog = true },
+                        leadingIcon = { Icon(if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare, null) },
+                    )
+                }
+            }
+        }
 
         Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (ringingIn) {
@@ -239,7 +263,8 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     if (s.btAvailable) {
                         Toggle(if (s.btOn) Icons.Default.BluetoothAudio else Icons.Default.BluetoothDisabled, if (s.btOn) "Гарнитура Bluetooth" else "Включить гарнитуру", s.btOn) { calls.toggleBluetooth() }
                     }
-                    if (s.phase == Phase.ACTIVE) Toggle(if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare, if (s.sharing) "Остановить показ экрана" else "Показать экран", s.sharing) {
+                    // показ экрана перенесён в меню-шестерёнку вверху слева (только в видеозвонке); в аудиозвонке кнопка остаётся здесь
+                    if (s.phase == Phase.ACTIVE && !s.video) Toggle(if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare, if (s.sharing) "Остановить показ экрана" else "Показать экран", s.sharing) {
                         if (s.sharing) calls.stopScreenShare() else shareDialog = true
                     }
                     Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, "Громкая связь", s.speakerOn) { calls.toggleSpeaker() }
@@ -281,6 +306,7 @@ fun VideoView(track: VideoTrack?, egl: EglBase, mirror: Boolean, modifier: Modif
         modifier = modifier,
         onRelease = { it.stop() },
     )
+    androidx.compose.runtime.LaunchedEffect(mirror, view.value) { view.value?.setMirror(mirror) }
     DisposableEffect(track, view.value) {
         val v = view.value
         if (track != null && v != null) runCatching { track.addSink(v) }

@@ -74,6 +74,7 @@ select.inp{padding:9px 8px}
 .msg{max-width:min(72%,560px);padding:7px 11px 5px;border-radius:var(--radius);background:var(--in);align-self:flex-start;box-shadow:0 1px 1px rgba(0,0,0,.06);position:relative;word-wrap:break-word;overflow-wrap:anywhere}
 .msg.me{display:block;flex:none;gap:0;align-items:normal;cursor:default;align-self:flex-end;background:var(--out)}
 .msg .txt{white-space:pre-wrap}
+.msg .who{font-size:12.5px;font-weight:600;margin-bottom:2px}
 .msg .foot{display:flex;justify-content:flex-end;gap:5px;font-size:11px;color:var(--muted);margin-top:2px;align-items:center}
 .msg .foot .st.failed{color:var(--danger);font-weight:700;cursor:pointer}
 .msg .foot .st.delivered{color:var(--accent)}

@@ -228,6 +228,73 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val s = _session.value ?: return
         videoTrack?.setEnabled(!s.camOn)
         _session.value = s.copy(camOn = !s.camOn)
+        // при включении всегда перезапускаем захват: система могла отобрать камеру, пока приложение было свёрнуто
+        if (!s.camOn) restartCamera()
+    }
+
+    /** Счётчик перезапусков камеры: по нему экран пересоздаёт окно своего видео. */
+    private val _cameraEpoch = MutableStateFlow(0)
+    val cameraEpoch: StateFlow<Int> = _cameraEpoch.asStateFlow()
+    private var camW = 1280; private var camH = 720; private var camFps = 30
+    private var restartJob: Job? = null
+
+    /** Камеру отобрала система (приложение долго было в фоне) или поток завис: поднимаем захват заново, дорожка остаётся той же. */
+    fun restartCamera() {
+        val src = videoSource ?: return
+        val helper = surfaceHelper ?: return
+        if (videoTrack == null) return
+        restartJob?.cancel()
+        restartJob = scope.launch {
+            runCatching { capturer?.stopCapture() }
+            runCatching { capturer?.dispose() }
+            capturer = null
+            delay(250)
+            val cap = createCameraCapturer() ?: return@launch
+            capturer = cap
+            runCatching {
+                cap.initialize(helper, app, src.capturerObserver)
+                cap.startCapture(camW, camH, camFps)
+                videoTrack?.setEnabled(_session.value?.camOn != false)
+            }
+            _cameraEpoch.value = _cameraEpoch.value + 1
+        }
+    }
+
+    /** Приложение вернулось на передний план: если идёт видеозвонок с включённой камерой, проверяем и оживляем камеру. */
+    fun onForeground() {
+        val s = _session.value ?: return
+        if (s.video && s.camOn && videoTrack != null && !s.sharing) restartCamera()
+    }
+
+    private val camEvents = object : CameraVideoCapturer.CameraEventsHandler {
+        override fun onCameraError(e: String?) { scope.launch { delay(500); restartCamera() } }
+        override fun onCameraDisconnected() { scope.launch { delay(500); restartCamera() } }
+        override fun onCameraFreezed(e: String?) { scope.launch { restartCamera() } }
+        override fun onCameraOpening(name: String?) {}
+        override fun onFirstFrameAvailable() {}
+        override fun onCameraClosed() {}
+    }
+
+    private fun createCameraCapturer(): CameraVideoCapturer? {
+        val en = Camera2Enumerator(app)
+        val wantBack = repo.state.value.settings.vidFacing == "back"
+        val name = en.deviceNames.firstOrNull { if (wantBack) en.isBackFacing(it) else en.isFrontFacing(it) }
+            ?: en.deviceNames.firstOrNull() ?: return null
+        return en.createCapturer(name, camEvents)
+    }
+
+    private fun videoCfg(): Triple<Int, Int, Int> {
+        val c = repo.state.value.settings
+        val (w, h) = when (c.vidRes) { "480" -> 854 to 480; "1080" -> 1920 to 1080; else -> 1280 to 720 }
+        return Triple(w, h, c.vidFps.coerceIn(10, 60))
+    }
+
+    private fun maxVideoBps() = repo.state.value.settings.vidMaxKbps.coerceIn(300, 8000) * 1000
+
+    private fun degradation() = when (repo.state.value.settings.vidDegrade) {
+        "res" -> RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+        "balanced" -> RtpParameters.DegradationPreference.BALANCED
+        else -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
     }
 
     fun switchCamera() { capturer?.switchCamera(null) }
@@ -378,7 +445,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             videoSender?.let { snd ->
                 val params = snd.parameters
                 params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
-                params.encodings.forEach { it.maxBitrateBps = MAX_VIDEO_BPS; it.maxFramerate = 30 }
+                params.encodings.forEach { it.maxBitrateBps = maxVideoBps(); it.maxFramerate = camFps }
                 snd.parameters = params
             }
         }
@@ -617,28 +684,34 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         }
         audioSource = f.createAudioSource(audioConstraints)
         audioTrack = f.createAudioTrack("bag-a0", audioSource).also { audioSender = peer.addTrack(it, listOf("bag-s0")) }
-        if (video) startCamera(f, peer)
+        if (video) {
+            startCamera(f, peer)
+            if (!repo.state.value.settings.vidStartCam) {   // «начинать звонок с выключенной камерой»
+                videoTrack?.setEnabled(false)
+                _session.value = _session.value?.copy(camOn = false)
+            }
+        }
     }
 
     private fun startCamera(f: PeerConnectionFactory, peer: PeerConnection) {
-        val en = Camera2Enumerator(app)
-        val name = en.deviceNames.firstOrNull { en.isFrontFacing(it) } ?: en.deviceNames.firstOrNull() ?: return
-        val cap = en.createCapturer(name, null) ?: return
+        val cap = createCameraCapturer() ?: return
         capturer = cap
         surfaceHelper = SurfaceTextureHelper.create("bag-capture", eglBase.eglBaseContext)
         val src = f.createVideoSource(cap.isScreencast)
         videoSource = src
         cap.initialize(surfaceHelper, app, src.capturerObserver)
-        cap.startCapture(1280, 720, 30)
+        val (vw, vh, vf) = videoCfg()
+        camW = vw; camH = vh; camFps = vf
+        cap.startCapture(vw, vh, vf)
         val track = f.createVideoTrack("bag-v0", src)
         videoTrack = track
         val sender = peer.addTrack(track, listOf("bag-s0"))
         videoSender = sender
         runCatching {
             val params = sender.parameters
-            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            params.degradationPreference = degradation()
             params.encodings.forEach {
-                it.maxBitrateBps = MAX_VIDEO_BPS; it.minBitrateBps = MIN_VIDEO_BPS; it.maxFramerate = 30
+                it.maxBitrateBps = maxVideoBps(); it.minBitrateBps = MIN_VIDEO_BPS; it.maxFramerate = vf
                 it.networkPriority = 3  // высокий
                 it.bitratePriority = 4.0
             }
@@ -668,8 +741,8 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 it.type == "candidate-pair" && it.members["state"] == "succeeded" && it.members["nominated"] == true
             }
             val avail = (pair?.members?.get("availableOutgoingBitrate") as? Number)?.toLong()
-            val top = (if (screenTrack != null) screenBps else MAX_VIDEO_BPS).toLong()
-            val target = if (avail != null && avail > 0) (avail * 0.85).toLong().coerceIn(MIN_VIDEO_BPS.toLong(), top) else top
+            val top = (if (screenTrack != null) screenBps else maxVideoBps()).toLong()
+            val target = if (repo.state.value.settings.vidAdaptive && avail != null && avail > 0) (avail * 0.85).toLong().coerceIn(MIN_VIDEO_BPS.toLong(), top) else top
             runCatching {
                 val params = sender.parameters
                 var changed = false

@@ -35,6 +35,7 @@ class BagApp : Application() {
             override fun onStart(owner: LifecycleOwner) {
                 repo.appInForeground = true
                 repo.connectIfReady()
+                calls.onForeground()
             }
             override fun onStop(owner: LifecycleOwner) {
                 repo.appInForeground = false

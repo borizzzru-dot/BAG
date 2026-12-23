@@ -2,6 +2,7 @@
 // Никакого UI и хранилища внутри: состояние — обычный объект, сохранение — через onChange.
 import * as C from './crypto.js';
 
+export const isGroupId = (id) => typeof id === 'string' && id.startsWith('g-');
 export const FILE_LIMIT = 3 * 1024 * 1024; // кадр сервера 6 МБ, base64 + шифрование добавляют ~40%
 
 export function normalizeServerUrl(s) {
@@ -231,14 +232,12 @@ export class BagClient extends Emitter {
       case 'msg': await this.#onMsg(m); break;
       case 'vote': await this.#onVote(m); break;
       case 'sync': await this.#onSync(m); break;
-      case 'ack': this.#setStatus(m.from, m.id, 'delivered'); break;
+      case 'ack': this.#setStatus(this.#chatOfMsg(m.id, m.from), m.id, 'delivered'); break;
       case 'typing': {
-        const f = m.from; clearTimeout(this.typing.get(f)?.t);
-        this.typing.set(f, { t: setTimeout(() => { this.typing.delete(f); this.emit('typing', f, false); }, 5000) });
-        this.emit('typing', f, true); break;
+        this.#typingOn(m.from, null, 5000); break;
       }
       case 'undelivered':
-        if (m.kind === 'msg') this.#setStatus(m.to, m.id, 'failed');
+        if (m.kind === 'msg') { const ch = this.#chatOfMsg(m.id, m.to); if (!isGroupId(ch)) this.#setStatus(ch, m.id, 'failed'); }  // в группе недоставка одному участнику — не провал всей отправки
         else if (String(m.kind || '').startsWith('call') || m.kind === 'ice') this.emit('call-undelivered', m);
         break;
       case 'call-offer': case 'call-sdp': case 'call-answer': case 'ice': case 'call-end': case 'call-reject': case 'call-taken':
@@ -261,7 +260,26 @@ export class BagClient extends Emitter {
       this.state.contacts.push(c); this.subscribeAll();
     } else if (name && c.name === c.id) c.name = name;
   }
-  nameOf(id) { return id === this.me ? 'Избранное' : (this.state.contacts.find((c) => c.id === id)?.name || id); }
+  nameOf(id) {
+    if (id === this.me) return 'Избранное';
+    if (isGroupId(id)) return this.state.chats[id]?.title || 'Группа';
+    return this.state.contacts.find((c) => c.id === id)?.name || id;
+  }
+  /** Чат, в котором лежит сообщение: сначала предполагаемый (автор), затем групповые. */
+  #chatOfMsg(id, hint) {
+    if (this.state.messages[hint]?.some((x) => x.id === id)) return hint;
+    for (const [cid, list] of Object.entries(this.state.messages)) if (isGroupId(cid) && list.some((x) => x.id === id)) return cid;
+    return hint;
+  }
+  /** «Печатает»: ключ — id собеседника или группы; who — имя автора для групп. */
+  #typingOn(key, who, ms = 3500) {
+    clearTimeout(this.typing.get(key)?.t);
+    this.typing.set(key, { who, t: setTimeout(() => { this.typing.delete(key); this.emit('typing', key, false); }, ms) });
+    this.emit('typing', key, true);
+  }
+  #typingOff(key) { const t = this.typing.get(key); if (t) { clearTimeout(t.t); this.typing.delete(key); this.emit('typing', key, false); } }
+  /** Участники группы без меня. */
+  groupOthers(gid) { return (this.state.chats[gid]?.members || []).filter((x) => x !== this.me); }
   #chat(id) { return this.state.chats[id] || (this.state.chats[id] = { unread: 0, lastTime: 0 }); }
   #list(id) { return this.state.messages[id] || (this.state.messages[id] = []); }
   #insert(chat, msg) {
@@ -286,25 +304,38 @@ export class BagClient extends Emitter {
     const key = await this.ensureKey(from); if (!key) return;
     const plain = await C.openText(key, `msg|${from}|${me}|${id}`, m.enc || ''); if (plain == null) return;
     let p; try { p = JSON.parse(plain); } catch { return; }
+    const group = isGroupId(p.gid), chatId = group ? p.gid : from;
+    const gm = group && Array.isArray(p.gm) ? p.gm.map((x) => String(x).toLowerCase()) : [];
+    if (group && !gm.includes(me)) {                // меня нет в составе: сообщение игнорируем, а если меня исключили — убираем чат
+      if (gm.length && this.state.chats[chatId]) { delete this.state.chats[chatId]; delete this.state.messages[chatId]; this.changed(); this.emit('group-removed', chatId); }
+      return;
+    }
     this.ensureContact(from, p.name || from);
     const msg = { id, fromMe: false, text: p.text || '', reply: p.reply || null, time: m.ts > 0 ? m.ts : Date.now(), status: 'delivered', att: parseAtt(p.att) };
-    if (!this.#insert(from, msg)) return;
-    const reading = this.openChat === from && this.focused;
-    if (!reading) this.#chat(from).unread++;
+    if (group) msg.from = from;
+    if (!this.#insert(chatId, msg)) return;
+    const ch = this.#chat(chatId);
+    if (group) { ch.title = p.gt || ch.title || 'Группа'; ch.members = gm; }
+    const reading = this.openChat === chatId && this.focused;
+    if (!reading) ch.unread++;
     this.changed();
     if (this.state.settings.sendReceipts) this.send({ type: 'ack', to: from, id });
-    const t = this.typing.get(from); if (t) { clearTimeout(t.t); this.typing.delete(from); this.emit('typing', from, false); }
-    this.emit('message', from, msg, reading);
+    this.#typingOff(from); if (group) this.#typingOff(chatId);
+    this.emit('message', chatId, msg, reading);
   }
   async #onVote(m) {
     const me = this.me, from = String(m.from).toLowerCase();
     const key = await this.ensureKey(from); if (!key) return;
     const plain = await C.openText(key, `vote|${from}|${me}|${m.id}`, m.enc || ''); if (plain == null) return;
     let body; try { body = JSON.parse(plain); } catch { return; }
+    if (!body) return;
+    const chat = isGroupId(body.gid) ? body.gid : from;
+    if (isGroupId(chat) && !this.state.chats[chat]?.members?.includes(from)) return;   // действия принимаем только от участников
+    if (body.x === 'typing') { if (isGroupId(chat)) this.#typingOn(chat, this.nameOf(from)); return; }
     // «x» — расширенные действия поверх канала голосов (реакция, правка, удаление)
-    if (body && body.x) { this.#applyAction(from, from, m.id, body); return; }
+    if (body.x) { this.#applyAction(chat, from, m.id, body); return; }
     const opt = Number(body.opt);
-    const msg = this.state.messages[from]?.find((x) => x.id === m.id);
+    const msg = this.state.messages[chat]?.find((x) => x.id === m.id);
     if (msg) { applyVote(msg, from, opt); this.changed(); }
   }
   async #onSync(m) {
@@ -319,18 +350,26 @@ export class BagClient extends Emitter {
       const msg = this.state.messages[peer]?.find((x) => x.id === p.mid);
       if (msg) { applyVote(msg, me, Number(p.opt)); this.changed(); }
     } else if (p.k === 'msg') {
-      if (peer !== me) this.ensureContact(peer, this.nameOf(peer));
+      const group = isGroupId(peer);
+      if (peer !== me && !group) this.ensureContact(peer, this.nameOf(peer));
+      const gm = group && Array.isArray(p.gm) ? p.gm.map((x) => String(x).toLowerCase()) : [];
+      if (group && gm.length && !gm.includes(me)) {   // это устройство вышло из группы на другом моём устройстве
+        if (this.state.chats[peer]) { delete this.state.chats[peer]; delete this.state.messages[peer]; this.changed(); this.emit('group-removed', peer); }
+        return;
+      }
       const msg = { id: p.mid, fromMe: true, text: p.text || '', reply: p.reply || null, time: p.ts || Date.now(), status: peer === me ? 'delivered' : 'sent', att: parseAtt(p.att) };
-      if (this.#insert(peer, msg)) this.changed();
+      const ins = this.#insert(peer, msg);
+      if (group && gm.length) { const ch = this.#chat(peer); ch.title = p.gt || ch.title || 'Группа'; ch.members = gm; }
+      if (ins) this.changed();
     }
   }
 
   // ---------- отправка ----------
   /** att: {kind, name, mime, data(base64)} | {kind:'contact'|'poll', extra:string} */
-  sendMessage(peer, text, { reply = null, att = null, id = crypto.randomUUID() } = {}) {
+  sendMessage(peer, text, { reply = null, att = null, id = crypto.randomUUID(), extra = null } = {}) {
     const t = String(text || '').trim();
     if (!t && !att) return null;
-    const msg = { id, fromMe: true, text: t, reply, time: Date.now(), status: 'sending', att: att ? { ...att } : null };
+    const msg = { id, fromMe: true, text: t, reply, time: Date.now(), status: 'sending', att: att ? { ...att } : null, ...(extra || {}) };
     this.#insert(peer, msg);
     const c = this.#chat(peer); c.archived = false;
     this.changed();
@@ -344,13 +383,41 @@ export class BagClient extends Emitter {
   #resendPending() {
     for (const [peer, list] of Object.entries(this.state.messages)) for (const m of list) if (m.fromMe && m.status === 'sending') this.#resend(peer, m);
   }
+  #payload(m) {
+    const payload = { text: m.text, reply: m.reply || '', name: this.state.profile.name };
+    if (m.att) payload.att = m.att.kind === 'contact' || m.att.kind === 'poll' ? { kind: m.att.kind, extra: m.att.extra || '' } : { kind: m.att.kind, name: m.att.name, mime: m.att.mime, data: m.att.data };
+    return payload;
+  }
+  /** Сообщение в группу: каждому участнику отдельно (ключи попарные) + копия на мои устройства. m.gm/m.gt/m.rcpt — только у служебных сообщений о составе. */
+  async #resendGroup(peer, m) {
+    const me = this.me, ch = this.state.chats[peer];
+    const members = m.gm || ch?.members, title = m.gt ?? ch?.title ?? '';
+    if (!members) { this.#setStatus(peer, m.id, 'failed'); return; }
+    const rcpt = [...new Set(m.rcpt || members)].filter((x) => x !== me);
+    const keys = [];
+    for (const to of rcpt) { const k = await this.ensureKey(to); if (!k) { this.#setStatus(peer, m.id, 'failed'); return; } keys.push(k); }
+    const payload = { ...this.#payload(m), gid: peer, gt: title, gm: members };
+    let ok = true;
+    for (let i = 0; i < rcpt.length; i++) {
+      const to = rcpt[i];
+      if (!this.send({ type: 'msg', to, id: m.id, enc: await C.sealText(keys[i], `msg|${me}|${to}|${m.id}`, JSON.stringify(payload)) })) ok = false;
+    }
+    if (ok) {
+      const own = await this.keyFor(me);
+      if (own) {
+        const sid = 's-' + m.id;
+        ok = this.send({ type: 'sync', to: me, id: sid, enc: await C.sealText(own, `sync|${me}|${me}|${sid}`, JSON.stringify({ ...payload, k: 'msg', peer, mid: m.id, ts: m.time })) });
+      }
+    }
+    if (ok) this.#setStatus(peer, m.id, 'sent', 'sending');
+  }
   async #resend(peer, m) {
     if (this.conn !== 'online') return; // повторим после подключения
+    if (isGroupId(peer)) return this.#resendGroup(peer, m);
     const me = this.me, self = peer === me;
     const key = self ? null : (await this.ensureKey(peer));
     if (!self && !key) { this.#setStatus(peer, m.id, 'failed'); return; }
-    const payload = { text: m.text, reply: m.reply || '', name: this.state.profile.name };
-    if (m.att) payload.att = m.att.kind === 'contact' || m.att.kind === 'poll' ? { kind: m.att.kind, extra: m.att.extra || '' } : { kind: m.att.kind, name: m.att.name, mime: m.att.mime, data: m.att.data };
+    const payload = this.#payload(m);
     let ok = true;
     if (!self) ok = this.send({ type: 'msg', to: peer, id: m.id, enc: await C.sealText(key, `msg|${me}|${peer}|${m.id}`, JSON.stringify(payload)) });
     if (ok) {
@@ -367,6 +434,7 @@ export class BagClient extends Emitter {
   #applyAction(chat, who, mid, b) {
     const list = this.state.messages[chat]; const msg = list?.find((x) => x.id === mid); if (!msg) return;
     const mine = who === this.me;
+    if ((b.x === 'edit' || b.x === 'del') && !msg.fromMe && msg.from && msg.from !== who) return;   // в группе править и удалять можно только своё
     if (b.x === 'react') {
       const r = { ...(msg.reacts || {}) };
       if (b.e) r[who] = String(b.e); else delete r[who];
@@ -390,9 +458,19 @@ export class BagClient extends Emitter {
       const sid = crypto.randomUUID();
       this.send({ type: 'sync', to: me, id: sid, enc: await C.sealText(own, `sync|${me}|${me}|${sid}`, JSON.stringify({ ...body, k: 'act', peer: chat, mid })) });
     }
+    if (isGroupId(chat)) { await this.#groupVote(chat, mid, { ...body, gid: chat }); return; }
     if (chat !== me) {
       const key = await this.ensureKey(chat); if (!key) return;
       this.send({ type: 'vote', to: chat, id: mid, enc: await C.sealText(key, `vote|${me}|${chat}|${mid}`, JSON.stringify(body)) });
+    }
+  }
+  /** Служебное сообщение каждому участнику группы по каналу vote (действия, голоса, «печатает»). */
+  async #groupVote(gid, id, body) {
+    const me = this.me;
+    for (const to of this.groupOthers(gid)) {
+      const key = await this.ensureKey(to); if (!key) continue;
+      const vid = id || crypto.randomUUID();
+      this.send({ type: 'vote', to, id: vid, enc: await C.sealText(key, `vote|${me}|${to}|${vid}`, JSON.stringify(body)) });
     }
   }
   react(chat, mid, emoji) {
@@ -422,12 +500,58 @@ export class BagClient extends Emitter {
       const sid = crypto.randomUUID();
       this.send({ type: 'sync', to: me, id: sid, enc: await C.sealText(own, `sync|${me}|${me}|${sid}`, JSON.stringify({ k: 'vote', peer: chat, mid: msgId, opt })) });
     }
+    if (isGroupId(chat)) { await this.#groupVote(chat, msgId, { opt, gid: chat }); return; }
     if (chat !== me) {
       const key = await this.ensureKey(chat); if (!key) return;
       this.send({ type: 'vote', to: chat, id: msgId, enc: await C.sealText(key, `vote|${me}|${chat}|${msgId}`, JSON.stringify({ opt })) });
     }
   }
-  sendTyping(peer) { if (peer !== this.me) this.send({ type: 'typing', to: peer }); }
+  sendTyping(peer) {
+    if (peer === this.me) return;
+    if (isGroupId(peer)) {
+      const now = Date.now(); if (now - (this.lastGroupTyping || 0) < 2500) return;
+      this.lastGroupTyping = now; this.#groupVote(peer, null, { x: 'typing', gid: peer }); return;
+    }
+    this.send({ type: 'typing', to: peer });
+  }
+
+  // ---------- группы ----------
+  /** Создаёт группу и отправляет первое сообщение (по нему группа появляется у участников). Возвращает id или null. */
+  createGroup(title, memberIds) {
+    const me = this.me, name = String(title || '').trim().slice(0, 40);
+    const members = [...new Set([...(memberIds || []).map((x) => String(x).toLowerCase()), me])];
+    if (!name || members.length < 2) return null;
+    const gid = 'g-' + crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+    this.state.chats[gid] = { unread: 0, lastTime: Date.now(), title: name, members };
+    this.sendMessage(gid, `Группа «${name}» создана`);
+    return gid;
+  }
+  /** Добавить участников. Уведомление получают старые и новые участники. */
+  addGroupMembers(gid, ids) {
+    const ch = this.state.chats[gid]; if (!ch) return false;
+    const add = [...new Set(ids.map((x) => String(x).toLowerCase()))].filter((x) => !ch.members.includes(x));
+    if (!add.length) return false;
+    ch.members = [...ch.members, ...add];
+    this.sendMessage(gid, `${this.state.profile.name} добавил(а): ${add.map((x) => this.nameOf(x)).join(', ')}`);
+    return true;
+  }
+  /** Убрать участника. Уведомление получают все, включая удаляемого (увидев себя вне состава, он удалит чат). */
+  removeGroupMember(gid, id) {
+    const ch = this.state.chats[gid]; if (!ch || !ch.members.includes(id) || id === this.me) return false;
+    const old = ch.members;
+    ch.members = old.filter((x) => x !== id);
+    this.sendMessage(gid, `${this.state.profile.name} удалил(а): ${this.nameOf(id)}`, { extra: { rcpt: old } });
+    return true;
+  }
+  /** Выйти из группы: уведомляем остальных и удаляем чат у себя. false — нет соединения (выход нельзя потерять). */
+  leaveGroup(gid) {
+    const ch = this.state.chats[gid]; if (!ch) return false;
+    if (this.conn !== 'online') return false;
+    const gm = ch.members.filter((x) => x !== this.me);
+    this.sendMessage(gid, `${this.state.profile.name} вышел(а) из группы`, { extra: { gm, gt: ch.title, rcpt: ch.members } });
+    delete this.state.chats[gid]; delete this.state.messages[gid]; this.changed();
+    return true;
+  }
   markRead(peer) { const c = this.state.chats[peer]; if (c && c.unread) { c.unread = 0; this.changed(); } }
   deleteMessage(chat, id) { this.state.messages[chat] = this.#list(chat).filter((m) => m.id !== id); this.changed(); }
   clearChat(chat) { delete this.state.messages[chat]; this.changed(); }

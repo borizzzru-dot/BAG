@@ -14,6 +14,7 @@ const P = {
   info: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01',
   min: 'M4 14h6v6 M20 10h-6V4 M14 10l7-7 M3 21l7-7',
   plus: 'M12 5v14 M5 12h14',
+  users: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M23 21v-2a4 4 0 0 0-3-3.9 M16 3.1a4 4 0 0 1 0 7.8',
   stop: 'M6 6h12v12H6z',
 };
 export function ico(name) {

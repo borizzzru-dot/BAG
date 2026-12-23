@@ -180,6 +180,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
+    var groupInfo by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
 
     // черновик: сохраняется при наборе и при выходе из чата
@@ -255,12 +256,19 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             ) else GlassTopAppBar(
                 navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                 title = {
-                    Row(Modifier.clickable { if (!self && !isGroup) onOpenProfile(peerId) }, verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.clickable { if (isGroup) groupInfo = true else if (!self) onOpenProfile(peerId) }, verticalAlignment = Alignment.CenterVertically) {
                         Avatar(name, peerId, 40.dp)
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                            if (isGroup) Text("${chat?.members?.size ?: 0} участн.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (isGroup) {
+                                val tp = peerId in typing
+                                Text(
+                                    if (tp) "${repo.typingWho[peerId] ?: "Кто-то"} печатает…" else "${chat?.members?.size ?: 0} участн.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (tp) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             else if (!self) Text(
                                 when { peerId in typing -> "печатает…"; peerId in online -> "в сети"; else -> "не в сети" },
                                 style = MaterialTheme.typography.bodySmall,
@@ -282,6 +290,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                 { menu = false; dialog = "notify" },
                                 leadingIcon = { Icon(if (repo.isMuted(chat)) Icons.Default.NotificationsOff else Icons.Default.Notifications, null) },
                             )
+                            if (isGroup) DropdownMenuItem({ Text("Состав группы") }, { menu = false; groupInfo = true })
                             DropdownMenuItem({ Text("Поиск") }, { menu = false; searching = true }, leadingIcon = { Icon(Icons.Default.Search, null) })
                             DropdownMenuItem({ Text("Очистить историю") }, { menu = false; confirm = "clear" })
                             DropdownMenuItem({ Text("Удалить чат", color = MaterialTheme.colorScheme.error) }, { menu = false; confirm = "delete" })
@@ -512,6 +521,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             confirmButton = {}, dismissButton = { TextButton({ forwarding = null }) { Text("Отмена") } },
         )
     }
+    if (groupInfo) GroupInfoSheet(peerId, { groupInfo = false }, onBack)
     when (dialog) {
         "notify" -> NotifyDialog(
             current = when {

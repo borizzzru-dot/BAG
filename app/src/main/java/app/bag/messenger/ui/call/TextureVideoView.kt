@@ -35,6 +35,8 @@ class TextureVideoView(context: Context) : TextureView(context), VideoSink, Text
         renderer.setMirror(mirror)
     }
 
+    fun setMirror(m: Boolean) { if (started) renderer.setMirror(m) }
+
     fun stop() {
         if (!started) return
         started = false

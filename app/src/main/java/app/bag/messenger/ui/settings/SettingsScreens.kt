@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -89,6 +90,7 @@ private val sections = listOf(
     Section("chats", "Настройка чатов", Icons.AutoMirrored.Filled.Chat),
     Section("privacy", "Конфиденциальность", Icons.Default.Lock),
     Section("notify", "Уведомления", Icons.Default.Notifications),
+    Section("video", "Настройки видео", Icons.Default.Videocam),
     Section("data", "Данные и память", Icons.Default.Storage),
     Section("devices", "Устройства", Icons.Default.Devices),
     Section("power", "Энергосбережение", Icons.Default.BatterySaver),
@@ -150,6 +152,7 @@ fun SettingsSectionScreen(section: String, onBack: () -> Unit, onEditProfile: ()
                 "chats" -> ChatsSection()
                 "privacy" -> PrivacySection()
                 "notify" -> NotifySection()
+                "video" -> VideoSection()
                 "data" -> DataSection()
                 "devices" -> DevicesSection()
                 "power" -> PowerSection()
@@ -394,4 +397,47 @@ internal fun SwitchRow(title: String, subtitle: String, v: Boolean, onChange: (B
         }
         Switch(v, onChange)
     }
+}
+
+
+/** Выбор одного значения из списка плашками. */
+@Composable
+private fun <T> ChoiceRow(title: String, subtitle: String, value: T, options: List<Pair<T, String>>, onPick: (T) -> Unit) {
+    Column(Modifier.padding(16.dp, 8.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { (v, label) -> FilterChip(selected = v == value, onClick = { onPick(v) }, label = { Text(label) }) }
+        }
+    }
+}
+
+/** Все параметры видеозвонка. Применяются к следующему звонку; зеркало и своё окно — сразу. */
+@Composable
+private fun VideoSection() {
+    val repo = LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val s = state.settings
+    Header("Изображение")
+    SwitchRow("Отзеркалить себя", "Моё окно показывается как в зеркале (применяется сразу)", s.vidMirrorSelf) { v -> repo.updateSettings { it.copy(vidMirrorSelf = v) } }
+    SwitchRow("Отзеркалить собеседника", "Картинка собеседника переворачивается слева направо (применяется сразу)", s.vidMirrorRemote) { v -> repo.updateSettings { it.copy(vidMirrorRemote = v) } }
+    SwitchRow("Показывать своё окно", "Маленькое окно с моим видео поверх звонка", s.vidShowSelf) { v -> repo.updateSettings { it.copy(vidShowSelf = v) } }
+    Header("Камера")
+    ChoiceRow("Какая камера по умолчанию", "С неё начинается видеозвонок", s.vidFacing, listOf("front" to "Фронтальная", "back" to "Основная")) { v -> repo.updateSettings { it.copy(vidFacing = v) } }
+    SwitchRow("Начинать с включённой камерой", "Если выключить, звонок начнётся без изображения", s.vidStartCam) { v -> repo.updateSettings { it.copy(vidStartCam = v) } }
+    Header("Качество")
+    ChoiceRow("Разрешение", "Чем выше, тем чётче и тем больше трафика", s.vidRes, listOf("480" to "480p", "720" to "720p", "1080" to "1080p")) { v -> repo.updateSettings { it.copy(vidRes = v) } }
+    ChoiceRow("Кадров в секунду", "Больше — плавнее движение", s.vidFps, listOf(15 to "15", 24 to "24", 30 to "30", 60 to "60")) { v -> repo.updateSettings { it.copy(vidFps = v) } }
+    Column(Modifier.padding(16.dp, 8.dp)) {
+        Text("Максимальный битрейт: ${s.vidMaxKbps} кбит/с", style = MaterialTheme.typography.bodyLarge)
+        Slider(s.vidMaxKbps.toFloat(), { v -> repo.updateSettings { it.copy(vidMaxKbps = (v / 100).toInt() * 100) } }, valueRange = 500f..8000f)
+    }
+    SwitchRow("Подстраивать под сеть", "Автоматически снижать битрейт при слабой связи (как в VAV)", s.vidAdaptive) { v -> repo.updateSettings { it.copy(vidAdaptive = v) } }
+    ChoiceRow("При плохой связи", "Что жертвовать в первую очередь", s.vidDegrade,
+        listOf("fps" to "Чёткость важнее плавности", "res" to "Плавность важнее чёткости", "balanced" to "Баланс")) { v -> repo.updateSettings { it.copy(vidDegrade = v) } }
+    Header("Показ экрана")
+    ChoiceRow("Качество показа экрана", "Для показа экрана собеседнику", s.shareRes, listOf("720" to "720p", "1080" to "1080p", "native" to "Исходное")) { v -> repo.updateSettings { it.copy(shareRes = v) } }
+    ChoiceRow("Кадров в секунду при показе", "", s.shareFps, listOf(15 to "15", 30 to "30", 60 to "60")) { v -> repo.updateSettings { it.copy(shareFps = v) } }
+    SwitchRow("Звук устройства", "Передавать звук с экрана вместе с изображением", s.shareAudio) { v -> repo.updateSettings { it.copy(shareAudio = v) } }
+    Text("Разрешение, кадры, битрейт и камера применяются к следующему звонку.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

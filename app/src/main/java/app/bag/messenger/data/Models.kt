@@ -134,6 +134,17 @@ data class Settings(
     val shareRes: String = "1080",
     val shareFps: Int = 30,
     val shareAudio: Boolean = true,
+    /** Видеозвонок: отзеркаливание своего и чужого видео, разрешение, кадры/с, потолок битрейта (кбит/с), камера, приоритет. */
+    val vidMirrorSelf: Boolean = false,
+    val vidMirrorRemote: Boolean = false,
+    val vidRes: String = "720",
+    val vidFps: Int = 30,
+    val vidMaxKbps: Int = 2500,
+    val vidFacing: String = "front",
+    val vidDegrade: String = "fps",
+    val vidAdaptive: Boolean = true,
+    val vidShowSelf: Boolean = true,
+    val vidStartCam: Boolean = true,
 )
 
 data class AppState(
@@ -191,7 +202,10 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         .put("st", settings.sendTyping).put("sr", settings.sendReceipts).put("ho", settings.hideOnline).put("ka", settings.keepAlive)
         .put("br", settings.bubbleRadius).put("wall", settings.wall).put("acc", settings.accent).put("ls", settings.listStyle)
         .put("sw", settings.swipe).put("an", settings.autoNight).put("dt", settings.dayTheme).put("nt", settings.nightTheme)
-        .put("sres", settings.shareRes).put("sfps", settings.shareFps).put("saud", settings.shareAudio))
+        .put("sres", settings.shareRes).put("sfps", settings.shareFps).put("saud", settings.shareAudio)
+        .put("vms", settings.vidMirrorSelf).put("vmr", settings.vidMirrorRemote).put("vres", settings.vidRes).put("vfps", settings.vidFps)
+        .put("vkb", settings.vidMaxKbps).put("vfc", settings.vidFacing).put("vdg", settings.vidDegrade).put("vad", settings.vidAdaptive)
+        .put("vss", settings.vidShowSelf).put("vsc", settings.vidStartCam))
 }
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
@@ -221,6 +235,16 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         shareRes = s?.optString("sres").orEmpty().ifBlank { "1080" },
         shareFps = (s?.optInt("sfps", 30) ?: 30).coerceIn(5, 60),
         shareAudio = s?.optBoolean("saud", true) ?: true,
+        vidMirrorSelf = s?.optBoolean("vms", false) ?: false,
+        vidMirrorRemote = s?.optBoolean("vmr", false) ?: false,
+        vidRes = s?.optString("vres").orEmpty().ifBlank { "720" },
+        vidFps = (s?.optInt("vfps", 30) ?: 30).coerceIn(10, 60),
+        vidMaxKbps = (s?.optInt("vkb", 2500) ?: 2500).coerceIn(300, 8000),
+        vidFacing = s?.optString("vfc").orEmpty().ifBlank { "front" },
+        vidDegrade = s?.optString("vdg").orEmpty().ifBlank { "fps" },
+        vidAdaptive = s?.optBoolean("vad", true) ?: true,
+        vidShowSelf = s?.optBoolean("vss", true) ?: true,
+        vidStartCam = s?.optBoolean("vsc", true) ?: true,
     )
     val msgs = o.optJSONObject("messages")?.let { mo ->
         mo.keys().asSequence().associateWith { chat ->

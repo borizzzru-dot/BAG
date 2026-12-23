@@ -1,14 +1,15 @@
 import './diag.js';
-import { BagClient, register, linkJoin, normalizeServerUrl, FILE_LIMIT } from '../core/client.js';
+import { BagClient, register, linkJoin, normalizeServerUrl, FILE_LIMIT, isGroupId } from '../core/client.js';
 import { CallManager } from '../core/call.js';
 import { isValidCode, normalizeCode } from '../core/crypto.js';
-import { h, $, clear, avatar, fmtClock, fmtListTime, fmtDay, fmtSize, linkify, blobToB64, downscalePhoto, badgeIcon } from './util.js';
+import { h, $, clear, avatar, avatarColor, fmtClock, fmtListTime, fmtDay, fmtSize, linkify, blobToB64, downscalePhoto, badgeIcon } from './util.js';
 import { ico } from './icons.js';
 import { ctx, toast, errText, applyTheme, open as openUrl } from './ctx.js';
 import { loadState, saveState, getBlob, wipe } from './store.js';
 import { openSettings, openInfo, openPollDialog, openContactPicker, confirmBox, lightbox, cmpVer, modal } from './dialogs.js';
 import { initCallUI } from './callui.js';
 import { initGroupUI, openGroupPicker } from './groupui.js';
+import { openCreateGroup, openGroupInfo } from './groupchat.js';
 import { GroupCall } from '../core/group.js';
 import { FILTERS, searchChat, searchAll, snippet, parseDay, splitHits } from './search.js';
 
@@ -20,6 +21,8 @@ let renderQ = 0;
 const mediaUrls = new Map();       // id сообщения → object URL
 ctx.logout = logout; window.__bag = ctx;
 ctx.closeChat = () => openChat(null);
+ctx.openChatById = (id) => openChat(id);
+const info = (id) => (isGroupId(id) ? openGroupInfo(id) : openInfo(id));
 ctx.openSearch = (peer, filter) => { if (ctx.openChat !== peer) openChat(peer); toggleSearch(true, filter); };
 
 applyTheme();
@@ -83,6 +86,7 @@ function startMain(st) {
   setInterval(() => client.flush(), 30000);
   client.on('state', queue); client.on('presence', queue); client.on('conn', queue); client.on('devices', () => {});
   client.on('typing', (id) => { if (id === ctx.openChat) updateHeader(); });
+  client.on('group-removed', (gid) => { if (ctx.openChat === gid) openChat(null); toast('Вы больше не в этой группе'); });
   client.on('message', onIncoming);
   client.on('revoked', () => { toast('Это устройство отключено от аккаунта', 6000); setTimeout(() => forget('Это устройство было отключено от аккаунта. Подключитесь заново по коду.'), 800); });
   client.on('replaced', () => toast('Аккаунт открыт в другом окне BAG', 6000));
@@ -122,13 +126,13 @@ function buildSide() {
   ui.banner = h('div');
   ui.search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const t = ui.search.value.trim().toLowerCase(); const first = ui.list.querySelector('.chat-i'); if (first) first.click(); else if (/^[a-z0-9_]{4,20}$/.test(t)) startByLookup(t); } });
   ui.meAv = h('div');
-  ui.side.append(h('div', { class: 'side-h' }, h('div', { class: 'me', onclick: () => openSettings('profile') }, ui.meAv, h('div', { class: 'grow' }, ui.meName, ui.conn)), h('button', { class: 'ibtn', title: 'Групповой звонок', onclick: () => openGroupPicker() }, ico('video')), h('button', { class: 'ibtn', title: 'Настройки', onclick: () => openSettings() }, ico('gear'))), ui.banner, h('div', { class: 'search' }, ui.search), ui.list);
+  ui.side.append(h('div', { class: 'side-h' }, h('div', { class: 'me', onclick: () => openSettings('profile') }, ui.meAv, h('div', { class: 'grow' }, ui.meName, ui.conn)), h('button', { class: 'ibtn', title: 'Создать группу', onclick: () => openCreateGroup() }, ico('users')), h('button', { class: 'ibtn', title: 'Групповой звонок', onclick: () => openGroupPicker() }, ico('video')), h('button', { class: 'ibtn', title: 'Настройки', onclick: () => openSettings() }, ico('gear'))), ui.banner, h('div', { class: 'search' }, ui.search), ui.list);
 }
 
 function lastOf(peer) { const l = ctx.client.state.messages[peer]; return l?.[l.length - 1]; }
 function preview(m) {
   if (!m) return '';
-  const a = m.att, pre = m.fromMe ? 'Вы: ' : '';
+  const a = m.att, pre = m.fromMe ? 'Вы: ' : (m.from ? ctx.client.nameOf(m.from) + ': ' : '');
   if (a) { const t = { photo: '🖼 Фото', file: '📎 ' + (a.name || 'Файл'), music: '🎵 ' + (a.name || 'Музыка'), voice: '🎤 Голосовое', vnote: '⏺ Видеосообщение', contact: '👤 Контакт', poll: '📊 Опрос' }[a.kind] || 'Вложение'; return pre + (m.text ? m.text : t); }
   return pre + m.text.replace(/\s+/g, ' ');
 }
@@ -147,7 +151,7 @@ function renderSide() {
   if (q && /^[a-z0-9_]{4,20}$/.test(q) && !rows.some((r) => r.id === q)) ui.list.append(h('div', { class: 'chat-i', onclick: () => startByLookup(q) }, h('div', { class: 'avatar', style: { width: '42px', height: '42px', background: 'var(--accent)' } }, ico('search')), h('div', { class: 'grow' }, h('div', { class: 'nm' }, 'Найти «' + q + '»'), h('div', { class: 'meta' }, 'Начать чат по ID'))));
   for (const r of rows) {
     const unread = r.ch.unread || 0;
-    ui.list.append(h('div', { class: 'chat-i' + (r.id === ctx.openChat ? ' on' : ''), onclick: () => openChat(r.id), oncontextmenu: (e) => { e.preventDefault(); menu(e, [['Информация', () => openInfo(r.id)], r.id !== c.me && ['Удалить чат', async () => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(r.id); if (ctx.openChat === r.id) openChat(null); } }, 'dng']]); } },
+    ui.list.append(h('div', { class: 'chat-i' + (r.id === ctx.openChat ? ' on' : ''), onclick: () => openChat(r.id), oncontextmenu: (e) => { e.preventDefault(); menu(e, [['Информация', () => info(r.id)], r.id !== c.me && ['Удалить чат', async () => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(r.id); if (ctx.openChat === r.id) openChat(null); } }, 'dng']]); } },
       avatar(r.id, r.name, 42, c.online.has(r.id)),
       h('div', { class: 'grow' }, h('div', { class: 'top' }, h('span', { class: 'nm' }, r.name), h('span', { class: 'meta' }, fmtListTime(r.last?.time))), h('div', { class: 'prev' }, h('span', null, c.typing.has(r.id) ? 'печатает…' : (r.ch.draft && r.id !== ctx.openChat) ? [h('b', { style: { color: 'var(--danger)' } }, 'Черновик: '), r.ch.draft.replace(/\s+/g, ' ')] : preview(r.last)), unread ? h('span', { class: 'badge' }, unread > 99 ? '99+' : unread) : null))));
   }
@@ -256,15 +260,17 @@ function updateHeader() {
       h('div', { class: 'grow', onclick: () => { const e = chatUi.els.get(pmsg.id)?.el; if (e) e.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, h('b', null, '📌 Закреплённое сообщение'), h('div', { class: 'ptxt' }, (pmsg.text || preview(pmsg)).slice(0, 120))),
       h('button', { class: 'ibtn', title: 'Открепить', onclick: () => c.pinMessage(peer, pmsg.id, false) }, ico('x')));
   }
+  const group = isGroupId(peer);
   const typing = c.typing.has(peer), online = c.online.has(peer);
-  clear(chatUi.hdr).append(avatar(peer, c.nameOf(peer), 40, online && !self), h('div', { class: 'grow t', onclick: () => openInfo(peer) }, h('b', null, c.nameOf(peer)), h('small', { class: typing || online ? 'on' : '' }, self ? 'заметки для себя' : typing ? 'печатает…' : online ? 'в сети' : '')),
-    !self && h('button', { class: 'ibtn', title: 'Аудиозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, false) }, ico('phone')),
-    !self && h('button', { class: 'ibtn', title: 'Видеозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, true) }, ico('video')),
-    h('button', { class: 'ibtn', title: 'Информация', onclick: () => openInfo(peer) }, ico('info')));
+  const sub = group ? (typing ? (c.typing.get(peer).who || 'Кто-то') + ' печатает…' : (c.state.chats[peer]?.members?.length || 0) + ' участн.') : self ? 'заметки для себя' : typing ? 'печатает…' : online ? 'в сети' : '';
+  clear(chatUi.hdr).append(avatar(peer, c.nameOf(peer), 40, online && !self && !group), h('div', { class: 'grow t', onclick: () => info(peer) }, h('b', null, c.nameOf(peer)), h('small', { class: typing || (online && !group) ? 'on' : '' }, sub)),
+    !self && !group && h('button', { class: 'ibtn', title: 'Аудиозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, false) }, ico('phone')),
+    !self && !group && h('button', { class: 'ibtn', title: 'Видеозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, true) }, ico('video')),
+    h('button', { class: 'ibtn', title: 'Информация', onclick: () => info(peer) }, ico('info')));
 }
 
 // --- сообщения ---
-const sigOf = (m) => [m.status, m.text, m.edited ? 1 : 0, JSON.stringify(m.reacts || ''), m.att?.extra, m.att?.has, m.att?.data ? 1 : 0, m.reply, chatUi?.q].join('|');
+const sigOf = (m) => [m.status, m.text, m.edited ? 1 : 0, JSON.stringify(m.reacts || ''), m.att?.extra, m.att?.has, m.att?.data ? 1 : 0, m.reply, m.from, chatUi?.q].join('|');
 function renderMessages() {
   if (!chatUi) return;
   const peer = chatUi.peer, list = ctx.client.state.messages[peer] || [];
@@ -291,6 +297,7 @@ function renderMessages() {
 const STATUS = { sending: '⏳', sent: '✓', delivered: '✓✓', failed: '❗' };
 function msgEl(m, peer) {
   const c = ctx.client, a = m.att; const body = [];
+  if (!m.fromMe && m.from) body.push(h('div', { class: 'who', style: { color: avatarColor(m.from) } }, c.nameOf(m.from)));
   if (m.reply) body.push(h('div', { class: 'quote' }, m.reply));
   if (a) body.push(attEl(m));
   if (m.text) body.push(h('div', { class: 'txt' }, hlNodes(linkify(m.text, openUrl), chatUi?.q)));
@@ -402,7 +409,7 @@ function stopRec(sendIt) {
 function onIncoming(from, msg, reading) {
   const c = ctx.client, s = c.state.settings;
   if (reading || !s.notify) return;
-  native.notify({ title: c.nameOf(from), body: s.preview ? preview(msg) : 'Новое сообщение', chat: from });
+  native.notify({ title: c.nameOf(from), body: s.preview ? preview(msg) : 'Новое сообщение', chat: from });   // в группе preview уже содержит имя автора
   native.attention(true);
 }
 

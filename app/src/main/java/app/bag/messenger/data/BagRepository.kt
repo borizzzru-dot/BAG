@@ -416,7 +416,10 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         )
         ensureContact(from, p.optString("name").ifBlank { from })
         val gMembers = if (group) p.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i).lowercase() } }.orEmpty() else emptyList()
-        if (group && me0 !in gMembers) return   // меня нет в составе группы
+        if (group && me0 !in gMembers) {   // меня исключили (или группа не моя): убираем чат
+            if (_state.value.chats.any { it.id == gid }) mutate { s -> s.copy(messages = s.messages - gid, chats = s.chats.filterNot { it.id == gid }) }
+            return
+        }
         val reading = openChatId == chatId && appInForeground
         var added = false
         mutate { s ->
@@ -448,8 +451,12 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val plain = Crypto.openText(key, aad("vote", from, me, id), m.optString("enc")) ?: return
         val body = runCatching { JSONObject(plain) }.getOrNull() ?: return
         // «x» — расширенные действия поверх канала голосов (старые версии их просто игнорируют)
-        if (body.has("x")) { applyAction(body.optString("gid").takeIf { it.startsWith("g-") } ?: from, from, id, body); return }
-        updateMessage(from, id) { msg -> applyVote(msg, from, body.optInt("opt", -1)) }
+        val gidB = body.optString("gid").takeIf { it.startsWith("g-") }
+        // действия принимаем только от участников группы
+        if (gidB != null && _state.value.chats.find { it.id == gidB }?.members?.contains(from) != true) return
+        if (body.optString("x") == "typing") { if (gidB != null) onGroupTyping(gidB, from); return }
+        if (body.has("x")) { applyAction(gidB ?: from, from, id, body); return }
+        updateMessage(gidB ?: from, id) { msg -> applyVote(msg, from, body.optInt("opt", -1)) }
     }
 
     /** Реакция, правка или удаление. [who] — кто совершил действие, [chat] — в каком чате лежит сообщение. */
@@ -568,6 +575,10 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 )
                 if (peer != me && !peer.startsWith("g-")) ensureContact(peer, nameOf(peer))
                 val gMembers = p.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i).lowercase() } }.orEmpty()
+                if (peer.startsWith("g-") && gMembers.isNotEmpty() && me !in gMembers) {   // я вышел из группы на другом устройстве
+                    mutate { s -> s.copy(messages = s.messages - peer, chats = s.chats.filterNot { it.id == peer }) }
+                    return
+                }
                 mutate { s ->
                     if (s.messages[peer].orEmpty().any { it.id == mid }) return@mutate s
                     val chat = (s.chats.find { it.id == peer } ?: Chat(peer)).let {
@@ -600,6 +611,16 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     fun isMuted(chat: Chat?): Boolean = chat != null && (chat.muted || chat.muteUntil > System.currentTimeMillis())
+
+    private fun groupMembersExceptMe(gid: String): List<String> =
+        _state.value.chats.find { it.id == gid }?.members.orEmpty().filter { it != myId }
+
+    /** В группе «печатает» показываем по id группы; кто именно — в [typingWho]. */
+    val typingWho = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private fun onGroupTyping(gid: String, from: String) {
+        typingWho[gid] = nameOf(from)
+        onTyping(gid)
+    }
 
     private fun onTyping(from: String) {
         _typing.update { it + from }
@@ -729,7 +750,14 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             val body = JSONObject().put("k", "vote").put("peer", chat).put("mid", msgId).put("opt", opt)
             signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid).put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
         }
-        if (chat != me) scope.launch {
+        if (chat.startsWith("g-")) {
+            val body = JSONObject().put("opt", opt).put("gid", chat).toString()
+            groupMembersExceptMe(chat).forEach { to -> scope.launch {
+                val key = ensurePeerKey(to) ?: return@launch
+                signaling.send(JSONObject().put("type", "vote").put("to", to).put("id", msgId)
+                    .put("enc", Crypto.sealText(key, aad("vote", me, to, msgId), body)))
+            } }
+        } else if (chat != me) scope.launch {
             val key = ensurePeerKey(chat) ?: return@launch
             val enc = Crypto.sealText(key, aad("vote", me, chat, msgId), JSONObject().put("opt", opt).toString())
             signaling.send(JSONObject().put("type", "vote").put("to", chat).put("id", msgId).put("enc", enc))
@@ -745,6 +773,64 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         mutate { s -> s.copy(chats = upsertChat(s.chats, Chat(gid, lastTime = System.currentTimeMillis(), title = title.trim().take(40), members = all))) }
         sendMessage(gid, "Группа «${title.trim().take(40)}» создана")
         return gid
+    }
+
+    /** Служебное сообщение группы (состав/название изменились): уходит [recipients] с новым составом [members]. */
+    private fun sendGroupNotice(gid: String, title: String, members: List<String>, recipients: List<String>, text: String, localToo: Boolean = true) {
+        val me = myId ?: return
+        val id = UUID.randomUUID().toString()
+        val time = System.currentTimeMillis()
+        val payload = JSONObject().put("text", text).put("reply", "").put("name", _state.value.profile?.name.orEmpty())
+            .put("gid", gid).put("gt", title).put("gm", JSONArray(members))
+        if (localToo) {
+            val msg = Message(id, gid, true, text, time, MsgStatus.SENT)
+            mutate { s ->
+                val chat = s.chats.find { it.id == gid } ?: return@mutate s
+                s.copy(messages = s.messages + (gid to (s.messages[gid].orEmpty() + msg)), chats = upsertChat(s.chats, chat.copy(title = title, members = members, lastTime = time)))
+            }
+        }
+        recipients.filter { it != me }.distinct().forEach { to -> scope.launch {
+            val key = ensurePeerKey(to) ?: return@launch
+            signaling.send(JSONObject().put("type", "msg").put("to", to).put("id", id)
+                .put("enc", Crypto.sealText(key, aad("msg", me, to, id), payload.toString())))
+        } }
+        keyFor(me)?.let { own ->
+            val sid = "s-$id"
+            val body = JSONObject(payload.toString()).put("k", "msg").put("peer", gid).put("mid", id).put("ts", time)
+            signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid)
+                .put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
+        }
+    }
+
+    private fun myName() = _state.value.profile?.name.orEmpty()
+
+    fun addGroupMembers(gid: String, ids: List<String>) {
+        val chat = _state.value.chats.find { it.id == gid } ?: return
+        val add = ids.map { it.lowercase() }.filter { it !in chat.members }
+        if (add.isEmpty()) return
+        val members = chat.members + add
+        sendGroupNotice(gid, chat.title, members, members, "${myName()} добавил(а): " + add.joinToString { nameOf(it) })
+    }
+
+    fun removeGroupMember(gid: String, id: String) {
+        val chat = _state.value.chats.find { it.id == gid } ?: return
+        if (id !in chat.members || id == myId) return
+        // исключённый тоже получает уведомление: увидев, что его нет в составе, он удалит чат
+        sendGroupNotice(gid, chat.title, chat.members - id, chat.members, "${myName()} исключил(а): ${nameOf(id)}")
+    }
+
+    fun renameGroup(gid: String, title: String) {
+        val chat = _state.value.chats.find { it.id == gid } ?: return
+        val t = title.trim().take(40)
+        if (t.isEmpty() || t == chat.title) return
+        sendGroupNotice(gid, t, chat.members, chat.members, "${myName()} переименовал(а) группу в «$t»")
+    }
+
+    fun leaveGroup(gid: String) {
+        val me = myId ?: return
+        val chat = _state.value.chats.find { it.id == gid } ?: return
+        sendGroupNotice(gid, chat.title, chat.members - me, chat.members - me, "${myName()} вышел(а) из группы", localToo = false)
+        mutate { s -> s.copy(messages = s.messages - gid, chats = s.chats.filterNot { it.id == gid }) }
     }
 
     /** Отправка в группу: каждому участнику отдельно (ключи попарные), плюс копия на мои устройства. */
@@ -866,8 +952,19 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun sendTyping(peer: String) {
         val now = System.currentTimeMillis()
-        if (peer == myId || peer.startsWith("g-") || !_state.value.settings.sendTyping || now - lastTypingSent < 2500) return
+        if (peer == myId || !_state.value.settings.sendTyping || now - lastTypingSent < 2500) return
         lastTypingSent = now
+        if (peer.startsWith("g-")) {
+            val me = myId ?: return
+            val body = JSONObject().put("x", "typing").put("gid", peer).toString()
+            groupMembersExceptMe(peer).forEach { to -> scope.launch {
+                val key = ensurePeerKey(to) ?: return@launch
+                val sid = UUID.randomUUID().toString()
+                signaling.send(JSONObject().put("type", "vote").put("to", to).put("id", sid)
+                    .put("enc", Crypto.sealText(key, aad("vote", me, to, sid), body)))
+            } }
+            return
+        }
         signaling.send(JSONObject().put("type", "typing").put("to", peer))
     }
 
