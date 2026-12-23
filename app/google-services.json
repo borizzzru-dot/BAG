@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1020829115179",
+    "project_id": "bag-8bf06",
+    "storage_bucket": "bag-8bf06.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1020829115179:android:152ca405d98f7c41441b6e",
+        "android_client_info": {
+          "package_name": "app.bag.messenger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAnjm_Lpm9SsIllA_epYpqqLvoqvsGoXhY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
