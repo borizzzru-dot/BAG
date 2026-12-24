@@ -1,14 +1,28 @@
 import { defaultMediaPrefs } from '../core/call.js';
+import { resolveTheme, buildVars } from './themes.js';
 export const ctx = { native: window.native, client: null, calls: null, openChat: null, info: null };
 const KEY = 'bag.prefs';
 const defaults = () => ({ theme: 'auto', fx: 'liquid', ...defaultMediaPrefs() });
-export function loadPrefs() { try { return { ...defaults(), ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return defaults(); } }
+export function loadPrefs() {
+  let p;
+  try { p = { ...defaults(), ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { p = defaults(); }
+  // миграция: до версии 2 видео заполняло окно с обрезкой («увеличено»), а битрейт камеры был 2,5 Мбит/с
+  if (p.vidv !== 2) { p.fit = 'contain'; if (!p.camBps || p.camBps <= 2500000) p.camBps = 4000000; p.vidv = 2; }
+  return p;
+}
 ctx.prefs = loadPrefs();
 export function savePrefs() { try { localStorage.setItem(KEY, JSON.stringify(ctx.prefs)); } catch {} }
+let appliedVars = [];
+/** Тема мгновенно: база (light/dark) и id темы — в атрибутах <html>, палитра — переменными на нём же. */
 export function applyTheme() {
-  const t = ctx.prefs.theme === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : ctx.prefs.theme;
-  document.documentElement.dataset.theme = t;
-  document.documentElement.dataset.fx = ctx.prefs.fx || 'liquid';
+  const root = document.documentElement;
+  const th = resolveTheme(ctx.prefs.theme, matchMedia('(prefers-color-scheme: dark)').matches);
+  root.dataset.theme = th.base; root.dataset.skin = th.id;
+  for (const k of appliedVars) root.style.removeProperty(k);
+  const vars = buildVars(th, ctx.prefs.accent);
+  for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+  appliedVars = Object.keys(vars);
+  root.dataset.fx = ctx.prefs.fx || 'liquid';
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 export function toast(text, ms = 3200) {

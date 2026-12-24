@@ -1,0 +1,44 @@
+/* Темы: значения переменных ставит applyTheme (ctx.js) на <html>; здесь — то, что от них зависит и не выражается переменными. */
+:root{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+
+/* свечение пузырей, кнопок и значков берёт цвет темы (у светлой/тёмной он тот же, что был) */
+:root[data-skin] .chat-i.on{box-shadow:0 6px 16px color-mix(in srgb,var(--out2) 35%,transparent),inset 0 1px 0 rgba(255,255,255,.4)}
+:root[data-skin] .msg.me{box-shadow:0 6px 16px color-mix(in srgb,var(--out2) 30%,transparent),inset 0 1px 0 rgba(255,255,255,.45),inset 0 -2px 6px rgba(0,0,0,.16)}
+:root[data-skin] .btn.primary{box-shadow:0 5px 14px color-mix(in srgb,var(--out2) 35%,transparent),inset 0 1px 0 rgba(255,255,255,.5)}
+:root[data-skin] .badge{box-shadow:0 2px 6px color-mix(in srgb,var(--out2) 40%,transparent)}
+:root[data-skin] .msg.flash{animation:flt 1.8s}
+@keyframes flt{0%,60%{box-shadow:0 0 0 3px var(--accent)}}
+
+/* родные списки <select>, поля и прокрутка следуют базе темы */
+:root[data-skin] select.inp option{background:var(--panel);color:var(--text)}
+:root[data-skin]:not([data-skin=light]):not([data-skin=dark])[data-theme=dark] .inp{background:color-mix(in srgb,var(--panel2) 70%,transparent)}
+:root[data-skin]:not([data-skin=light]):not([data-skin=dark]) .inp{border-color:var(--line)}
+:root[data-skin]:not([data-skin=light]):not([data-skin=dark]) ::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--muted) 45%,transparent);background-clip:padding-box}
+
+/* окно звонка всегда тёмное: панели настроек внутри него не зависят от светлых тем */
+.call .pop{background:rgba(18,22,32,.92);color:#eef2f7;border:1px solid rgba(255,255,255,.18)}
+.call .pop .field>span,.call .pop .hint,.call .pop small{color:#aeb9c9}
+.call .pop .inp{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.28)}
+.call .pop select.inp option{background:#1b2230;color:#fff}
+.call .pop b,.call .pop h3{color:#fff}
+.call{color-scheme:dark}
+
+/* вкладка «Оформление» */
+.themes{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin:10px 0 14px}
+.tcard{border:2px solid transparent;border-radius:16px;padding:6px;background:var(--panel2);cursor:pointer;text-align:left;color:var(--text);transition:transform .12s,border-color .12s}
+.tcard:hover{transform:translateY(-2px)}
+.tcard.on{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 30%,transparent)}
+.tcard:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tcard .tp{height:78px;border-radius:11px;position:relative;overflow:hidden;display:flex;gap:5px;padding:6px;border:1px solid rgba(127,127,127,.25)}
+.tcard .tp .tl{width:32%;border-radius:7px;display:flex;flex-direction:column;gap:4px;padding:5px}
+.tcard .tp .tl i{display:block;height:6px;border-radius:3px}
+.tcard .tp .tr{flex:1;border-radius:7px;display:flex;flex-direction:column;gap:5px;padding:6px;justify-content:flex-end}
+.tcard .tp .tr i{display:block;height:11px;border-radius:7px;width:62%}
+.tcard .tp .tr i.me{align-self:flex-end;width:50%}
+.tcard .tn{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 4px 3px;font-weight:600;font-size:13px}
+.tcard .tn small{color:var(--muted);font-weight:400;font-size:11px}
+.accrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0 12px}
+.accrow .sw2{width:26px;height:26px;border-radius:50%;border:2px solid var(--line);cursor:pointer;padding:0}
+.accrow .sw2.on{border-color:var(--text);box-shadow:0 0 0 2px var(--panel)}
+.accrow input[type=color]{width:38px;height:30px;padding:0;border:1px solid var(--line);border-radius:8px;background:none;cursor:pointer}

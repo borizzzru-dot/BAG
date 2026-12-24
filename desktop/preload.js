@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('native', {
   listScreens: () => ipcRenderer.invoke('screens:list'),
   chooseScreen: (id, audio) => ipcRenderer.invoke('screens:choose', id, audio),
   notify: (o) => ipcRenderer.send('notify', o),
+  popTop: (name, on_) => ipcRenderer.send('pop:top', name, !!on_),
   attention: (on_) => ipcRenderer.send('attention', on_),
   badge: (n, dataUrl) => ipcRenderer.send('badge', n, dataUrl),
   show: () => ipcRenderer.send('show'),

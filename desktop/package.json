@@ -1,7 +1,7 @@
 {
   "name": "bag-desktop",
   "productName": "BAG",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "BAG — мессенджер для Windows: чаты, звонки и показ экрана; один аккаунт с Android",
   "main": "main.js",
   "type": "commonjs",
@@ -10,7 +10,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/crypto.test.js test/search.test.js test/xenc.test.js test/group.test.js test/groupchat.test.js test/integration.test.js",
+    "test": "node --test test/crypto.test.js test/search.test.js test/xenc.test.js test/group.test.js test/groupchat.test.js test/themes.test.js test/integration.test.js",
     "test:ui": "node --test test/ui.test.js",
     "dist": "electron-builder --win nsis portable --x64 --publish never"
   },

@@ -54,6 +54,7 @@ function registerProtocol() {
   });
 }
 
+const camWins = new Map();
 function createWindow() {
   const b = prefs.bounds || {};
   win = new BrowserWindow({
@@ -72,6 +73,14 @@ function createWindow() {
   });
   win.on('focus', () => send('focus', true));
   win.on('blur', () => send('focus', false));
+  // отдельные окна камер: по умолчанию поверх всех окон, переключается из их меню (правая кнопка)
+  win.webContents.on('did-create-window', (w, details) => {
+    const name = details.frameName;
+    if (!/^bag-cam-(remote|local)$/.test(name)) return;
+    camWins.set(name, w);
+    w.setAlwaysOnTop(true, 'screen-saver');
+    w.on('closed', () => camWins.delete(name));
+  });
   win.webContents.setWindowOpenHandler(({ url, frameName }) => {
     // отдельные окна камер во время звонка
     if (url === 'about:blank' && /^bag-cam-(remote|local)$/.test(frameName)) return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, backgroundColor: '#000000', width: 520, height: 340, minWidth: 240, minHeight: 160, title: 'BAG — камера' } };
@@ -141,6 +150,7 @@ function setupIpc() {
     tray?.setToolTip(count > 0 ? `BAG — непрочитанных: ${count}` : 'BAG');
   });
   ipcMain.on('show', showWin);
+  ipcMain.on('pop:top', (_e, name, on) => { const w = camWins.get(String(name)); if (w && !w.isDestroyed()) w.setAlwaysOnTop(!!on, 'screen-saver'); });
   ipcMain.handle('prefs:get', () => ({ closeToTray: prefs.closeToTray, autostart: app.getLoginItemSettings().openAtLogin }));
   ipcMain.handle('prefs:set', (_e, p) => {
     if (typeof p.closeToTray === 'boolean') prefs.closeToTray = p.closeToTray;

@@ -60,12 +60,25 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.ev(`document.querySelector('.call .cbtn[title="Микрофон"]').click()`);
   await a.until(`document.querySelector('.call .cbtn[title="Микрофон"]').classList.contains('off')`);
   // показ экрана со звуком системы с выбором из списка
-  await a.ev(`document.querySelector('.call .cbtn[title="Показать экран"]').click()`);
+  // панель: только нужные кнопки + шестерёнка слева; остальное в её меню; плашки-подложки нет
+  assert.equal(await a.ev(`[...document.querySelectorAll('.call .ctl > button')].map(b=>b.title).join('|')`), 'Ещё|Микрофон|Камера|Чат|Завершить');
+  assert.equal(await a.ev(`getComputedStyle(document.querySelector('.call .ctl'),'::before').display`), 'none');
+  await a.ev(`document.querySelector('.call .cbtn[title="Ещё"]').click()`);
+  await a.until(`!!document.querySelector('.moremenu .mi[title="Показать экран"]')`);
+  // правая кнопка по видео собеседника открывает настройки звука и изображения
+  await a.ev(`document.querySelector('.call .cbtn[title="Ещё"]').click()`);
+  await a.until(`!document.querySelector('.moremenu')`);
+  await a.ev(`document.querySelector('.call video.remote').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:300,clientY:300}))`);
+  await a.until(`!!document.querySelector('.cm') && /Яркость/.test(document.querySelector('.cm').textContent) && /Голос собеседника/.test(document.querySelector('.cm').textContent)`);
+  await a.ev(`(()=>{const r=document.querySelector('.cm input[type=range]');r.value=70;r.dispatchEvent(new Event('input'));})()`);
+  await a.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));document.querySelector('.cm')?.remove();`);
+  await a.ev(`document.querySelector('.call .cbtn[title="Ещё"]').click()`);
+  await a.ev(`document.querySelector('.moremenu .mi[title="Показать экран"]').click()`);
   await a.until(`!!document.querySelector('.shot')`);
   await a.ev(`[...document.querySelectorAll('.dlg .btn.primary')].pop().click()`);
   await a.until(`/Вы показываете экран/.test(document.querySelector('.call .share-badge')?.textContent||'') && getComputedStyle(document.querySelector('.call .share-badge')).display!=='none'`, 20000);
   await b.until(`document.querySelector('.call.sharing-view')`, 15000);
-  await a.ev(`document.querySelector('.call .cbtn[title="Остановить показ экрана"]').click()`);
+  await a.ev(`(document.querySelector('.call .cbtn[title="Ещё"]').click(), document.querySelector('.moremenu .mi[title="Остановить показ экрана"]').click())`);
   await b.until(`!document.querySelector('.call.sharing-view')`, 15000);
   await a.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
   await a.until(`!document.querySelector('.call')`); await b.until(`!document.querySelector('.call')`, 10000);

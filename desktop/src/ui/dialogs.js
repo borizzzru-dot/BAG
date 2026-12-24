@@ -37,7 +37,7 @@ function devSelect(label, items, key, onchange) {
 export async function openSettings(tab = 'profile') {
   const c = ctx.client, st = c.state;
   const pane = h('div', { class: 'pane' });
-  const tabs = [['profile', 'Профиль'], ['devices', 'Устройства'], ['calls', 'Звонки и звук'], ['notify', 'Уведомления'], ['privacy', 'Приватность'], ['diag', 'Диагностика'], ['look', 'Оформление'], ['about', 'О программе']];
+  const tabs = [['profile', 'Профиль'], ['devices', 'Устройства'], ['calls', 'Звонки'], ['video', 'Видеозвонки'], ['audio', 'Аудиозвонки'], ['notify', 'Уведомления'], ['privacy', 'Приватность'], ['diag', 'Диагностика'], ['look', 'Оформление'], ['about', 'О программе']];
   const nav = h('nav');
   let cleanup = null; let m;
   const show = async (t) => {
@@ -47,6 +47,98 @@ export async function openSettings(tab = 'profile') {
   };
   tabs.forEach(([k, l]) => nav.append(h('button', { dataset: { t: k }, onclick: () => show(k) }, l)));
   m = modal('Настройки', h('div', { class: 'set', style: { margin: '0 -20px' } }, nav, pane), { cls: 'lg', onClose: () => cleanup?.() });
+  // части настроек звонков: общие, видео и звук (каждая — своя вкладка)
+  const callParts = async (reg) => {
+      const dev = await deviceLists();
+      const meter = h('i'); let stream = null, raf = 0, ctxA = null;
+      const stopTest = () => { cancelAnimationFrame(raf); stream?.getTracks().forEach((t) => t.stop()); stream = null; try { ctxA?.close(); } catch {} ctxA = null; meter.style.width = '0'; };
+      reg(stopTest);
+      const testBtn = h('button', { class: 'btn', onclick: async () => {
+        if (stream) { stopTest(); testBtn.textContent = 'Проверить микрофон'; return; }
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: ctx.prefs.mic ? { exact: ctx.prefs.mic } : undefined, echoCancellation: ctx.prefs.aec, noiseSuppression: ctx.prefs.ns, autoGainControl: ctx.prefs.agc } });
+          ctxA = new AudioContext(); const an = ctxA.createAnalyser(); an.fftSize = 512; ctxA.createMediaStreamSource(stream).connect(an); const buf = new Uint8Array(an.fftSize);
+          const loop = () => { an.getByteTimeDomainData(buf); let mx = 0; for (const v of buf) mx = Math.max(mx, Math.abs(v - 128)); meter.style.width = Math.min(100, mx / 90 * 100) + '%'; raf = requestAnimationFrame(loop); }; loop();
+          testBtn.textContent = 'Остановить проверку';
+        } catch { toast('Микрофон недоступен. Проверьте разрешения Windows'); }
+      } }, 'Проверить микрофон');
+      const spkTest = h('button', { class: 'btn', onclick: async () => {
+        const a = new AudioContext(); if (ctx.prefs.spk && a.setSinkId) await a.setSinkId(ctx.prefs.spk).catch(() => {});
+        const o = a.createOscillator(), g = a.createGain(); o.frequency.value = 660; g.gain.value = 0.15; o.connect(g).connect(a.destination); o.start(); setTimeout(() => { o.stop(); a.close(); }, 700);
+      } }, 'Проверить динамик');
+      const live = (k) => (v) => { ctx.prefs[k] = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); };
+      const pref = (label, key, opts, num) => h('label', { class: 'field' }, h('span', null, label), h('select', { class: 'inp', onchange: (e) => live(key)(num ? Number(e.target.value) : e.target.value) },
+        opts.map(([v, l]) => h('option', { value: v, selected: String(ctx.prefs[key] ?? '') === String(v) }, l))));
+      const viewSel = (label, who) => h('label', { class: 'field' }, h('span', null, label), h('select', { class: 'inp', onchange: (e) => { ctx.prefs.view = { ...(ctx.prefs.view || {}), [who]: e.target.value }; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); } },
+        [['show', 'В окне звонка'], ['pop', 'В отдельном окне поверх приложений'], ['off', 'Скрыть']].map(([v, l]) => h('option', { value: v, selected: ((ctx.prefs.view || {})[who] || 'show') === v }, l))));
+      const slider = (label, get, set, min, max, step, fmt) => { const out = h('b', null, fmt(get())); return h('label', { class: 'field' }, h('span', null, label + ': ', out), h('input', { type: 'range', min, max, step, value: get(), oninput: (e) => { set(Number(e.target.value)); out.textContent = fmt(Number(e.target.value)); } })); };
+      const vfx = (k) => slider({ b: 'Яркость', c: 'Контраст', s: 'Насыщенность' }[k], () => (ctx.prefs.vfx || {})[k] ?? 100, (v) => { ctx.prefs.vfx = { ...(ctx.prefs.vfx || {}), [k]: v }; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); }, 50, 160, 5, (v) => v + '%');
+    const dev_ = dev;
+    return {
+      audio: [
+        slider('Громкость собеседника', () => ctx.prefs.vol ?? 100, (v) => { ctx.prefs.vol = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); }, 0, 100, 5, (v) => v + '%'),
+        slider('Громкость звука экрана собеседника', () => ctx.prefs.volSys ?? 100, (v) => { ctx.prefs.volSys = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); }, 0, 100, 5, (v) => v + '%'),
+      devSelect('Микрофон', dev.mic, 'mic', (v) => ctx.calls?.s && ctx.calls.switchMic(v).catch(() => toast('Не удалось переключить микрофон'))),
+        devSelect('Динамики / наушники', dev.spk, 'spk', () => window.dispatchEvent(new Event('bag-sink'))),
+        h('div', { class: 'row' }, testBtn, spkTest), h('div', { class: 'meter', style: { margin: '10px 0 4px' } }, meter),
+        h('h3', null, 'Обработка голоса'),
+        setrow('Подавление эха', 'Встроенное в Chromium (WebRTC AEC3). Не даёт собеседнику слышать самого себя', sw(ctx.prefs.aec, live('aec'))),
+        setrow('Шумоподавление', 'WebRTC Noise Suppression: клавиатура, вентилятор, фон', sw(ctx.prefs.ns, live('ns'))),
+        setrow('Автоусиление микрофона', 'Выравнивает громкость голоса', sw(ctx.prefs.agc, live('agc'))),
+        h('p', { class: 'hint' }, 'Изменения применяются к следующему звонку. Лучшее качество без эха — в наушниках.'),
+        (() => {
+          const nameEl = h('small', null, ctx.prefs.ringName ? 'Файл: ' + ctx.prefs.ringName : 'Стандартная мелодия');
+          const inp = h('input', { type: 'file', accept: 'audio/*', style: 'display:none', onchange: async (e) => {
+            const f = e.target.files[0]; if (!f) return;
+            if (f.size > 2.5 * 1024 * 1024) { toast('Файл больше 2,5 МБ — выберите короче'); return; }
+            const url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+            if (!CallManager.setRing(url)) { toast('Не удалось сохранить файл'); return; }
+            ctx.prefs.ringName = f.name; savePrefs(); nameEl.textContent = 'Файл: ' + f.name;
+          } });
+          return h('div', { class: 'setrow' }, h('div', null, 'Своя мелодия вызова', nameEl), h('div', { class: 'row-btns' },
+            inp, h('button', { class: 'btn', onclick: () => inp.click() }, 'Выбрать файл'),
+            h('button', { class: 'btn', onclick: () => ctx.calls.previewRing() }, 'Прослушать'),
+            h('button', { class: 'btn', onclick: () => { CallManager.setRing(''); ctx.prefs.ringName = ''; savePrefs(); nameEl.textContent = 'Стандартная мелодия'; ctx.calls.stopPreview(); } }, 'Сбросить')));
+        })(),
+        h('label', { class: 'field' }, h('span', null, 'Громкость мелодии вызова'), h('input', { type: 'range', min: 0, max: 100, value: ctx.prefs.ringVol ?? 100, oninput: (e) => live('ringVol')(Number(e.target.value)) })),
+        h('label', { class: 'field' }, h('span', null, 'Качество звука компьютера при показе экрана'), h('select', { class: 'inp', onchange: (e) => live('shareAudioBps')(Number(e.target.value)) }, [[64000, '64 кбит/с'], [128000, '128 кбит/с'], [192000, '192 кбит/с (по умолчанию)'], [256000, '256 кбит/с']].map(([v, l]) => h('option', { value: v, selected: Number(ctx.prefs.shareAudioBps) === v }, l)))),
+        setrow('«Нажми и говори»', 'Микрофон работает, только пока удерживается пробел во время звонка', sw(!!ctx.prefs.ptt, live('ptt'))),
+],
+      video: [
+        h('p', { class: 'hint' }, 'Правый щелчок мыши по видео прямо в звонке открывает те же настройки быстро: масштаб, яркость, отдельное окно поверх приложений.'),
+        pref('Масштаб видео', 'fit', [['contain', 'Вписать целиком (без обрезки)'], ['cover', 'Заполнить окно (с обрезкой краёв)']]),
+        setrow('Камера на весь угол обзора', 'Сбрасывать цифровое приближение камеры, чтобы кадр был полным (если камера умеет масштабирование)', sw(ctx.prefs.camWide !== false, live('camWide'))),
+        pref('Если связь плохая', 'degr', [['balanced', 'Баланс чёткости и плавности'], ['maintain-resolution', 'Сохранять чёткость (реже кадры)'], ['maintain-framerate', 'Сохранять плавность (мягче картинка)']]),
+        viewSel('Камера собеседника', 'remote'), viewSel('Моя камера', 'local'),
+        pref('Размер моего окна', 'pipSize', [['S', 'Маленький'], ['M', 'Средний'], ['L', 'Большой']]),
+        pref('Положение моего окна', 'pipCorner', [['br', 'Справа внизу'], ['bl', 'Слева внизу'], ['tr', 'Справа вверху'], ['tl', 'Слева вверху']]),
+        h('h3', null, 'Изображение'), vfx('b'), vfx('c'), vfx('s'),
+        h('button', { class: 'btn', onclick: () => { ctx.prefs.vfx = {}; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); toast('Сброшено — откройте раздел снова'); } }, 'Сбросить яркость, контраст и насыщенность'),
+        devSelect('Камера', dev.cam, 'cam', (v) => ctx.calls?.s && ctx.calls.switchCam(v)),
+        h('h3', null, 'Камера и управление'),
+        h('label', { class: 'field' }, h('span', null, 'Качество камеры'), h('select', { class: 'inp', onchange: (e) => live('camRes')(e.target.value) }, [['360', '360p'], ['720', '720p'], ['1080', '1080p']].map(([v, l]) => h('option', { value: v, selected: String(ctx.prefs.camRes) === v }, l)))),
+        h('label', { class: 'field' }, h('span', null, 'Кадры камеры'), h('select', { class: 'inp', onchange: (e) => live('camFps')(Number(e.target.value)) }, [15, 24, 30].map((v) => h('option', { value: v, selected: Number(ctx.prefs.camFps) === v }, v + ' к/с')))),
+        setrow('Зеркало для своей камеры', 'Своё изображение отражается, как в зеркале (собеседник видит без отражения)', sw(ctx.prefs.mirror !== false, live('mirror'))),
+        h('label', { class: 'field' }, h('span', null, 'Потолок битрейта камеры'), h('select', { class: 'inp', onchange: (e) => live('camBps')(Number(e.target.value)) }, [[500000, '0,5 Мбит/с (экономия)'], [1500000, '1,5 Мбит/с'], [2500000, '2,5 Мбит/с (по умолчанию)'], [4000000, '4 Мбит/с'], [6000000, '6 Мбит/с (максимум)']].map(([v, l]) => h('option', { value: v, selected: Number(ctx.prefs.camBps) === v }, l)))),
+        h('h3', null, 'Показ экрана'),
+        h('label', { class: 'field' }, h('span', null, 'Качество'), h('select', { class: 'inp', onchange: (e) => live('shareRes')(e.target.value) }, [['720', '720p'], ['1080', '1080p'], ['native', 'Исходное разрешение']].map(([v, l]) => h('option', { value: v, selected: ctx.prefs.shareRes === v }, l)))),
+        h('label', { class: 'field' }, h('span', null, 'Частота кадров'), h('select', { class: 'inp', onchange: (e) => live('shareFps')(Number(e.target.value)) }, [15, 30, 60].map((v) => h('option', { value: v, selected: Number(ctx.prefs.shareFps) === v }, v + ' к/с')))),
+        setrow('Передавать звук компьютера', 'Системный звук без звука самого звонка (через WASAPI loopback)', sw(ctx.prefs.shareAudio, live('shareAudio'))),
+],
+      general: [
+        h('h3', null, 'Поведение звонков'),
+        setrow('Автоответ контактам', 'Принимать входящие звонки контактов сам (камера не включается)', sw(!!ctx.prefs.autoAnswer, live('autoAnswer'))),
+        setrow('Выводить окно вперёд', 'При входящем звонке показывать BAG поверх других окон', sw(ctx.prefs.front !== false, live('front'))),
+        setrow('Всегда записывать разговоры', 'Запись начинается сразу после соединения и сохраняется файлом по окончании', sw(!!ctx.prefs.autoRec, live('autoRec'))),
+        h('label', { class: 'field' }, h('span', null, 'Чат во время звонка'), h('select', { class: 'inp', onchange: (e) => live('callChat')(e.target.value) }, [['side', 'Сбоку (кнопка в панели звонка)'], ['off', 'Отключить']].map(([v, l]) => h('option', { value: v, selected: (ctx.prefs.callChat || 'side') === v }, l)))),
+        setrow('Звонки от не-контактов', 'Выключите, чтобы принимать звонки только от людей из контактов', sw(ctx.prefs.strangers !== false, live('strangers'))),
+        setrow('Записывать своё видео', 'В записи звонка своя камера показывается маленьким окном рядом с собеседником', sw(ctx.prefs.recSelf !== false, live('recSelf'))),
+        h('h3', null, 'Шифрование кадров'),
+        h('label', { class: 'field' }, h('span', null, 'Дополнительное шифрование видео и звука'), h('select', { class: 'inp', onchange: (e) => live('xenc')(e.target.value) }, [['auto', 'Если собеседник поддерживает (BAG для Windows)'], ['required', 'Обязательно: без него звонок не начнётся'], ['off', 'Выключено']].map(([v, l]) => h('option', { value: v, selected: (ctx.prefs.xenc || 'auto') === v }, l)))),
+        h('p', { class: 'hint' }, 'Каждый кадр шифруется ключом, известным только участникам звонка (AES-256-GCM поверх обычного шифрования WebRTC). Работает между копиями BAG для Windows; Android такое шифрование пока не поддерживает.'),
+],
+    };
+  };
   const panes = {
     async profile(p) {
       const name = h('input', { class: 'inp', value: st.profile.name, maxLength: 40 });
@@ -76,71 +168,15 @@ export async function openSettings(tab = 'profile') {
       p.append(h('p', { class: 'hint' }, 'До 5 устройств на аккаунт. Сообщения и контакты видны на всех.'), list, h('div', { style: { marginTop: '14px' } }, gen), codeBox);
     },
     async calls(p, reg) {
-      const dev = await deviceLists();
-      const meter = h('i'); let stream = null, raf = 0, ctxA = null;
-      const stopTest = () => { cancelAnimationFrame(raf); stream?.getTracks().forEach((t) => t.stop()); stream = null; try { ctxA?.close(); } catch {} ctxA = null; meter.style.width = '0'; };
-      reg(stopTest);
-      const testBtn = h('button', { class: 'btn', onclick: async () => {
-        if (stream) { stopTest(); testBtn.textContent = 'Проверить микрофон'; return; }
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: ctx.prefs.mic ? { exact: ctx.prefs.mic } : undefined, echoCancellation: ctx.prefs.aec, noiseSuppression: ctx.prefs.ns, autoGainControl: ctx.prefs.agc } });
-          ctxA = new AudioContext(); const an = ctxA.createAnalyser(); an.fftSize = 512; ctxA.createMediaStreamSource(stream).connect(an); const buf = new Uint8Array(an.fftSize);
-          const loop = () => { an.getByteTimeDomainData(buf); let mx = 0; for (const v of buf) mx = Math.max(mx, Math.abs(v - 128)); meter.style.width = Math.min(100, mx / 90 * 100) + '%'; raf = requestAnimationFrame(loop); }; loop();
-          testBtn.textContent = 'Остановить проверку';
-        } catch { toast('Микрофон недоступен. Проверьте разрешения Windows'); }
-      } }, 'Проверить микрофон');
-      const spkTest = h('button', { class: 'btn', onclick: async () => {
-        const a = new AudioContext(); if (ctx.prefs.spk && a.setSinkId) await a.setSinkId(ctx.prefs.spk).catch(() => {});
-        const o = a.createOscillator(), g = a.createGain(); o.frequency.value = 660; g.gain.value = 0.15; o.connect(g).connect(a.destination); o.start(); setTimeout(() => { o.stop(); a.close(); }, 700);
-      } }, 'Проверить динамик');
-      const live = (k) => (v) => { ctx.prefs[k] = v; savePrefs(); };
-      p.append(devSelect('Микрофон', dev.mic, 'mic', (v) => ctx.calls?.s && ctx.calls.switchMic(v).catch(() => toast('Не удалось переключить микрофон'))),
-        devSelect('Динамики / наушники', dev.spk, 'spk', () => window.dispatchEvent(new Event('bag-sink'))),
-        devSelect('Камера', dev.cam, 'cam', (v) => ctx.calls?.s && ctx.calls.switchCam(v)),
-        h('div', { class: 'row' }, testBtn, spkTest), h('div', { class: 'meter', style: { margin: '10px 0 4px' } }, meter),
-        h('h3', null, 'Обработка голоса'),
-        setrow('Подавление эха', 'Встроенное в Chromium (WebRTC AEC3). Не даёт собеседнику слышать самого себя', sw(ctx.prefs.aec, live('aec'))),
-        setrow('Шумоподавление', 'WebRTC Noise Suppression: клавиатура, вентилятор, фон', sw(ctx.prefs.ns, live('ns'))),
-        setrow('Автоусиление микрофона', 'Выравнивает громкость голоса', sw(ctx.prefs.agc, live('agc'))),
-        h('p', { class: 'hint' }, 'Изменения применяются к следующему звонку. Лучшее качество без эха — в наушниках.'),
-        h('h3', null, 'Поведение звонков'),
-        setrow('Автоответ контактам', 'Принимать входящие звонки контактов сам (камера не включается)', sw(!!ctx.prefs.autoAnswer, live('autoAnswer'))),
-        setrow('Выводить окно вперёд', 'При входящем звонке показывать BAG поверх других окон', sw(ctx.prefs.front !== false, live('front'))),
-        setrow('Всегда записывать разговоры', 'Запись начинается сразу после соединения и сохраняется файлом по окончании', sw(!!ctx.prefs.autoRec, live('autoRec'))),
-        h('label', { class: 'field' }, h('span', null, 'Чат во время звонка'), h('select', { class: 'inp', onchange: (e) => live('callChat')(e.target.value) }, [['side', 'Сбоку (кнопка в панели звонка)'], ['off', 'Отключить']].map(([v, l]) => h('option', { value: v, selected: (ctx.prefs.callChat || 'side') === v }, l)))),
-        setrow('Звонки от не-контактов', 'Выключите, чтобы принимать звонки только от людей из контактов', sw(ctx.prefs.strangers !== false, live('strangers'))),
-        setrow('Записывать своё видео', 'В записи звонка своя камера показывается маленьким окном рядом с собеседником', sw(ctx.prefs.recSelf !== false, live('recSelf'))),
-        (() => {
-          const nameEl = h('small', null, ctx.prefs.ringName ? 'Файл: ' + ctx.prefs.ringName : 'Стандартная мелодия');
-          const inp = h('input', { type: 'file', accept: 'audio/*', style: 'display:none', onchange: async (e) => {
-            const f = e.target.files[0]; if (!f) return;
-            if (f.size > 2.5 * 1024 * 1024) { toast('Файл больше 2,5 МБ — выберите короче'); return; }
-            const url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
-            if (!CallManager.setRing(url)) { toast('Не удалось сохранить файл'); return; }
-            ctx.prefs.ringName = f.name; savePrefs(); nameEl.textContent = 'Файл: ' + f.name;
-          } });
-          return h('div', { class: 'setrow' }, h('div', null, 'Своя мелодия вызова', nameEl), h('div', { class: 'row-btns' },
-            inp, h('button', { class: 'btn', onclick: () => inp.click() }, 'Выбрать файл'),
-            h('button', { class: 'btn', onclick: () => ctx.calls.previewRing() }, 'Прослушать'),
-            h('button', { class: 'btn', onclick: () => { CallManager.setRing(''); ctx.prefs.ringName = ''; savePrefs(); nameEl.textContent = 'Стандартная мелодия'; ctx.calls.stopPreview(); } }, 'Сбросить')));
-        })(),
-        h('label', { class: 'field' }, h('span', null, 'Громкость мелодии вызова'), h('input', { type: 'range', min: 0, max: 100, value: ctx.prefs.ringVol ?? 100, oninput: (e) => live('ringVol')(Number(e.target.value)) })),
-        h('h3', null, 'Битрейт'),
-        h('label', { class: 'field' }, h('span', null, 'Потолок битрейта камеры'), h('select', { class: 'inp', onchange: (e) => live('camBps')(Number(e.target.value)) }, [[500000, '0,5 Мбит/с (экономия)'], [1500000, '1,5 Мбит/с'], [2500000, '2,5 Мбит/с (по умолчанию)'], [4000000, '4 Мбит/с'], [6000000, '6 Мбит/с (максимум)']].map(([v, l]) => h('option', { value: v, selected: Number(ctx.prefs.camBps) === v }, l)))),
-        h('label', { class: 'field' }, h('span', null, 'Качество звука компьютера при показе экрана'), h('select', { class: 'inp', onchange: (e) => live('shareAudioBps')(Number(e.target.value)) }, [[64000, '64 кбит/с'], [128000, '128 кбит/с'], [192000, '192 кбит/с (по умолчанию)'], [256000, '256 кбит/с']].map(([v, l]) => h('option', { value: v, selected: Number(ctx.prefs.shareAudioBps) === v }, l)))),
-        h('h3', null, 'Шифрование кадров'),
-        h('label', { class: 'field' }, h('span', null, 'Дополнительное шифрование видео и звука'), h('select', { class: 'inp', onchange: (e) => live('xenc')(e.target.value) }, [['auto', 'Если собеседник поддерживает (BAG для Windows)'], ['required', 'Обязательно: без него звонок не начнётся'], ['off', 'Выключено']].map(([v, l]) => h('option', { value: v, selected: (ctx.prefs.xenc || 'auto') === v }, l)))),
-        h('p', { class: 'hint' }, 'Каждый кадр шифруется ключом, известным только участникам звонка (AES-256-GCM поверх обычного шифрования WebRTC). Работает между копиями BAG для Windows; Android такое шифрование пока не поддерживает.'),
-        h('h3', null, 'Камера и управление'),
-        h('label', { class: 'field' }, h('span', null, 'Качество камеры'), h('select', { class: 'inp', onchange: (e) => live('camRes')(e.target.value) }, [['360', '360p'], ['720', '720p'], ['1080', '1080p']].map(([v, l]) => h('option', { value: v, selected: String(ctx.prefs.camRes) === v }, l)))),
-        h('label', { class: 'field' }, h('span', null, 'Кадры камеры'), h('select', { class: 'inp', onchange: (e) => live('camFps')(Number(e.target.value)) }, [15, 24, 30].map((v) => h('option', { value: v, selected: Number(ctx.prefs.camFps) === v }, v + ' к/с')))),
-        setrow('Зеркало для своей камеры', 'Своё изображение отражается, как в зеркале (собеседник видит без отражения)', sw(ctx.prefs.mirror !== false, live('mirror'))),
-        setrow('«Нажми и говори»', 'Микрофон работает, только пока удерживается пробел во время звонка', sw(!!ctx.prefs.ptt, live('ptt'))),
-        h('h3', null, 'Показ экрана'),
-        h('label', { class: 'field' }, h('span', null, 'Качество'), h('select', { class: 'inp', onchange: (e) => live('shareRes')(e.target.value) }, [['720', '720p'], ['1080', '1080p'], ['native', 'Исходное разрешение']].map(([v, l]) => h('option', { value: v, selected: ctx.prefs.shareRes === v }, l)))),
-        h('label', { class: 'field' }, h('span', null, 'Частота кадров'), h('select', { class: 'inp', onchange: (e) => live('shareFps')(Number(e.target.value)) }, [15, 30, 60].map((v) => h('option', { value: v, selected: Number(ctx.prefs.shareFps) === v }, v + ' к/с')))),
-        setrow('Передавать звук компьютера', 'Системный звук без звука самого звонка (через WASAPI loopback)', sw(ctx.prefs.shareAudio, live('shareAudio'))));
+      const P = await callParts(reg);
+      p.append(h('p', { class: 'hint' }, 'Подробные параметры звонков вынесены в отдельные разделы:'),
+        h('div', { class: 'row', style: { gap: '10px', margin: '6px 0 14px', flexWrap: 'wrap' } },
+          h('button', { class: 'btn primary', onclick: () => show('video') }, '🎥 Настройки видеозвонков'),
+          h('button', { class: 'btn primary', onclick: () => show('audio') }, '🎧 Настройки аудиозвонков')),
+        ...P.general);
     },
+    async video(p, reg) { const P = await callParts(reg); p.append(h('h3', null, 'Видеозвонки'), ...P.video); },
+    async audio(p, reg) { const P = await callParts(reg); p.append(h('h3', null, 'Аудиозвонки'), ...P.audio); },
     async notify(p) {
       const pr = await ctx.native.prefsGet();
       p.append(setrow('Уведомления о сообщениях', null, sw(st.settings.notify, (v) => { st.settings.notify = v; c.changed(); })),
@@ -155,8 +191,37 @@ export async function openSettings(tab = 'profile') {
         h('p', { class: 'hint' }, 'Закрытый ключ хранится на этом компьютере в зашифрованном виде (Windows DPAPI: расшифровать может только ваша учётная запись Windows). История переписки лежит в профиле приложения без отдельного шифрования.'));
     },
     async look(p) {
-      p.append(h('label', { class: 'field' }, h('span', null, 'Эффекты'), h('select', { class: 'inp', onchange: (e) => { ctx.prefs.fx = e.target.value; savePrefs(); applyTheme(); } }, [['liquid', 'Жидкое стекло (с преломлением)'], ['frosted', 'Матовое стекло (легче для слабых ПК)'], ['off', 'Без эффектов']].map(([v, l]) => h('option', { value: v, selected: (ctx.prefs.fx || 'liquid') === v }, l)))), h('p', { class: 'hint' }, 'Если интерфейс тормозит, выберите «Матовое стекло» или «Без эффектов».'));
-      p.append(h('label', { class: 'field' }, h('span', null, 'Тема'), h('select', { class: 'inp', onchange: (e) => { ctx.prefs.theme = e.target.value; savePrefs(); applyTheme(); } }, [['auto', 'Как в системе'], ['light', 'Светлая'], ['dark', 'Тёмная']].map(([v, l]) => h('option', { value: v, selected: ctx.prefs.theme === v }, l)))));
+      const { THEMES, buildVars, resolveTheme, ACCENT_PRESETS } = await import('./themes.js');
+      const osDark = () => matchMedia('(prefers-color-scheme: dark)').matches;
+      const cards = h('div', { class: 'themes' });
+      const preview = (th) => {   // миниатюра в цветах темы: боковая панель, чат, пузыри
+        const v = { '--bg': th.base === 'dark' ? '#0f1419' : '#f4f6f9', '--panel': th.base === 'dark' ? '#171e26' : '#ffffff', '--panel2': th.base === 'dark' ? '#1f2833' : '#eef1f5', '--muted': th.base === 'dark' ? '#8a99aa' : '#6b7a8c', '--out1': '#62aefd', '--out2': '#2f7df0', '--in': th.base === 'dark' ? '#202a35' : '#ffffff', ...buildVars(th) };
+        return h('div', { class: 'tp', style: { background: v['--bg'] } },
+          h('div', { class: 'tl', style: { background: v['--panel'] } }, h('i', { style: { background: v['--out2'], width: '80%' } }), h('i', { style: { background: v['--muted'], width: '60%', opacity: '.5' } }), h('i', { style: { background: v['--muted'], width: '70%', opacity: '.5' } })),
+          h('div', { class: 'tr', style: { background: v['--panel2'] } }, h('i', { style: { background: v['--panel'] } }), h('i', { class: 'me', style: { background: `linear-gradient(135deg,${v['--out1']},${v['--out2']})` } })));
+      };
+      const draw = () => {
+        clear(cards);
+        const cur = ctx.prefs.theme || 'auto';
+        const entries = [{ id: 'auto', name: 'Как в системе', sub: 'авто', th: resolveTheme('auto', osDark()) }, ...THEMES.map((th) => ({ id: th.id, name: th.name, sub: th.base === 'dark' ? 'тёмная' : 'светлая', th }))];
+        for (const e of entries) cards.append(h('button', { class: 'tcard' + (cur === e.id ? ' on' : ''), title: e.name, onclick: () => { ctx.prefs.theme = e.id; savePrefs(); applyTheme(); draw(); } },
+          preview(e.th), h('div', { class: 'tn' }, e.name, h('small', null, e.sub))));
+      };
+      draw();
+      const acc = h('div', { class: 'accrow' });
+      const drawAcc = () => {
+        clear(acc);
+        const cur = ctx.prefs.accent || '';
+        acc.append(h('button', { class: 'sw2' + (!cur ? ' on' : ''), title: 'Цвет акцента из темы', style: { background: 'conic-gradient(#ef5350,#ffca28,#66bb6a,#42a5f5,#ab47bc,#ef5350)' }, onclick: () => { delete ctx.prefs.accent; savePrefs(); applyTheme(); drawAcc(); } }));
+        for (const c of ACCENT_PRESETS) acc.append(h('button', { class: 'sw2' + (cur === c ? ' on' : ''), title: c, style: { background: c }, onclick: () => { ctx.prefs.accent = c; savePrefs(); applyTheme(); drawAcc(); } }));
+        acc.append(h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(cur) ? cur : '#2f80ed', title: 'Свой цвет', oninput: (e) => { ctx.prefs.accent = e.target.value; savePrefs(); applyTheme(); }, onchange: () => drawAcc() }));
+      };
+      drawAcc();
+      p.append(h('h3', null, 'Тема'), cards, h('h3', null, 'Цвет акцента'), acc,
+        h('p', { class: 'hint' }, 'Цвет влияет на свои сообщения, кнопки и выделение; контрастность подбирается автоматически. Окно звонка всегда тёмное.'),
+        h('h3', null, 'Эффекты'),
+        h('label', { class: 'field' }, h('span', null, 'Стекло'), h('select', { class: 'inp', onchange: (e) => { ctx.prefs.fx = e.target.value; savePrefs(); applyTheme(); } }, [['liquid', 'Жидкое стекло (с преломлением)'], ['frosted', 'Матовое стекло (легче для слабых ПК)'], ['off', 'Без эффектов']].map(([v, l]) => h('option', { value: v, selected: (ctx.prefs.fx || 'liquid') === v }, l)))),
+        h('p', { class: 'hint' }, 'Если интерфейс тормозит, выберите «Матовое стекло» или «Без эффектов».'));
     },
     async diag(p, reg) {
       const { diagLines, diagClear, dlog } = await import('./diag.js');

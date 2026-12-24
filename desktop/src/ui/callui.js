@@ -11,19 +11,21 @@ export function initCallUI() {
   const calls = ctx.calls, c = ctx.client;
   // каждая входящая звуковая дорожка (голос, звук компьютера собеседника) играет в своём элементе — Chromium иначе воспроизводит только первую
   const auds = new Map();
-  els.setVolume = () => auds.forEach((a) => { a.volume = (ctx.prefs.vol ?? 100) / 100; });
+  const volOf = (a) => ((a.dataset.k === 'sys' ? ctx.prefs.volSys : ctx.prefs.vol) ?? 100) / 100;
+  els.setVolume = () => auds.forEach((a) => { a.volume = volOf(a); });
+  window.addEventListener('bag-prefs', () => { els.setVolume(); if (overlay) refreshVideos(); });
   const applySink = () => { const id = ctx.prefs.spk; auds.forEach((a) => a.setSinkId && a.setSinkId(id || '').catch(() => {})); };
   window.addEventListener('bag-sink', applySink);
   const syncAudio = (st) => {
     const live = st.getAudioTracks();
     for (const t of live) if (!auds.has(t.id)) {
-      const a = h('audio', { autoplay: true }); a.srcObject = new MediaStream([t]); document.body.append(a); auds.set(t.id, a);
-      a.volume = (ctx.prefs.vol ?? 100) / 100; if (ctx.prefs.spk && a.setSinkId) a.setSinkId(ctx.prefs.spk).catch(() => {});
+      const a = h('audio', { autoplay: true }); a.dataset.k = auds.size ? 'sys' : 'voice'; a.srcObject = new MediaStream([t]); document.body.append(a); auds.set(t.id, a);
+      a.volume = volOf(a); if (ctx.prefs.spk && a.setSinkId) a.setSinkId(ctx.prefs.spk).catch(() => {});
       a.play().catch(() => {}); dlog('звонок', 'входящая звуковая дорожка ' + (auds.size));
     }
     for (const [id, a] of auds) if (!live.some((t) => t.id === id)) { a.remove(); auds.delete(id); }
   };
-  els.audio = { get volume() { return 1; }, set volume(v) { auds.forEach((a) => { a.volume = v; }); } };
+  els.audio = { get volume() { return 1; }, set volume(v) { auds.forEach((a) => { if (a.dataset.k !== 'sys') a.volume = v; }); } };
 
   calls.on('log', (t) => dlog('звонок', t));
   c.on('state', () => chatPane?._draw?.());
@@ -47,7 +49,7 @@ export function initCallUI() {
     ctx.native.attention(false);
   });
   calls.on('session', render);
-  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && overlay && !popEl && !document.fullscreenElement) minimize(true); });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && overlay && !popEl && !moreBox && !openMenu && !document.fullscreenElement) minimize(true); });
   // «нажми и говори»: пока удерживается пробел (вне полей ввода)
   const typing = (e) => e.target?.matches?.('input, textarea, select') || document.querySelector('.dlg');
   window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.repeat && overlay && ctx.prefs.ptt && !typing(e)) { e.preventDefault(); calls.setTalking(true); els.ptt?.classList.add('talk'); } });
@@ -61,7 +63,7 @@ function refreshVideos() {
   const vm = ctx.prefs.view || {}, rMode = vm.remote || 'show', lMode = vm.local || 'show';
   const swapped = overlay.classList.contains('swapped');
   overlay.dataset.pip = ctx.prefs.pipSize || 'M'; overlay.dataset.corner = ctx.prefs.pipCorner || 'br';
-  overlay.classList.toggle('fit-contain', ctx.prefs.fit === 'contain');
+  overlay.classList.toggle('fit-cover', ctx.prefs.fit === 'cover');
   const big = els.remote, small = els.local;
   const remoteAll = hasV ? st : null;
   const ls = calls.localStream(); const hasLocal = !s.sharing && ls.getVideoTracks().some((t) => t.readyState === 'live') && s.camOn;
@@ -71,6 +73,8 @@ function refreshVideos() {
   const bigSrc = swapped ? localSrc : remoteSrc, smallSrc = swapped ? remoteSrc : localSrc;
   if (big.srcObject !== bigSrc) big.srcObject = bigSrc; if (small.srcObject !== smallSrc) small.srcObject = smallSrc;
   const mir = ctx.prefs.mirror !== false;
+  const fx = vfxCss(); big.style.filter = fx; small.style.filter = fx;
+  fitPip();
   big.classList.toggle('noflip', !swapped); big.style.transform = swapped && mir ? 'scaleX(-1)' : '';
   small.classList.toggle('noflip', swapped || !mir);
   els.who.style.display = bigSrc ? 'none' : 'grid';
@@ -81,6 +85,129 @@ function refreshVideos() {
   [big, small].forEach((v) => v.srcObject && v.play().catch(() => {}));
   overlay.classList.toggle('sharing-view', !!s.peerSharing && !swapped);
   updatePops();
+}
+
+function vfxCss() {
+  const v = ctx.prefs.vfx || {}, f = [];
+  if (v.b != null && v.b !== 100) f.push(`brightness(${v.b / 100})`);
+  if (v.c != null && v.c !== 100) f.push(`contrast(${v.c / 100})`);
+  if (v.s != null && v.s !== 100) f.push(`saturate(${v.s / 100})`);
+  if (v.sharp) { ensureSharp(); f.push('url(#bag-sharp)'); }
+  return f.join(' ');
+}
+function ensureSharp() {
+  if (document.getElementById('bag-sharp')) return;
+  const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg');
+  s.setAttribute('width', '0'); s.setAttribute('height', '0'); s.style.position = 'absolute';
+  s.innerHTML = '<filter id="bag-sharp" color-interpolation-filters="sRGB"><feConvolveMatrix order="3" preserveAlpha="true" kernelMatrix="0 -0.5 0 -0.5 3 -0.5 0 -0.5 0"/></filter>';
+  document.body.append(s);
+}
+/** Окошко «себя» повторяет пропорции реального кадра, чтобы ничего не обрезалось. */
+function fitPip() {
+  const v = els.local; if (!v || !els.pip) return;
+  if (v.videoWidth && v.videoHeight) els.pip.style.aspectRatio = v.videoWidth + '/' + v.videoHeight;
+}
+const setPref = (k, v) => { ctx.prefs[k] = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); };
+const setFx = (k, v) => { ctx.prefs.vfx = { ...(ctx.prefs.vfx || {}), [k]: v }; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); };
+
+// ---------- контекстное меню (правая кнопка) ----------
+const MENU_CSS = `.cm{position:fixed;z-index:2147483000;min-width:250px;max-width:320px;padding:6px;border-radius:14px;background:rgba(18,22,32,.96);color:#fff;border:1px solid rgba(255,255,255,.22);box-shadow:0 14px 40px rgba(0,0,0,.55);font:13px/1.35 "Segoe UI",system-ui,sans-serif;user-select:none}
+.cm .h{padding:6px 10px 4px;font-size:11px;letter-spacing:.5px;text-transform:uppercase;opacity:.6}
+.cm button{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:7px 10px;border:0;border-radius:9px;background:none;color:#fff;font:inherit;cursor:pointer}
+.cm button:hover{background:rgba(255,255,255,.14)}
+.cm button .ck{width:16px;text-align:center;opacity:.95}
+.cm .sl{padding:5px 10px 7px}.cm .sl div{display:flex;justify-content:space-between;margin-bottom:3px}.cm .sl input{width:100%;accent-color:#4f9dff}
+.cm hr{border:0;border-top:1px solid rgba(255,255,255,.14);margin:5px 4px}`;
+function menuCss(doc) { if (doc.getElementById('bag-cm-css')) return; const s = doc.createElement('style'); s.id = 'bag-cm-css'; s.textContent = MENU_CSS; doc.head.append(s); }
+let openMenu = null;
+function closeMenu() { if (openMenu) { openMenu.remove(); openMenu = null; } }
+/** items: {head}|{sep}|{label,check?,fn}|{label,slider:{min,max,step,get,set,fmt}} */
+function cmenu(doc, x, y, items) {
+  closeMenu(); menuCss(doc);
+  const m = doc.createElement('div'); m.className = 'cm';
+  const el = (tag, cls, txt) => { const e = doc.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+  for (const it of items) {
+    if (!it) continue;
+    if (it.sep) { m.append(doc.createElement('hr')); continue; }
+    if (it.head) { m.append(el('div', 'h', it.head)); continue; }
+    if (it.slider) {
+      const s = it.slider, box = el('div', 'sl'), top = el('div'), val = el('b', null, s.fmt(s.get()));
+      top.append(el('span', null, it.label), val);
+      const inp = doc.createElement('input'); inp.type = 'range'; inp.min = s.min; inp.max = s.max; inp.step = s.step; inp.value = s.get();
+      inp.addEventListener('input', () => { s.set(Number(inp.value)); val.textContent = s.fmt(Number(inp.value)); });
+      box.append(top, inp); m.append(box); continue;
+    }
+    const b = el('button'); b.append(el('span', 'ck', it.check === undefined ? '' : it.check ? '✓' : ''), el('span', null, it.label));
+    b.addEventListener('click', () => { closeMenu(); it.fn?.(); });
+    m.append(b);
+  }
+  doc.body.append(m);
+  const W = doc.defaultView.innerWidth, H = doc.defaultView.innerHeight, r = m.getBoundingClientRect();
+  m.style.left = Math.max(4, Math.min(x, W - r.width - 4)) + 'px'; m.style.top = Math.max(4, Math.min(y, H - r.height - 4)) + 'px';
+  openMenu = m;
+  const off = (e) => { if (!m.contains(e.target)) { closeMenu(); } };
+  setTimeout(() => { doc.addEventListener('mousedown', off, { once: true, capture: true }); doc.addEventListener('keydown', (e) => e.key === 'Escape' && closeMenu(), { once: true }); }, 0);
+  return m;
+}
+const fx = (k, label) => ({ label, slider: { min: 50, max: 160, step: 5, get: () => (ctx.prefs.vfx || {})[k] ?? 100, set: (v) => setFx(k, v), fmt: (v) => v + '%' } });
+const imageItems = () => [
+  { head: 'Изображение' }, fx('b', 'Яркость'), fx('c', 'Контраст'), fx('s', 'Насыщенность'),
+  { label: 'Повысить резкость', check: !!(ctx.prefs.vfx || {}).sharp, fn: () => setFx('sharp', !(ctx.prefs.vfx || {}).sharp) },
+  { label: 'Сбросить изображение', fn: () => { ctx.prefs.vfx = {}; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); } },
+];
+const fitItems = () => [
+  { label: 'Вписать целиком (без обрезки)', check: ctx.prefs.fit !== 'cover', fn: () => setPref('fit', 'contain') },
+  { label: 'Заполнить окно (с обрезкой)', check: ctx.prefs.fit === 'cover', fn: () => setPref('fit', 'cover') },
+];
+const volItems = () => [
+  { head: 'Звук' },
+  { label: 'Голос собеседника', slider: { min: 0, max: 100, step: 5, get: () => ctx.prefs.vol ?? 100, set: (v) => setPref('vol', v), fmt: (v) => v + '%' } },
+  { label: 'Звук экрана собеседника', slider: { min: 0, max: 100, step: 5, get: () => ctx.prefs.volSys ?? 100, set: (v) => setPref('volSys', v), fmt: (v) => v + '%' } },
+];
+const remoteMenu = (e) => {
+  e.preventDefault();
+  const s = ctx.calls.s; if (!s) return;
+  cmenu(document, e.clientX, e.clientY, [
+    { head: s.peerSharing ? 'Экран собеседника' : 'Собеседник' }, ...volItems(), { sep: true },
+    { head: 'Масштаб' }, ...fitItems(), { sep: true }, ...imageItems(), { sep: true },
+    { label: 'В отдельном окне поверх приложений', fn: () => setView('remote', 'pop') },
+    { label: 'Сохранить снимок', fn: snapshot },
+  ]);
+};
+const localMenu = (e) => {
+  e.preventDefault(); e.stopPropagation();
+  cmenu(document, e.clientX, e.clientY, [
+    { head: 'Моя камера' },
+    { label: 'Отзеркалить своё изображение', check: ctx.prefs.mirror !== false, fn: () => setPref('mirror', ctx.prefs.mirror === false) },
+    { label: 'Поменять местами с собеседником', fn: () => { overlay.classList.toggle('swapped'); refreshVideos(); } },
+    { sep: true }, { head: 'Размер окошка' },
+    ...[['S', 'Маленькое'], ['M', 'Среднее'], ['L', 'Большое']].map(([k, l]) => ({ label: l, check: (ctx.prefs.pipSize || 'M') === k, fn: () => setPref('pipSize', k) })),
+    { head: 'Положение' },
+    ...[['tl', 'Слева вверху'], ['tr', 'Справа вверху'], ['bl', 'Слева внизу'], ['br', 'Справа внизу']].map(([k, l]) => ({ label: l, check: (ctx.prefs.pipCorner || 'br') === k, fn: () => setPref('pipCorner', k) })),
+    { sep: true }, ...imageItems(), { sep: true },
+    { label: 'В отдельном окне поверх приложений', fn: () => setView('local', 'pop') },
+    { label: 'Скрыть своё окошко', fn: () => setView('local', 'off') },
+  ]);
+};
+/** Меню отдельного окна камеры (правая кнопка внутри самого окна). */
+function popMenu(who, w) {
+  return (e) => {
+    e.preventDefault();
+    const on = ctx.prefs.popTop?.[who] !== false;
+    cmenu(w.document, e.clientX, e.clientY, [
+      { head: who === 'remote' ? 'Камера собеседника' : 'Моя камера' },
+      { label: 'Поверх всех окон', check: on, fn: () => { ctx.prefs.popTop = { ...(ctx.prefs.popTop || {}), [who]: !on }; savePrefs(); ctx.native.popTop('bag-cam-' + who, !on); } },
+      who === 'local' ? { label: 'Отзеркалить', check: ctx.prefs.mirror !== false, fn: () => setPref('mirror', ctx.prefs.mirror === false) } : null,
+      { label: 'Вписать целиком', check: ctx.prefs.fit !== 'cover', fn: () => setPref('fit', ctx.prefs.fit === 'cover' ? 'contain' : 'cover') },
+      who === 'remote' ? { sep: true } : null,
+      ...(who === 'remote' ? volItems() : []),
+      { sep: true }, ...imageItems(), { sep: true },
+      { head: 'Размер окна' },
+      ...[[320, 200, 'Маленькое'], [520, 340, 'Среднее'], [800, 520, 'Большое']].map(([a, b, l]) => ({ label: l, fn: () => { try { w.resizeTo(a, b); } catch {} } })),
+      { sep: true },
+      { label: 'Вернуть в окно звонка', fn: () => setView(who, 'show') },
+    ]);
+  };
 }
 
 // ---------- отдельные окна камер ----------
@@ -99,6 +226,8 @@ function openPop(who) {
   const v = w.document.createElement('video'); v.autoplay = true; v.muted = true; v.playsInline = true;
   v.style.cssText = 'width:100vw;height:100vh;object-fit:contain;background:#000' + (who === 'local' && ctx.prefs.mirror !== false ? ';transform:scaleX(-1)' : '');
   w.document.body.append(v); w._v = v; pops[who] = w;
+  w.document.addEventListener('contextmenu', popMenu(who, w));
+  ctx.native.popTop('bag-cam-' + who, ctx.prefs.popTop?.[who] !== false);
 }
 function closePop(who) { const w = pops[who]; delete pops[who]; if (w && !w.closed) { try { w.close(); } catch {} } }
 function updatePops() {
@@ -106,6 +235,8 @@ function updatePops() {
     const w = pops[who];
     if (w.closed) { delete pops[who]; if ((ctx.prefs.view || {})[who] === 'pop') { ctx.prefs.view = { ...ctx.prefs.view, [who]: 'show' }; savePrefs(); setTimeout(refreshVideos, 0); } continue; }
     const src = els.srcs?.[who] || null;
+    w._v.style.filter = vfxCss(); w._v.style.objectFit = ctx.prefs.fit === 'cover' ? 'cover' : 'contain';
+    w._v.style.transform = who === 'local' && ctx.prefs.mirror !== false ? 'scaleX(-1)' : '';
     if (w._v.srcObject !== src) { w._v.srcObject = src; if (src) w._v.play().catch(() => {}); }
   }
   // режим «отдельное окно» выбран, а окна нет (после перезапуска) — открываем снова
@@ -180,22 +311,32 @@ function build(s) {
   els.shareBadge = h('div', { class: 'share-badge' }, '● Вы показываете экран');
   els.mic = ctlBtn('mic', 'Микрофон', () => calls.toggleMic());
   els.cam = ctlBtn('video', 'Камера', () => calls.toggleCam().catch(() => toast('Камера недоступна')));
-  els.share = ctlBtn('screen', 'Показать экран', onShare);
-  els.settings = ctlBtn('gear', 'Устройства', togglePop);
-  els.viewB = h('button', { class: 'cbtn', title: 'Вид камер', onclick: toggleViewPanel }, '🎥');
   els.chatB = h('button', { class: 'cbtn chatb', title: 'Чат', onclick: toggleChat }, '💬');
-  els.vol = h('button', { class: 'cbtn', title: 'Громкость', onclick: toggleVol }, '🔊');
-  els.rec = h('button', { class: 'cbtn', title: 'Записать звонок', onclick: toggleRec }, '⏺');
-  els.snap = h('button', { class: 'cbtn', title: 'Снимок экрана звонка', onclick: snapshot }, '📷');
-  els.stat = h('button', { class: 'cbtn', title: 'Качество связи', onclick: toggleStats }, '📶');
-  els.full = h('button', { class: 'cbtn', title: 'Во весь экран', onclick: () => { if (document.fullscreenElement) document.exitFullscreen(); else overlay.requestFullscreen().catch(() => {}); } }, '⛶');
+  els.more = ctlBtn('gear', 'Ещё', toggleMore, 'more');
+  // остальные действия — в меню шестерёнки слева от кнопок
+  const mi = (key, icon, label, fn) => { const b = h('button', { class: 'mi', title: label, onclick: () => { closeMore(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, label)); els[key] = b; return b; };
+  els.menuItems = [
+    mi('share', '🖥', 'Показать экран', onShare),
+    mi('vol', '🔊', 'Громкость и звук', () => { const r = els.more.getBoundingClientRect(); cmenu(document, r.left, Math.max(8, r.top - 190), volItems()); }),
+    mi('rec', '⏺', 'Записать звонок', toggleRec),
+    mi('snap', '📷', 'Снимок экрана звонка', snapshot),
+    mi('stat', '📶', 'Качество связи', toggleStats),
+    mi('full', '⛶', 'Во весь экран', () => { if (document.fullscreenElement) document.exitFullscreen(); else overlay.requestFullscreen().catch(() => {}); }),
+    mi('viewB', '🎥', 'Вид камер и окон', toggleViewPanel),
+    mi('settings', '🎙', 'Устройства (микрофон, динамики, камера)', togglePop),
+    mi('imgB', '🎨', 'Изображение: яркость, контраст, масштаб', () => { const r = els.more.getBoundingClientRect(); cmenu(document, r.left, Math.max(8, r.top - 330), [...imageItems(), { sep: true }, { head: 'Масштаб' }, ...fitItems()]); }),
+  ];
   els.ptt = h('div', { class: 'pttbadge', style: { display: 'none' } }, 'Удерживайте пробел, чтобы говорить');
   const hang = ctlBtn('hang', 'Завершить', () => calls.hangUp(), 'hang');
   const minb = h('button', { class: 'ibtn', style: { color: '#fff' }, title: 'Свернуть (Esc)', onclick: () => minimize(true) }, ico('min'));
   overlay = h('div', { class: 'call' },
     h('div', { class: 'top' }, h('div', null, els.title, els.sub), minb),
     h('div', { class: 'stage' }, remote, els.who, els.pip, els.shareBadge, els.ptt),
-    h('div', { class: 'ctl' }, els.mic, els.cam, els.share, els.vol, els.rec, els.snap, els.stat, els.full, els.viewB, ctx.prefs.callChat === 'off' ? null : els.chatB, els.settings, hang));
+    h('div', { class: 'ctl' }, els.more, els.mic, els.cam, ctx.prefs.callChat === 'off' ? null : els.chatB, hang));
+  remote.addEventListener('contextmenu', remoteMenu);
+  els.pip.addEventListener('contextmenu', localMenu);
+  els.who.addEventListener('contextmenu', remoteMenu); els.who.style.pointerEvents = 'auto';
+  [remote, local].forEach((v) => { v.addEventListener('loadedmetadata', fitPip); v.addEventListener('resize', fitPip); });
   // приближение чужого экрана колесом, перемещение — перетаскиванием, сброс — двойным щелчком
   let z = 1, ox = 0, oy = 0, drag = null;
   const tf = () => { remote.style.transform = overlay.classList.contains('swapped') ? 'scaleX(-1)' : `translate(${ox}px,${oy}px) scale(${z})`; };
@@ -209,12 +350,19 @@ function build(s) {
 }
 
 // ---------- громкость, запись, снимок, качество ----------
-let rec = null, statBox = null, statT = null, volBox = null;
-function toggleVol() {
-  if (volBox) { volBox.remove(); volBox = null; return; }
-  const inp = h('input', { type: 'range', min: 0, max: 100, value: ctx.prefs.vol ?? 100, oninput: (e) => { ctx.prefs.vol = Number(e.target.value); savePrefs(); els.audio.volume = ctx.prefs.vol / 100; } });
-  volBox = h('div', { class: 'pop volpop' }, h('b', null, 'Громкость собеседника'), inp);
-  overlay.querySelector('.stage').append(volBox);
+let rec = null, statBox = null, statT = null, volBox = null, moreBox = null;
+function closeMore() { moreBox?.remove(); moreBox = null; }
+function toggleMore() {
+  if (moreBox) { closeMore(); return; }
+  const s = ctx.calls.s;
+  els.share.style.display = s?.phase === 'active' ? '' : 'none';
+  const r = els.more.getBoundingClientRect();
+  moreBox = h('div', { class: 'moremenu' }, els.menuItems);
+  overlay.append(moreBox);
+  moreBox.style.left = Math.max(8, r.left) + 'px';
+  moreBox.style.bottom = (innerHeight - r.top + 10) + 'px';
+  const off = (e) => { if (!moreBox || moreBox.contains(e.target) || els.more.contains(e.target)) return; closeMore(); document.removeEventListener('mousedown', off, true); };
+  setTimeout(() => document.addEventListener('mousedown', off, true), 0);
 }
 const stamp = () => new Date().toLocaleString('sv').replace(/[: ]/g, '-');
 function toggleRec() {
@@ -244,11 +392,11 @@ function toggleRec() {
     const mr = new MediaRecorder(vt ? stream : new MediaStream(dest.stream.getAudioTracks()), vt && mime ? { mimeType: mime } : undefined), chunks = [];
     mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     mr.onstop = async () => {
-      rec = null; stopMix?.(); ac.close().catch(() => {}); els.rec?.classList.remove('share-on');
+      rec = null; stopMix?.(); ac.close().catch(() => {}); els.rec?.classList.remove('share-on'); els.rec?.querySelector('.lb') && (els.rec.querySelector('.lb').textContent = 'Записать звонок');
       const blob = new Blob(chunks, { type: vt ? 'video/webm' : 'audio/webm' });
       if (blob.size && await ctx.native.saveFile('BAG-звонок-' + stamp() + (vt ? '.webm' : '.weba'), await blob.arrayBuffer())) toast('Запись сохранена');
     };
-    mr.start(1000); rec = { mr }; els.rec.classList.add('share-on'); toast('Запись звонка началась. Нажмите ещё раз, чтобы остановить и сохранить');
+    mr.start(1000); rec = { mr }; els.rec.classList.add('share-on'); els.rec.querySelector('.lb').textContent = 'Остановить запись'; toast('Запись звонка началась. Нажмите ещё раз, чтобы остановить и сохранить');
   } catch (e) { console.error(e); toast('Не удалось начать запись'); }
 }
 async function snapshot() {
@@ -271,7 +419,7 @@ function toggleStats() {
   };
   tick(); statT = setInterval(tick, 1000);
 }
-function cleanupExtras() { els.recDone = false; closeAllPops(); chatPane = null; viewBox = null; chatUnread = 0; if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
+function cleanupExtras() { closeMore(); closeMenu(); els.recDone = false; closeAllPops(); chatPane = null; viewBox = null; chatUnread = 0; if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
 
 function minimize(on) {
   overlay?.classList.toggle('min', on);
@@ -292,7 +440,8 @@ function update(s) {
   els.status.textContent = s.phase === 'ringing' ? 'Вызываем…' : s.phase === 'connecting' ? 'Соединяем…' : s.peerSharing ? '' : 'Нет видео';
   els.mic.className = 'cbtn ' + (s.micOn ? 'on' : 'off'); els.mic.replaceChildren(ico(s.micOn ? 'mic' : 'micOff'));
   els.cam.className = 'cbtn ' + (s.camOn ? 'on' : 'off'); els.cam.replaceChildren(ico(s.camOn ? 'video' : 'videoOff'));
-  els.share.className = 'cbtn ' + (s.sharing ? 'share-on' : ''); els.share.title = s.sharing ? 'Остановить показ экрана' : 'Показать экран';
+  els.share.className = 'mi' + (s.sharing ? ' share-on' : ''); els.share.title = s.sharing ? 'Остановить показ экрана' : 'Показать экран';
+  els.share.querySelector('.lb').textContent = els.share.title;
   els.share.style.display = s.phase === 'active' ? '' : 'none';
   els.shareBadge.style.display = s.sharing ? 'block' : 'none';
   els.shareBadge.textContent = '● Вы показываете экран' + (s.shareAudio ? ' со звуком' : '');

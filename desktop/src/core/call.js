@@ -8,7 +8,7 @@ const RING_MS = 45000, CONNECT_MS = 30000;
 // потолки битрейта показа экрана — как в Android
 const SHARE_BPS = { 720: [2_500_000, 3_500_000], 1080: [4_000_000, 6_000_000], native: [6_000_000, 9_000_000] };
 
-export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100, camBps: 2500000, shareAudioBps: 192000, ringVol: 100, autoAnswer: false, front: true, autoRec: false, callChat: 'side', xenc: 'auto', view: { remote: 'show', local: 'show' }, pipSize: 'M', pipCorner: 'br', fit: 'cover', strangers: true, recSelf: true, ringName: '' });
+export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100, camBps: 4000000, degr: 'balanced', camWide: true, volSys: 100, vfx: {}, vidv: 2, shareAudioBps: 192000, ringVol: 100, autoAnswer: false, front: true, autoRec: false, callChat: 'side', xenc: 'auto', view: { remote: 'show', local: 'show' }, pipSize: 'M', pipCorner: 'br', fit: 'contain', strangers: true, recSelf: true, ringName: '' });
 
 export class CallManager extends Emitter {
   /** @param client BagClient  @param getPrefs () => defaultMediaPrefs()-подобный объект  @param env окружение (для тестов): {mediaDevices, RTCPeerConnection, AudioContext, native} */
@@ -56,12 +56,22 @@ export class CallManager extends Emitter {
     }
   }
   async #getCam() {
-    const p = this.getPrefs();
-    try { return (await this.env.mediaDevices.getUserMedia({ video: { deviceId: p.cam ? { exact: p.cam } : undefined, width: { ideal: CAM_RES[p.camRes]?.[0] || 1280 }, height: { ideal: CAM_RES[p.camRes]?.[1] || 720 }, frameRate: { ideal: Number(p.camFps) || 30, max: Number(p.camFps) || 30 } } })).getVideoTracks()[0]; }
-    catch (e) {
-      if (e?.name === 'OverconstrainedError') { try { return (await this.env.mediaDevices.getUserMedia({ video: true })).getVideoTracks()[0]; } catch {} }
-      return null;
+    const p = this.getPrefs(), md = this.env.mediaDevices;
+    const [w, hh] = CAM_RES[p.camRes] || CAM_RES[720], fps = Number(p.camFps) || 30;
+    // resizeMode:'none' — Chromium не обрезает и не масштабирует кадр программно (иначе картинка «увеличена» и мутная)
+    const mk = (extra) => ({ deviceId: p.cam ? { exact: p.cam } : undefined, width: { ideal: w }, height: { ideal: hh }, frameRate: { ideal: fps, max: fps }, resizeMode: { ideal: 'none' }, ...extra });
+    let track = null;
+    for (const c of [mk({}), { ...mk({}), resizeMode: undefined }, { deviceId: p.cam ? { exact: p.cam } : undefined }, true]) {
+      try { track = (await md.getUserMedia({ video: c })).getVideoTracks()[0]; if (track) break; }
+      catch (e) { if (e?.name !== 'OverconstrainedError' && e?.name !== 'TypeError') return null; }
     }
+    if (!track) return null;
+    try { track.contentHint = 'motion'; } catch {}
+    // камеры с цифровым масштабом (UVC zoom) могут помнить приближение — возвращаем на минимум, то есть на весь угол обзора
+    if (p.camWide !== false) {
+      try { const z = track.getCapabilities?.().zoom; if (z) await track.applyConstraints({ advanced: [{ zoom: z.min }] }); } catch {}
+    }
+    return track;
   }
 
   #createPc() {
@@ -169,7 +179,7 @@ export class CallManager extends Emitter {
       if (!this.s) { this.#stopLocal(); return; }
       const pc = this.#createPc();
       pc.addTrack(this.mic, this.localStream());
-      if (this.cam) pc.addTrack(this.cam, this.localStream());
+      if (this.cam) { pc.addTrack(this.cam, this.localStream()); this.localStream().addTrack(this.cam); }
       else if (video) pc.addTransceiver('video', { direction: 'recvonly' });
       this.#xHook();
       this.#tune();
@@ -203,6 +213,7 @@ export class CallManager extends Emitter {
         if (kind === 'audio' && this.mic) { t.sender.replaceTrack(this.mic); t.direction = 'sendrecv'; t.sender.setStreams(this.localStream()); }
         else if (kind === 'video') { if (this.cam) { t.sender.replaceTrack(this.cam); t.direction = 'sendrecv'; t.sender.setStreams(this.localStream()); } else t.direction = 'recvonly'; }
       }
+      if (this.cam && !this.localStream().getVideoTracks().includes(this.cam)) this.localStream().addTrack(this.cam);
       for (const c of this.pendingIce.splice(0)) { try { await pc.addIceCandidate(c); } catch {} }
       this.#xHook();
       this.#tune();
@@ -370,7 +381,8 @@ export class CallManager extends Emitter {
     const pr = sender.getParameters(); if (!pr.encodings?.length) pr.encodings = [{}];
     const [lo, hi] = SHARE_BPS[p.shareRes] || SHARE_BPS[1080];
     pr.encodings[0].maxBitrate = sharing ? (Number(p.shareFps) > 30 ? hi : lo) : (Number(p.camBps) || 2_500_000);
-    pr.degradationPreference = sharing ? 'maintain-resolution' : 'balanced';
+    pr.degradationPreference = sharing ? 'maintain-resolution' : (['balanced', 'maintain-resolution', 'maintain-framerate'].includes(p.degr) ? p.degr : 'balanced');
+    pr.encodings[0].scaleResolutionDownBy = 1;
     pr.encodings[0].networkPriority = 'high';
     sender.setParameters(pr).catch(() => {});
   }
