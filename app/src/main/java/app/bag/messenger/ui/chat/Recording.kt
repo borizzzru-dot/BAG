@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.data.Attachment
 import kotlinx.coroutines.delay
 import java.io.File
@@ -224,6 +226,26 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit) {
     LaunchedEffect(playing) {
         while (playing) { pos = player[0]?.currentPosition ?: 0; delay(200) }
     }
+    val appCtx = LocalContext.current
+    LaunchedEffect(Unit) { app.bag.messenger.data.Transcriber.load(appCtx) }
+    val tKey = a.path?.let { app.bag.messenger.data.Transcriber.key(it) }
+    val texts by app.bag.messenger.data.Transcriber.texts.collectAsStateWithLifecycle()
+    val busy by app.bag.messenger.data.Transcriber.busy.collectAsStateWithLifecycle()
+    val dl by app.bag.messenger.data.Transcriber.download.collectAsStateWithLifecycle()
+    var askModel by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        app.bag.messenger.data.Transcriber.errors.collect { android.widget.Toast.makeText(appCtx, it, android.widget.Toast.LENGTH_LONG).show() }
+    }
+    val transcript = tKey?.let { texts[it] }
+    val working = tKey != null && tKey in busy
+    if (askModel) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { askModel = false },
+        title = { Text("Расшифровка голосовых") },
+        text = { Text("Текст распознаётся на самом телефоне, звук никуда не отправляется. Один раз нужно скачать языковую модель (около ${app.bag.messenger.data.Transcriber.MODEL_MB} МБ). Лучше по Wi‑Fi.") },
+        confirmButton = { androidx.compose.material3.TextButton({ askModel = false; a.path?.let { app.bag.messenger.data.Transcriber.request(appCtx, it) } }) { Text("Скачать и расшифровать") } },
+        dismissButton = { androidx.compose.material3.TextButton({ askModel = false }) { Text("Отмена") } },
+    )
+    Column {
     Row(Modifier.clickable {
         val f = a.path?.let { File(it) }?.takeIf { it.exists() }
         if (f == null) { onMissing(); return@clickable }
@@ -248,5 +270,28 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit) {
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
+    }
+    if (a.path != null && File(a.path).exists()) {
+        if (transcript != null) {
+            Text(transcript, Modifier.padding(top = 6.dp).widthIn(max = 240.dp), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "Скрыть расшифровку", Modifier.clickable { app.bag.messenger.data.Transcriber.clear(appCtx, a.path) }.padding(top = 2.dp),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
+            )
+        } else if (working) {
+            Text(
+                if (dl != null) "Скачиваю модель: $dl%" else "Расшифровываю…", Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                "Aa Расшифровать",
+                Modifier.clickable {
+                    if (app.bag.messenger.data.Transcriber.modelReady(appCtx)) app.bag.messenger.data.Transcriber.request(appCtx, a.path) else askModel = true
+                }.padding(top = 4.dp),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
     }
 }

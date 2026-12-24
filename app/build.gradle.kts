@@ -77,6 +77,8 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
     implementation(libs.okhttp)
+    implementation("net.java.dev.jna:jna:5.13.0@aar")
+    implementation("com.alphacephei:vosk-android:0.3.47")
     implementation(libs.webrtc)
     implementation(libs.haze)
     implementation(libs.backdrop)
