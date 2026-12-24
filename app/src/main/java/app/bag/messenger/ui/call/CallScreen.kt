@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
@@ -154,7 +155,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         if (videoShown || (swap && localShown)) {
             val bigTrack = if (swap) local else remote
             // кадры фронтальной камеры WebRTC уже отзеркалены в самом потоке: повторное отзеркаливание делало превью «наоборот»
-            val bigMirror = if (swap) cfg.vidMirrorSelf else cfg.vidMirrorRemote
+            val bigMirror = if (swap) cfg.vidMirrorSelf else (cfg.vidMirrorRemote && !s.peerSharing)
             key(swap, epoch) {
                 if (!swap && s.peerSharing && remoteAspect > 0f) {
                     // экран собеседника показываем целиком; щипок — приближение, двойной тап — сброс
@@ -171,7 +172,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                                     pan = Offset((pan.x + p.x).coerceIn(-mx, mx), (pan.y + p.y).coerceIn(-my, my))
                                 }
                             }
-                            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = 1f; pan = Offset.Zero }) },
+                            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = 1f; pan = Offset.Zero }, onTap = { controls = !controls; gear = false }) },
                         contentAlignment = Alignment.Center,
                     ) {
                         VideoView(
@@ -195,8 +196,8 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         }
         if (shareDialog) ShareDialog(onStart = { shareDialog = false; actions.shareScreen() }, onDismiss = { shareDialog = false })
         if (s.sharing) Text(
-            if (s.shareAudio) "● Вы показываете экран со звуком" else "● Вы показываете экран", Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp)
-                .background(Color(0xFFE5484D), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 4.dp),
+            if (s.shareAudio) "● Вы показываете экран со звуком" else "● Вы показываете экран", Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 16.dp, top = 64.dp).widthIn(max = 210.dp)
+                .background(Color(0xFFE5484D), RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 4.dp),
             color = Color.White, style = MaterialTheme.typography.labelMedium,
         )
         // маленькое окно: своё видео (или собеседник, если окна поменяли местами)
@@ -218,7 +219,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                         }
                     },
             ) {
-                key(swap, epoch) { VideoView(if (swap) remote else local, calls.eglBase, mirror = if (swap) cfg.vidMirrorRemote else cfg.vidMirrorSelf, Modifier.fillMaxSize()) }
+                key(swap, epoch) { VideoView(if (swap) remote else local, calls.eglBase, mirror = if (swap) (cfg.vidMirrorRemote && !s.peerSharing) else cfg.vidMirrorSelf, Modifier.fillMaxSize()) }
             }
         }
         androidx.compose.animation.AnimatedVisibility(
@@ -317,6 +318,7 @@ fun VideoView(track: VideoTrack?, egl: EglBase, mirror: Boolean, modifier: Modif
     AndroidView(
         factory = { c -> TextureVideoView(c).apply { start(egl.eglBaseContext, mirror); onFrameSize = onSize }.also { view.value = it } },
         modifier = modifier,
+        update = { it.setMirror(mirror); it.onFrameSize = onSize },
         onRelease = { it.stop() },
     )
     androidx.compose.runtime.LaunchedEffect(mirror, view.value) { view.value?.setMirror(mirror) }

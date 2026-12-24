@@ -17,6 +17,7 @@ import java.util.concurrent.CountDownLatch
 class TextureVideoView(context: Context) : TextureView(context), VideoSink, TextureView.SurfaceTextureListener {
     private val renderer = EglRenderer("bag-video-" + System.identityHashCode(this))
     private var started = false
+    private var wantMirror = false
     private var lastW = 0
     private var lastH = 0
 
@@ -32,10 +33,11 @@ class TextureVideoView(context: Context) : TextureView(context), VideoSink, Text
         if (started) return
         started = true
         renderer.init(egl, EglBase.CONFIG_PLAIN, GlRectDrawer())
+        wantMirror = mirror
         renderer.setMirror(mirror)
     }
 
-    fun setMirror(m: Boolean) { if (started) renderer.setMirror(m) }
+    fun setMirror(m: Boolean) { wantMirror = m; if (started) renderer.setMirror(m) }
 
     fun stop() {
         if (!started) return
@@ -62,7 +64,7 @@ class TextureVideoView(context: Context) : TextureView(context), VideoSink, Text
     }
 
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-        if (started) renderer.createEglSurface(st)
+        if (started) { renderer.createEglSurface(st); renderer.setMirror(wantMirror) }
     }
 
     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}

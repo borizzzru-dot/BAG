@@ -379,7 +379,6 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                     m.micMuted = !s.micOn
                     if (!s.micOn) audioTrack?.setEnabled(true)
                     mixer = m; mixerRef = m; withAudio = true
-                    swapAudioProcessing(voiceMode = false)
                     // через несколько секунд проверяем, идёт ли звук, и честно говорим, если нет
                     scope.launch {
                         delay(7000)
@@ -434,7 +433,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val hadMixer = mixer != null
         runCatching { mixer?.stop() }
         mixer = null
-        if (hadMixer && refreshService) swapAudioProcessing(voiceMode = true)
+        
         runCatching { screenCapturer?.stopCapture() }
         runCatching { screenTrack?.dispose() }
         runCatching { screenSource?.dispose() }
