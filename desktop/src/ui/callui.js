@@ -3,6 +3,7 @@ import { ico } from './icons.js';
 import { ctx, toast, savePrefs } from './ctx.js';
 import { pickScreen } from './dialogs.js';
 import { dlog } from './diag.js';
+import { fmtWhen } from './later.js';
 
 let overlay = null, incoming = null, timer = null, popEl = null;
 const els = {};
@@ -303,7 +304,13 @@ function render(s) {
   const c = ctx.client;
   if (s.incoming && s.phase === 'ringing') {
     overlay?.remove(); overlay = null; incoming?.remove();
-    incoming = h('div', { class: 'incoming' }, h('div', { class: 'row' }, avatar(s.peer, c.nameOf(s.peer), 48), h('div', null, h('b', null, c.nameOf(s.peer)), h('div', { class: 'hint' }, s.video ? 'Входящий видеозвонок…' : 'Входящий звонок…'))),
+    const known = c.state.contacts.some((x) => x.id === s.peer);
+    const hist = c.state.messages[s.peer] || [];
+    const stranger = known ? null : h('div', { class: 'stranger' },
+      h('b', null, 'Нет в ваших контактах'), h('div', { class: 'hint sel' }, 'ID: @' + s.peer),
+      h('div', { class: 'hint' }, hist.length ? `Раньше: сообщений ${hist.length}, первое — ${fmtWhen(hist[0].time)}` : 'Раньше не писал(а) вам'),
+      h('button', { class: 'btn', onclick: () => { c.ensureContact(s.peer, s.peer); c.state.chats[s.peer] ||= { unread: 0, lastTime: 0 }; c.changed(); c.lookup?.(s.peer); toast('Добавлен в контакты'); render(ctx.calls.s); } }, 'Добавить в контакты'));
+    incoming = h('div', { class: 'incoming' }, h('div', { class: 'row' }, avatar(s.peer, c.nameOf(s.peer), 48), h('div', null, h('b', null, c.nameOf(s.peer)), h('div', { class: 'hint' }, s.video ? 'Входящий видеозвонок…' : 'Входящий звонок…'))), stranger,
       h('div', { class: 'row' }, h('button', { class: 'btn danger', onclick: () => ctx.calls.decline() }, 'Отклонить'), h('button', { class: 'btn primary', onclick: () => { ctx.calls.accept(); ctx.native.show(); } }, s.video ? 'Ответить (видео)' : 'Ответить')));
     document.body.append(incoming); return;
   }

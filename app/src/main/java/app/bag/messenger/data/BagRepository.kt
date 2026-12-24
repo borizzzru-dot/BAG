@@ -723,6 +723,16 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         return withTimeoutOrNull(6000) { d.await() }.also { lookups.remove(key) }
     }
 
+    /** Что известно о звонящем: подсказка на экране входящего звонка от не-контакта. */
+    data class CallerContext(val inContacts: Boolean, val messages: Int, val firstContact: Long, val callsBefore: Int)
+    fun callerContext(id: String): CallerContext {
+        val st = _state.value
+        val msgs = st.messages[id].orEmpty()
+        val calls = st.calls.filter { it.peerId == id }
+        val first = (msgs.map { it.time } + calls.map { it.time }).minOrNull() ?: 0L
+        return CallerContext(st.contacts.any { it.id == id }, msgs.size, first, calls.size)
+    }
+
     fun addContact(id: String, name: String) {
         ensureContact(id.lowercase(), name)
         mutate { s -> if (s.chats.any { it.id == id }) s else s.copy(chats = s.chats + Chat(id.lowercase())) }

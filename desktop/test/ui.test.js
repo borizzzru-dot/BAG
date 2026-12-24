@@ -155,3 +155,16 @@ test('папки чатов: создание, «В папку…», фильт�
   await a.until(`![...document.querySelectorAll('.fchip')].some(x=>x.textContent==='Работа')`);
   assert.equal(await a.ev(`document.querySelectorAll('.chat-i').length>=1`), true);
 });
+
+test('входящий звонок от незнакомого: карточка «Нет в ваших контактах» и добавление в контакты', async () => {
+  const [a] = apps;
+  await a.ev(`(()=>{const c=__bag.calls;c.s={incoming:true,phase:'ringing',peer:'zz_stranger',video:false};c.emit('session',c.s);})()`);
+  await a.until(`!!document.querySelector('.incoming .stranger')`);
+  const txt = await a.ev(`document.querySelector('.incoming .stranger').textContent`);
+  assert.ok(txt.includes('Нет в ваших контактах') && txt.includes('@zz_stranger') && txt.includes('Раньше не писал'), txt);
+  await a.ev(`document.querySelector('.incoming .stranger .btn').click()`);
+  await a.until(`__bag.client.state.contacts.some(x=>x.id==='zz_stranger') && !document.querySelector('.incoming .stranger')`);
+  // для своего контакта карточки нет
+  assert.equal(await a.ev(`document.querySelectorAll('.incoming .stranger').length`), 0);
+  await a.ev(`(()=>{const c=__bag.calls;c.s=null;c.emit('session',null);})()`);
+});

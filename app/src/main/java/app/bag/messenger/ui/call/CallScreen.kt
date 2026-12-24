@@ -142,6 +142,22 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
             Avatar(name, s.peerId, 144.dp)
             Text(name, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 24.dp))
             Text(status, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+            if (ringingIn) {
+                val cc = remember(s.peerId, appState.contacts, appState.messages, appState.calls) { repo.callerContext(s.peerId) }
+                if (!cc.inContacts) Column(
+                    Modifier.padding(top = 20.dp, start = 32.dp, end = 32.dp).background(Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp)).padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("Нет в ваших контактах", color = Color(0xFFFFD27A), fontWeight = FontWeight.SemiBold)
+                    Text("ID: @${s.peerId}", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (cc.messages == 0 && cc.callsBefore == 0) "Раньше не писал(а) и не звонил(а) вам"
+                        else "Раньше: сообщений ${cc.messages}, звонков ${cc.callsBefore}" + if (cc.firstContact > 0) ", первый контакт " + app.bag.messenger.ui.chat.whenText(cc.firstContact) else "",
+                        color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    androidx.compose.material3.TextButton({ repo.addContact(s.peerId, name) }) { Text("Добавить в контакты", color = Color.White) }
+                }
+            }
             if (s.phase == Phase.ACTIVE && s.route.isNotEmpty()) {
                 Text(if (s.route == "relay") "Через TURN-сервер" else "Прямое соединение (P2P)", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }

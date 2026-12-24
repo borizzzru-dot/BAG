@@ -146,6 +146,9 @@ select.inp{padding:9px 8px}
 .callbar{position:fixed;left:0;right:0;top:0;z-index:55;background:var(--ok);color:#fff;padding:6px 14px;display:flex;justify-content:space-between;cursor:pointer;font-weight:600}
 .incoming{position:fixed;right:20px;bottom:20px;z-index:70;width:320px;background:var(--panel);border-radius:16px;box-shadow:var(--shadow);padding:16px;border:1px solid var(--line)}
 .incoming .row{margin-top:12px;justify-content:flex-end}
+.incoming .stranger{margin-top:12px;padding:10px 12px;border-radius:12px;background:rgba(255,190,80,.14);display:flex;flex-direction:column;gap:4px;align-items:flex-start}
+.incoming .stranger b{color:#e0a030}
+.incoming .stranger .btn{margin-top:6px}
 #toasts{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:100;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
 .toast{background:#222;color:#fff;padding:9px 16px;border-radius:10px;box-shadow:var(--shadow);animation:fi .2s}
 @keyframes fi{from{opacity:0;transform:translateY(8px)}}
