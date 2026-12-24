@@ -180,6 +180,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val scale = state.settings.textScale
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var kind by remember { mutableStateOf("all") }   // фильтр поиска по вложениям
     var menu by remember { mutableStateOf(false) }
     var groupInfo by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
@@ -240,7 +241,16 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { attach = false; sendAsync { repo.sendFile(peerId, uri, "music") } }
     }
-    val shown = if (searching && query.isNotBlank()) msgs.filter { (it.preview() + " " + it.text).contains(query.trim(), ignoreCase = true) } else msgs
+    val linkRe = remember { Regex("https?://\\S+|www\\.\\S+") }
+    fun kindOk(m: Message) = when (kind) {
+        "photo" -> m.att?.kind == "photo"
+        "file" -> m.att?.kind == "file"
+        "music" -> m.att?.kind == "music"
+        "voice" -> m.att?.kind == "voice" || m.att?.kind == "vnote"
+        "link" -> linkRe.containsMatchIn(m.text)
+        else -> true
+    }
+    val shown = if (searching && (query.isNotBlank() || kind != "all")) msgs.filter { kindOk(it) && (query.isBlank() || (it.preview() + " " + it.text).contains(query.trim(), ignoreCase = true)) } else msgs
     val rev = shown.asReversed()
     val listState = rememberLazyListState()
     LaunchedEffect(msgs.size) { if (!searching) listState.animateScrollToItem(0) }
@@ -248,7 +258,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     Scaffold(
         topBar = {
             if (searching) GlassTopAppBar(
-                navigationIcon = { IconButton({ searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+                navigationIcon = { IconButton({ searching = false; query = ""; kind = "all" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                 title = {
                     TextField(query, { query = it }, singleLine = true, placeholder = { Text("Поиск в чате") },
                         colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
@@ -503,6 +513,18 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     Text(pinnedMsg.text.ifBlank { pinnedMsg.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton({ repo.pinMessage(peerId, pinnedMsg.id, false) }, Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Открепить", Modifier.size(18.dp)) }
+            }
+        }
+        if (searching) androidx.compose.foundation.lazy.LazyRow(
+            Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding() + 6.dp, start = 12.dp, end = 12.dp).fillMaxWidth(),
+        ) {
+            val kinds = listOf("all" to "Всё", "photo" to "Фото", "file" to "Файлы", "music" to "Музыка", "voice" to "Голосовые", "link" to "Ссылки")
+            items(kinds.size) { i ->
+                androidx.compose.material3.FilterChip(
+                    selected = kind == kinds[i].first, onClick = { kind = kinds[i].first }, label = { Text(kinds[i].second) },
+                    modifier = Modifier.padding(end = 8.dp),
+                    colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                )
             }
         }
         vctl?.let { c ->

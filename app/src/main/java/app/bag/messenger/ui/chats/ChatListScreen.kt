@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Close
@@ -111,9 +112,12 @@ fun ChatListScreen(
     val ctx = androidx.compose.ui.platform.LocalContext.current
     scanned?.let { app.bag.messenger.ui.more.ScannedContactDialog(it, { scanned = null }, onOpenChat) }
 
-    var folder by remember { mutableStateOf(0) }   // 0 — все, 1 — непрочитанные, 2 — закреплённые
+    var folder by remember { mutableStateOf("all") }   // all, unread, pinned или id своей папки
+    var folderEdit by remember { mutableStateOf<String?>(null) }   // "" — создать, иначе id папки для переименования/удаления
+    var pickFolder by remember { mutableStateOf(false) }
+    if (folder !in listOf("all", "unread", "pinned") && state.folders.none { it.id == folder }) folder = "all"
     val chats = remember(state.chats, state.messages, folder) {
-        state.chats.filter { !it.archived && (folder == 0 || (folder == 1 && it.unread > 0) || (folder == 2 && it.pinned)) }
+        state.chats.filter { !it.archived && (folder == "all" || (folder == "unread" && it.unread > 0) || (folder == "pinned" && it.pinned) || it.folder == folder) }
             .sortedWith(compareByDescending<Chat> { it.pinned }.thenByDescending { it.lastTime })
     }
     val archivedUnread = state.chats.any { it.archived && it.unread > 0 }
@@ -130,6 +134,7 @@ fun ChatListScreen(
                             selected.forEach { if (!repo.togglePin(it)) { actions.toast("Можно закрепить не более 5 чатов"); return@forEach } }
                             selected = emptySet()
                         }) { Icon(Icons.Default.PushPin, "Закрепить") }
+                        IconButton({ pickFolder = true }) { Icon(Icons.Default.Folder, "В папку") }
                         IconButton({ selected.forEach { repo.setArchived(it, true) }; selected = emptySet() }) { Icon(Icons.Default.Archive, "В архив") }
                         IconButton({ confirmDelete = true }) { Icon(Icons.Default.Delete, "Удалить") }
                     },
@@ -180,7 +185,7 @@ fun ChatListScreen(
     ) { pad ->
         if (searching && query.isNotBlank()) {
             SearchResults(query, Modifier.padding(pad), onOpenChat)
-        } else if (chats.isEmpty() && folder == 0 && !hasArchive) {
+        } else if (chats.isEmpty() && folder == "all" && !hasArchive) {
             EmptyState(
                 "Пока нет чатов", "Начните общение или пригласите друзей", Modifier.padding(pad),
                 action = "Написать сообщение", onAction = { showNew = true },
@@ -194,11 +199,21 @@ fun ChatListScreen(
                 item(key = "stories") { app.bag.messenger.ui.status.StoriesBar(onOpenChat) }
                 item(key = "folders") {
                     androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
-                        listOf("Все", "Непрочитанные", "Закреплённые").forEachIndexed { i, t ->
-                            androidx.compose.material3.FilterChip(
-                                selected = folder == i, onClick = { folder = i }, label = { Text(t) },
-                                modifier = Modifier.padding(end = 8.dp),
-                            )
+                        androidx.compose.foundation.lazy.LazyRow {
+                            val all = listOf("all" to "Все", "unread" to "Непрочитанные", "pinned" to "Закреплённые") + state.folders.map { it.id to it.name }
+                            items(all.size) { i ->
+                                val (key, t) = all[i]
+                                Box(Modifier.padding(end = 8.dp)) {
+                                    androidx.compose.material3.FilterChip(
+                                        selected = folder == key, onClick = { folder = key }, label = { Text(t) },
+                                    )
+                                    // долгое нажатие на чип папки перехватывает слой поверх чипа
+                                    if (i >= 3) Box(Modifier.matchParentSize().combinedClickable(onClick = { folder = key }, onLongClick = { folderEdit = key }))
+                                }
+                            }
+                            item {
+                                androidx.compose.material3.AssistChip(onClick = { folderEdit = "" }, label = { Text("＋ Папка") })
+                            }
                         }
                     }
                 }
@@ -227,6 +242,25 @@ fun ChatListScreen(
         }
     }
 
+    if (folderEdit != null) FolderDialog(
+        editing = state.folders.find { it.id == folderEdit },
+        onSave = { name -> val e = folderEdit.orEmpty(); if (e.isEmpty()) repo.createFolder(name)?.let { folder = it } else repo.renameFolder(e, name); folderEdit = null },
+        onDelete = { folderEdit?.let { repo.deleteFolder(it) }; folder = "all"; folderEdit = null },
+        onDismiss = { folderEdit = null },
+    )
+    if (pickFolder) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { pickFolder = false },
+        title = { Text("В папку") },
+        text = {
+            Column {
+                (listOf("" to "Без папки") + state.folders.map { it.id to it.name }).forEach { (id, n) ->
+                    Text(n, Modifier.fillMaxWidth().clickable { selected.forEach { repo.setChatFolder(it, id) }; selected = emptySet(); pickFolder = false }.padding(vertical = 12.dp))
+                }
+                Text("＋ Новая папка…", color = MaterialTheme.colorScheme.primary, modifier = Modifier.fillMaxWidth().clickable { pickFolder = false; folderEdit = "" }.padding(vertical = 12.dp))
+            }
+        },
+        confirmButton = {}, dismissButton = { androidx.compose.material3.TextButton({ pickFolder = false }) { Text("Отмена") } },
+    )
     if (showNew) NewChatSheet(onDismiss = { showNew = false }, onOpenChat = { showNew = false; onOpenChat(it) }, onOpenContacts = { showNew = false; onOpenContacts() })
     if (confirmDelete) ConfirmDialog("Удалить чаты?", "Переписка будет удалена с этого устройства.", "Удалить",
         onConfirm = { selected.forEach { repo.deleteChat(it) }; selected = emptySet() }, onDismiss = { confirmDelete = false })
@@ -423,5 +457,23 @@ private fun CreateGroupDialog(onDismiss: () -> Unit, onCreated: (String) -> Unit
             }) { Text("Создать") }
         },
         dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text("Отмена") } },
+    )
+}
+
+
+@Composable
+private fun FolderDialog(editing: app.bag.messenger.data.Folder?, onSave: (String) -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(editing?.name.orEmpty()) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (editing == null) "Новая папка" else "Папка") },
+        text = { TextField(name, { name = it.take(24) }, singleLine = true, placeholder = { Text("Название") }) },
+        confirmButton = { androidx.compose.material3.TextButton({ onSave(name) }, enabled = name.isNotBlank()) { Text("Сохранить") } },
+        dismissButton = {
+            Row {
+                if (editing != null) androidx.compose.material3.TextButton(onDelete) { Text("Удалить папку", color = MaterialTheme.colorScheme.error) }
+                androidx.compose.material3.TextButton(onDismiss) { Text("Отмена") }
+            }
+        },
     )
 }

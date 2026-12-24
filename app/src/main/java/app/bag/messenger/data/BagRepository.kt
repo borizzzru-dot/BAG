@@ -82,6 +82,17 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         scope.launch { delay(2_000); processDue(); rearmAlarm() }
     }
 
+    // ---------------- папки чатов ----------------
+    fun createFolder(name: String): String? {
+        val n = name.trim().take(24); if (n.isEmpty()) return null
+        val id = "f" + UUID.randomUUID().toString().take(8)
+        mutate { it.copy(folders = it.folders + Folder(id, n)) }
+        return id
+    }
+    fun renameFolder(id: String, name: String) { val n = name.trim().take(24); if (n.isNotEmpty()) mutate { it.copy(folders = it.folders.map { f -> if (f.id == id) f.copy(name = n) else f }) } }
+    fun deleteFolder(id: String) = mutate { it.copy(folders = it.folders.filterNot { f -> f.id == id }, chats = it.chats.map { c -> if (c.folder == id) c.copy(folder = "") else c }) }
+    fun setChatFolder(chat: String, folder: String) = updateChat(chat) { it.copy(folder = folder) }
+
     // ---------------- отложенные сообщения и напоминания ----------------
     fun scheduleSend(chat: String, text: String, at: Long) {
         val t = text.trim()

@@ -79,6 +79,8 @@ data class Chat(
     /** Группа: название и участники (включая меня). У обычного чата пусто. */
     val title: String = "",
     val members: List<String> = emptyList(),
+    /** Пользовательская папка (id из AppState.folders); пусто — вне папок. */
+    val folder: String = "",
 ) {
     val isGroup get() = members.isNotEmpty()
 }
@@ -88,6 +90,9 @@ data class Scheduled(val id: String, val chatId: String, val text: String, val a
 
 /** Напоминание о сообщении (msgId может быть пустым): уведомление в указанное время. */
 data class Reminder(val id: String, val chatId: String, val msgId: String, val text: String, val at: Long)
+
+/** Пользовательская папка чатов. */
+data class Folder(val id: String, val name: String)
 
 data class Story(val sid: String, val authorId: String, val text: String, val color: Int, val time: Long, val img: String? = null)
 
@@ -160,6 +165,7 @@ data class AppState(
     val messages: Map<String, List<Message>> = emptyMap(),
     val stories: List<Story> = emptyList(),
     val calls: List<CallLog> = emptyList(),
+    val folders: List<Folder> = emptyList(),
     val scheduled: List<Scheduled> = emptyList(),
     val reminders: List<Reminder> = emptyList(),
     val settings: Settings,
@@ -182,7 +188,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         JSONObject().put("id", it.id).put("pin", it.pinned).put("mute", it.muted)
             .put("arch", it.archived).put("unread", it.unread).put("t", it.lastTime)
             .put("mu", it.muteUntil).put("si", it.silent).put("dr", if (it.draft.isBlank()) null else it.draft).put("pm", if (it.pinMsg.isBlank()) null else it.pinMsg)
-            .put("gt", if (it.title.isBlank()) null else it.title).put("gm", if (it.members.isEmpty()) null else JSONArray(it.members))
+            .put("gt", if (it.title.isBlank()) null else it.title).put("gm", if (it.members.isEmpty()) null else JSONArray(it.members)).put("fo", if (it.folder.isBlank()) null else it.folder)
     }))
     put("messages", JSONObject().also { o ->
         messages.forEach { (chat, list) ->
@@ -204,6 +210,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         JSONObject().put("p", it.peerId).put("in", it.incoming).put("v", it.video)
             .put("r", it.result.name).put("t", it.time).put("d", it.durationSec)
     }))
+    put("folders", JSONArray(folders.map { JSONObject().put("id", it.id).put("n", it.name) }))
     put("sch", JSONArray(scheduled.map { JSONObject().put("id", it.id).put("c", it.chatId).put("x", it.text).put("t", it.at) }))
     put("rem", JSONArray(reminders.map { JSONObject().put("id", it.id).put("c", it.chatId).put("m", it.msgId).put("x", it.text).put("t", it.at) }))
     put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name).put("pal", settings.palette)
@@ -284,7 +291,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         contacts = o.optJSONArray("contacts")?.mapObjects { Contact(it.getString("id"), it.getString("name"), it.optBoolean("fav"), it.optString("pub"), it.optBoolean("kc"), it.optString("pp")) }.orEmpty(),
         chats = o.optJSONArray("chats")?.mapObjects {
             Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optLong("mu"), it.optBoolean("si"), it.optInt("unread"), it.optLong("t"), it.optString("dr"), it.optString("pm"),
-                it.optString("gt"), it.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i) } }.orEmpty())
+                it.optString("gt"), it.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i) } }.orEmpty(), it.optString("fo"))
         }.orEmpty(),
         messages = msgs,
         stories = o.optJSONArray("stories")?.mapObjects { Story(it.getString("sid"), it.getString("a"), it.getString("text"), it.optInt("c"), it.getLong("t"), it.optString("img").ifBlank { null }) }.orEmpty(),
@@ -292,6 +299,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
             CallLog(it.getString("p"), it.getBoolean("in"), it.getBoolean("v"),
                 runCatching { CallResult.valueOf(it.getString("r")) }.getOrDefault(CallResult.DONE), it.getLong("t"), it.optInt("d"))
         }.orEmpty(),
+        folders = o.optJSONArray("folders")?.mapObjects { Folder(it.getString("id"), it.getString("n")) }.orEmpty(),
         scheduled = o.optJSONArray("sch")?.mapObjects { Scheduled(it.getString("id"), it.getString("c"), it.getString("x"), it.getLong("t")) }.orEmpty(),
         reminders = o.optJSONArray("rem")?.mapObjects { Reminder(it.getString("id"), it.getString("c"), it.optString("m"), it.getString("x"), it.getLong("t")) }.orEmpty(),
         settings = settings,
