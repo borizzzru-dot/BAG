@@ -57,6 +57,19 @@ object Notifier {
         runCatching { NotificationManagerCompat.from(ctx).notify(chatId.hashCode(), n) }
     }
 
+    fun reminder(ctx: Context, chatId: String, name: String, text: String, id: String) {
+        if (!allowed(ctx)) return
+        val n = NotificationCompat.Builder(ctx, CH_MESSAGES)
+            .setSmallIcon(R.drawable.ic_stat_bag)
+            .setContentTitle("Напоминание: $name").setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent(ctx, chatId, id.hashCode()))
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(("r$id").hashCode(), n) }
+    }
+
     fun onlineNotification(ctx: Context) = NotificationCompat.Builder(ctx, CH_ONLINE)
         .setSmallIcon(R.drawable.ic_stat_bag)
         .setContentTitle("BAG на связи").setContentText("Сообщения и звонки приходят в фоне")

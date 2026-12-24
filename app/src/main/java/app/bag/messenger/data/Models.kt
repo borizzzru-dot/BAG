@@ -83,6 +83,12 @@ data class Chat(
     val isGroup get() = members.isNotEmpty()
 }
 
+/** Сообщение, отложенное до указанного времени (хранится только на устройстве). */
+data class Scheduled(val id: String, val chatId: String, val text: String, val at: Long)
+
+/** Напоминание о сообщении (msgId может быть пустым): уведомление в указанное время. */
+data class Reminder(val id: String, val chatId: String, val msgId: String, val text: String, val at: Long)
+
 data class Story(val sid: String, val authorId: String, val text: String, val color: Int, val time: Long, val img: String? = null)
 
 enum class CallResult { MISSED, DECLINED, DONE, FAILED }
@@ -154,6 +160,8 @@ data class AppState(
     val messages: Map<String, List<Message>> = emptyMap(),
     val stories: List<Story> = emptyList(),
     val calls: List<CallLog> = emptyList(),
+    val scheduled: List<Scheduled> = emptyList(),
+    val reminders: List<Reminder> = emptyList(),
     val settings: Settings,
 )
 
@@ -196,6 +204,8 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         JSONObject().put("p", it.peerId).put("in", it.incoming).put("v", it.video)
             .put("r", it.result.name).put("t", it.time).put("d", it.durationSec)
     }))
+    put("sch", JSONArray(scheduled.map { JSONObject().put("id", it.id).put("c", it.chatId).put("x", it.text).put("t", it.at) }))
+    put("rem", JSONArray(reminders.map { JSONObject().put("id", it.id).put("c", it.chatId).put("m", it.msgId).put("x", it.text).put("t", it.at) }))
     put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name).put("pal", settings.palette)
         .put("nm", settings.notifyMessages).put("nc", settings.notifyCalls).put("au", settings.autoUpdate)
         .put("wr", settings.webrtcCalls).put("np", settings.notifyPreview).put("ts", settings.textScale.toDouble())
@@ -282,6 +292,8 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
             CallLog(it.getString("p"), it.getBoolean("in"), it.getBoolean("v"),
                 runCatching { CallResult.valueOf(it.getString("r")) }.getOrDefault(CallResult.DONE), it.getLong("t"), it.optInt("d"))
         }.orEmpty(),
+        scheduled = o.optJSONArray("sch")?.mapObjects { Scheduled(it.getString("id"), it.getString("c"), it.getString("x"), it.getLong("t")) }.orEmpty(),
+        reminders = o.optJSONArray("rem")?.mapObjects { Reminder(it.getString("id"), it.getString("c"), it.optString("m"), it.getString("x"), it.getLong("t")) }.orEmpty(),
         settings = settings,
     )
 }

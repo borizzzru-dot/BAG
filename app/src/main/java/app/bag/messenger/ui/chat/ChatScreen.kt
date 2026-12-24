@@ -172,6 +172,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var reply by remember { mutableStateOf<Message?>(null) }
     var editing by remember { mutableStateOf<Message?>(null) }
     var forwarding by remember { mutableStateOf<Message?>(null) }
+    var remindMsg by remember { mutableStateOf<Message?>(null) }
     var attach by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -292,6 +293,10 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                             )
                             if (isGroup) DropdownMenuItem({ Text("Состав группы") }, { menu = false; groupInfo = true })
                             DropdownMenuItem({ Text("Поиск") }, { menu = false; searching = true }, leadingIcon = { Icon(Icons.Default.Search, null) })
+                            run {
+                                val n = state.scheduled.count { it.chatId == peerId } + state.reminders.count { it.chatId == peerId }
+                                if (n > 0) DropdownMenuItem({ Text("Отложенные и напоминания ($n)") }, { menu = false; dialog = "sched" })
+                            }
                             DropdownMenuItem({ Text("Очистить историю") }, { menu = false; confirm = "clear" })
                             DropdownMenuItem({ Text("Удалить чат", color = MaterialTheme.colorScheme.error) }, { menu = false; confirm = "delete" })
                         }
@@ -389,15 +394,19 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         }
                         Spacer(Modifier.width(6.dp))
                         if (text.isNotBlank()) {
-                            FilledIconButton(
-                                onClick = {
-                                    val e = editing
-                                    if (e != null) { repo.editMessage(peerId, e.id, text); editing = null }
-                                    else { repo.sendMessage(peerId, text, reply?.text); reply = null }
-                                    text = ""
-                                },
-                                modifier = Modifier.size(48.dp),
-                            ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить") }
+                            Box(
+                                Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
+                                    .combinedClickable(
+                                        onClick = {
+                                            val e = editing
+                                            if (e != null) { repo.editMessage(peerId, e.id, text); editing = null }
+                                            else { repo.sendMessage(peerId, text, reply?.text); reply = null }
+                                            text = ""
+                                        },
+                                        onLongClick = { if (editing == null && text.isNotBlank()) dialog = "later" },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить", tint = MaterialTheme.colorScheme.onPrimary) }
                         } else {
                             // голос и видеокружок: запись идёт, пока кнопка удерживается; сдвиг влево — отмена
                             val voiceActive = recMode == "voice"
@@ -470,7 +479,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     Bubble(m, scale, state.contacts.any { it.id == peerId || it.id == contactIdOf(m) }, onReply = { reply = m }, onRetry = { repo.retry(m) }, onDelete = { repo.deleteMessage(peerId, m.id) },
                         myId = repo.myId.orEmpty(), onReact = { e -> repo.react(peerId, m.id, e) },
                         onEdit = { editing = m; reply = null; text = m.text }, onDeleteAll = { repo.deleteForEveryone(peerId, m.id) },
-                        pinned = chat?.pinMsg == m.id, onPin = { repo.pinMessage(peerId, m.id, chat?.pinMsg != m.id) }, onForward = { forwarding = m },
+                        pinned = chat?.pinMsg == m.id, onPin = { repo.pinMessage(peerId, m.id, chat?.pinMsg != m.id) }, onForward = { forwarding = m }, onRemind = { remindMsg = m; dialog = "remind" },
                         onVote = { opt -> repo.vote(peerId, m.id, opt) }, onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") })
                 }
             }
@@ -531,6 +540,20 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 else -> "on"
             },
             onPick = { repo.setChatNotify(peerId, it); dialog = null }, onDismiss = { dialog = null },
+        )
+        "later" -> WhenDialog("Отправить позже", sendLaterOptions(), onPick = { at ->
+            repo.scheduleSend(peerId, text, at); text = ""; reply = null; dialog = null
+            actions.toast("Отправится " + whenText(at))
+        }, onDismiss = { dialog = null })
+        "remind" -> remindMsg?.let { rm ->
+            WhenDialog("Напомнить о сообщении", remindOptions(), onPick = { at ->
+                repo.addReminder(peerId, rm.id, rm.text.ifBlank { rm.preview() }, at); remindMsg = null; dialog = null
+                actions.toast("Напомню " + whenText(at))
+            }, onDismiss = { remindMsg = null; dialog = null })
+        }
+        "sched" -> ScheduledListDialog(
+            state.scheduled.filter { it.chatId == peerId }, state.reminders.filter { it.chatId == peerId },
+            onCancelScheduled = { repo.cancelScheduled(it) }, onCancelReminder = { repo.cancelReminder(it) }, onDismiss = { dialog = null },
         )
         "poll" -> PollDialog(onDismiss = { dialog = null }, onCreate = { q, o -> repo.sendPoll(peerId, q, o); dialog = null })
         "contact" -> ContactPickDialog(
@@ -724,7 +747,7 @@ private fun Bubble(
     onReply: () -> Unit, onRetry: () -> Unit, onDelete: () -> Unit,
     onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit,
     myId: String = "", onReact: (String) -> Unit = {}, onEdit: () -> Unit = {}, onDeleteAll: () -> Unit = {},
-    pinned: Boolean = false, onPin: () -> Unit = {}, onForward: () -> Unit = {},
+    pinned: Boolean = false, onPin: () -> Unit = {}, onForward: () -> Unit = {}, onRemind: () -> Unit = {},
 ) {
     val clip = LocalClipboardManager.current
     val density = LocalDensity.current
@@ -808,6 +831,7 @@ private fun Bubble(
                 else DropdownMenuItem({ Text("Ответить") }, { menu = false; onReply() })
                 if (m.status != MsgStatus.FAILED) DropdownMenuItem({ Text("Переслать") }, { menu = false; onForward() })
                 if (m.status != MsgStatus.FAILED && m.status != MsgStatus.SENDING) DropdownMenuItem({ Text(if (pinned) "Открепить" else "Закрепить") }, { menu = false; onPin() })
+                if (m.status != MsgStatus.FAILED) DropdownMenuItem({ Text("Напомнить") }, { menu = false; onRemind() })
                 DropdownMenuItem({ Text("Копировать") }, { menu = false; clip.setText(AnnotatedString(m.text.ifBlank { m.preview() })) })
                 if (canEdit)
                     DropdownMenuItem({ Text("Изменить") }, { menu = false; onEdit() })

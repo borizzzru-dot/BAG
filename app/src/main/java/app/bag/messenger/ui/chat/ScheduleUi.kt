@@ -1,0 +1,128 @@
+package app.bag.messenger.ui.chat
+
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import app.bag.messenger.data.Reminder
+import app.bag.messenger.data.Scheduled
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+private val fmt = SimpleDateFormat("d MMM, HH:mm", Locale("ru"))
+fun whenText(t: Long): String = fmt.format(Date(t))
+
+private fun todayAt(h: Int, m: Int = 0, plusDays: Int = 0): Long = Calendar.getInstance().apply {
+    add(Calendar.DAY_OF_YEAR, plusDays); set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, m); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+/** Выбор времени: быстрые варианты и «Выбрать дату и время». minutes — набор быстрых вариантов «через N минут». */
+@Composable
+fun WhenDialog(title: String, quick: List<Pair<String, Long>>, onPick: (Long) -> Unit, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                val now = System.currentTimeMillis()
+                quick.filter { it.second > now + 30_000 }.forEach { (label, at) ->
+                    Row(Modifier.fillMaxWidth().clickable { onPick(at) }.padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(label)
+                        Text(whenText(at), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Text(
+                    "Выбрать дату и время…", color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        val c = Calendar.getInstance()
+                        DatePickerDialog(ctx, { _, y, mo, d ->
+                            TimePickerDialog(ctx, { _, h, mi ->
+                                val at = Calendar.getInstance().apply { set(y, mo, d, h, mi, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+                                if (at > System.currentTimeMillis()) onPick(at) else android.widget.Toast.makeText(ctx, "Это время уже прошло", android.widget.Toast.LENGTH_SHORT).show()
+                            }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show()
+                        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).apply { datePicker.minDate = System.currentTimeMillis() - 1000 }.show()
+                    }.padding(vertical = 12.dp),
+                )
+            }
+        },
+        confirmButton = {}, dismissButton = { TextButton(onDismiss) { Text("Отмена") } },
+    )
+}
+
+fun sendLaterOptions(): List<Pair<String, Long>> {
+    val now = System.currentTimeMillis()
+    return listOf(
+        "Через час" to now + 3_600_000L,
+        "Сегодня в 20:00" to todayAt(20),
+        "Завтра в 9:00" to todayAt(9, 0, 1),
+    )
+}
+
+fun remindOptions(): List<Pair<String, Long>> {
+    val now = System.currentTimeMillis()
+    return listOf(
+        "Через 15 минут" to now + 15 * 60_000L,
+        "Через час" to now + 3_600_000L,
+        "Через 3 часа" to now + 3 * 3_600_000L,
+        "Сегодня в 20:00" to todayAt(20),
+        "Завтра в 9:00" to todayAt(9, 0, 1),
+    )
+}
+
+/** Отложенные сообщения и напоминания этого чата, с возможностью отменить. */
+@Composable
+fun ScheduledListDialog(
+    scheduled: List<Scheduled>, reminders: List<Reminder>,
+    onCancelScheduled: (String) -> Unit, onCancelReminder: (String) -> Unit, onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Отложенные и напоминания") },
+        text = {
+            Column {
+                if (scheduled.isEmpty() && reminders.isEmpty()) Text("Пока ничего нет", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (scheduled.isNotEmpty()) Text("Отправятся позже", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(bottom = 4.dp))
+                scheduled.sortedBy { it.at }.forEach { s ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(s.text, maxLines = 2)
+                            Text(whenText(s.at), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton({ onCancelScheduled(s.id) }) { Icon(Icons.Default.Close, "Отменить") }
+                    }
+                }
+                if (reminders.isNotEmpty()) Text("Напоминания", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+                reminders.sortedBy { it.at }.forEach { r ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(r.text.ifBlank { "Сообщение" }, maxLines = 2)
+                            Text(whenText(r.at), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton({ onCancelReminder(r.id) }) { Icon(Icons.Default.Close, "Отменить") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text("Закрыть") } },
+    )
+}

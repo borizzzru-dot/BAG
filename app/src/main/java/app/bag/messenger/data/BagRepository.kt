@@ -77,6 +77,47 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     init {
         scope.launch { signaling.events.collect { handle(it) } }
+        // отложенные сообщения и напоминания: проверка раз в 15 секунд, пока жив процесс; в остальное время будит AlarmManager
+        scope.launch { while (true) { delay(15_000); processDue() } }
+        scope.launch { delay(2_000); processDue(); rearmAlarm() }
+    }
+
+    // ---------------- отложенные сообщения и напоминания ----------------
+    fun scheduleSend(chat: String, text: String, at: Long) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        mutate { it.copy(scheduled = it.scheduled + Scheduled(UUID.randomUUID().toString(), chat, t, at), chats = upsertChat(it.chats, (it.chats.find { c -> c.id == chat } ?: Chat(chat)).copy(draft = ""))) }
+        rearmAlarm()
+    }
+    fun cancelScheduled(id: String) { mutate { it.copy(scheduled = it.scheduled.filterNot { s -> s.id == id }) }; rearmAlarm() }
+    fun addReminder(chat: String, msgId: String, text: String, at: Long) {
+        mutate { it.copy(reminders = it.reminders + Reminder(UUID.randomUUID().toString(), chat, msgId, text.take(200), at)) }
+        rearmAlarm()
+    }
+    fun cancelReminder(id: String) { mutate { it.copy(reminders = it.reminders.filterNot { r -> r.id == id }) }; rearmAlarm() }
+
+    /** Отправляет наступившие отложенные сообщения и показывает наступившие напоминания. */
+    fun processDue() {
+        val st = _state.value
+        if (st.profile == null) return
+        val now = System.currentTimeMillis()
+        val dueS = st.scheduled.filter { it.at <= now }
+        val dueR = st.reminders.filter { it.at <= now }
+        if (dueS.isEmpty() && dueR.isEmpty()) return
+        mutate { it.copy(scheduled = it.scheduled.filterNot { s -> dueS.any { d -> d.id == s.id } }, reminders = it.reminders.filterNot { r -> dueR.any { d -> d.id == r.id } }) }
+        dueS.forEach { sendMessage(it.chatId, it.text) }
+        dueR.forEach { r -> app.bag.messenger.Notifier.reminder(ctx, r.chatId, nameOf(r.chatId), r.text, r.id) }
+        rearmAlarm()
+    }
+
+    private fun rearmAlarm() {
+        runCatching {
+            val st = _state.value
+            val next = (st.scheduled.map { it.at } + st.reminders.map { it.at }).minOrNull()
+            val am = ctx.getSystemService(android.app.AlarmManager::class.java)
+            val pi = android.app.PendingIntent.getBroadcast(ctx, 7100, android.content.Intent(ctx, app.bag.messenger.net.DueReceiver::class.java), android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+            if (next == null) am.cancel(pi) else am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, next, pi)
+        }
     }
 
     // ---------------- хранение ----------------
