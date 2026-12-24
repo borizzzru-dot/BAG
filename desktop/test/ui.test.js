@@ -130,3 +130,28 @@ test('отправить позже и напоминание: планиров�
   await a.ev(`(()=>{__bag.client.state.rem[0].at=Date.now()-1;__bag.processDue();})()`);
   assert.equal(await a.ev(`__bag.client.state.rem.length`), 0);
 });
+
+test('папки чатов: создание, «В папку…», фильтр, удаление', async () => {
+  const [a] = apps;
+  await a.ev(`(()=>{const q=document.querySelector('.search input');q.value='';q.dispatchEvent(new Event('input'));})()`);
+  await a.ev(`(()=>{[...document.querySelectorAll('.fchip')].find(x=>x.title==='Новая папка').click();})()`);
+  await a.until(`!!document.querySelector('.dlg input')`);
+  await a.ev(`(()=>{const i=document.querySelector('.dlg input');i.value='Работа';[...document.querySelectorAll('.dlg .btn')].find(x=>x.textContent==='Сохранить').click();})()`);
+  await a.until(`[...document.querySelectorAll('.fchip')].some(x=>x.textContent==='Работа' && x.classList.contains('on'))`);
+  // в новой папке пока пусто
+  assert.equal(await a.ev(`document.querySelectorAll('.chat-i').length`), 0);
+  await a.ev(`[...document.querySelectorAll('.fchip')].find(x=>x.textContent==='Все').click()`);
+  const peer = await a.ev(`(()=>{const k=Object.keys(__bag.client.state.chats).find(x=>x!==__bag.client.me);return k;})()`);
+  await a.ev(`document.querySelector('.chat-i').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:100}))`);
+  await a.until(`!!document.querySelector('.menu')`);
+  await a.ev(`[...document.querySelectorAll('.menu button')].find(x=>x.textContent.startsWith('В папку')).click()`);
+  await a.until(`[...document.querySelectorAll('.menu button')].some(x=>x.textContent==='Работа')`);
+  await a.ev(`[...document.querySelectorAll('.menu button')].find(x=>x.textContent==='Работа').click()`);
+  assert.ok(await a.ev(`!!__bag.client.state.chats[${JSON.stringify(peer)}].folder`));
+  await a.ev(`[...document.querySelectorAll('.fchip')].find(x=>x.textContent==='Работа').click()`);
+  await a.until(`document.querySelectorAll('.chat-i').length>=1`);
+  // удаление папки возвращает чат в общий список
+  await a.ev(`__bag.client.state.folders=[];__bag.client.changed()`);
+  await a.until(`![...document.querySelectorAll('.fchip')].some(x=>x.textContent==='Работа')`);
+  assert.equal(await a.ev(`document.querySelectorAll('.chat-i').length>=1`), true);
+});

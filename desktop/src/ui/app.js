@@ -149,12 +149,18 @@ function renderSide() {
   rows = rows.filter((r) => !r.ch.archived && (!q || r.name.toLowerCase().includes(q) || r.id.includes(q)));
   rows.sort((a, b) => (a.id === c.me ? 1 : 0) - (b.id === c.me ? 1 : 0) || (b.last?.time || b.ch.lastTime || 0) - (a.last?.time || a.ch.lastTime || 0));
   clear(ui.list);
-  ui.list.append(h('div', { class: 'folders' }, [['all', 'Все'], ['unread', 'Непрочитанные']].map(([k, t]) => h('button', { class: 'fchip' + ((ctx.folder || 'all') === k ? ' on' : ''), onclick: () => { ctx.folder = k; renderSide(); } }, t))));
+  const flds = st.folders || [];
+  if (ctx.folder && !['all', 'unread'].includes(ctx.folder) && !flds.some((f) => f.id === ctx.folder)) ctx.folder = 'all';
+  ui.list.append(h('div', { class: 'folders' },
+    [['all', 'Все'], ['unread', 'Непрочитанные'], ...flds.map((f) => [f.id, f.name])].map(([k, t]) => h('button', { class: 'fchip' + ((ctx.folder || 'all') === k ? ' on' : ''), onclick: () => { ctx.folder = k; renderSide(); },
+      oncontextmenu: flds.some((f) => f.id === k) ? (e) => { e.preventDefault(); menu(e, [['Переименовать…', () => folderPrompt(k)], ['Удалить папку', () => deleteFolder(k), 'dng']]); } : null }, t)),
+    h('button', { class: 'fchip', title: 'Новая папка', onclick: () => folderPrompt() }, '＋')));
   if (ctx.folder === 'unread') rows = rows.filter((r) => (r.ch.unread || 0) > 0);
+  else if (ctx.folder && ctx.folder !== 'all') rows = rows.filter((r) => r.ch.folder === ctx.folder);
   if (q && /^[a-z0-9_]{4,20}$/.test(q) && !rows.some((r) => r.id === q)) ui.list.append(h('div', { class: 'chat-i', onclick: () => startByLookup(q) }, h('div', { class: 'avatar', style: { width: '42px', height: '42px', background: 'var(--accent)' } }, ico('search')), h('div', { class: 'grow' }, h('div', { class: 'nm' }, 'Найти «' + q + '»'), h('div', { class: 'meta' }, 'Начать чат по ID'))));
   for (const r of rows) {
     const unread = r.ch.unread || 0;
-    ui.list.append(h('div', { class: 'chat-i' + (r.id === ctx.openChat ? ' on' : ''), onclick: () => openChat(r.id), oncontextmenu: (e) => { e.preventDefault(); menu(e, [['Информация', () => info(r.id)], r.id !== c.me && ['Удалить чат', async () => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(r.id); if (ctx.openChat === r.id) openChat(null); } }, 'dng']]); } },
+    ui.list.append(h('div', { class: 'chat-i' + (r.id === ctx.openChat ? ' on' : ''), onclick: () => openChat(r.id), oncontextmenu: (e) => { e.preventDefault(); menu(e, [['Информация', () => info(r.id)], ['В папку…', () => folderMenu(e, r.id)], r.id !== c.me && ['Удалить чат', async () => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(r.id); if (ctx.openChat === r.id) openChat(null); } }, 'dng']]); } },
       avatar(r.id, r.name, 42, c.online.has(r.id)),
       h('div', { class: 'grow' }, h('div', { class: 'top' }, h('span', { class: 'nm' }, r.name), h('span', { class: 'meta' }, fmtListTime(r.last?.time))), h('div', { class: 'prev' }, h('span', null, c.typing.has(r.id) ? 'печатает…' : (r.ch.draft && r.id !== ctx.openChat) ? [h('b', { style: { color: 'var(--danger)' } }, 'Черновик: '), r.ch.draft.replace(/\s+/g, ' ')] : preview(r.last)), unread ? h('span', { class: 'badge' }, unread > 99 ? '99+' : unread) : null))));
   }
@@ -166,6 +172,26 @@ function renderSide() {
     if (!found.length && !rows.length && !/^[a-z0-9_]{4,20}$/.test(q)) ui.list.append(h('div', { class: 'empty' }, 'Ничего не найдено'));
   }
   if (!rows.length && !q) ui.list.append(h('div', { class: 'empty' }, h('div', null, h('b', null, 'Чатов пока нет'), h('p', null, 'Введите ID собеседника в поле поиска, чтобы начать общение.'))));
+}
+// ---------- папки чатов ----------
+function folderPrompt(id) {
+  const c = ctx.client, ex = id && (c.state.folders || []).find((f) => f.id === id);
+  const inp = h('input', { class: 'inp', placeholder: 'Название папки', maxlength: 24, value: ex ? ex.name : '' });
+  modal(ex ? 'Переименовать папку' : 'Новая папка', h('div', null, inp), { cls: 'sm', buttons: [{ label: 'Отмена' }, { label: 'Сохранить', cls: 'primary', onclick: () => {
+    const n = inp.value.trim().slice(0, 24); if (!n) return false;
+    if (ex) ex.name = n; else { const f = { id: 'f' + Math.random().toString(36).slice(2, 8), name: n }; (c.state.folders ||= []).push(f); ctx.folder = f.id; }
+    c.changed(); renderSide();
+  } }] });
+  setTimeout(() => inp.focus(), 30);
+}
+function deleteFolder(id) {
+  const c = ctx.client; c.state.folders = (c.state.folders || []).filter((f) => f.id !== id);
+  for (const ch of Object.values(c.state.chats)) if (ch.folder === id) delete ch.folder;
+  if (ctx.folder === id) ctx.folder = 'all'; c.changed(); renderSide();
+}
+function folderMenu(e, peer) {
+  const c = ctx.client, set = (fid) => { c.state.chats[peer] ||= { unread: 0, lastTime: 0 }; if (fid) c.state.chats[peer].folder = fid; else delete c.state.chats[peer].folder; c.changed(); renderSide(); };
+  menu(e, [['Без папки', () => set('')], ...(c.state.folders || []).map((f) => [(c.state.chats[peer]?.folder === f.id ? '✓ ' : '') + f.name, () => set(f.id)]), ['＋ Новая папка…', () => folderPrompt()]]);
 }
 async function startByLookup(id) {
   const c = ctx.client; toast('Ищу…', 1200);
