@@ -385,7 +385,7 @@ export class BagClient extends Emitter {
   }
   #payload(m) {
     const payload = { text: m.text, reply: m.reply || '', name: this.state.profile.name };
-    if (m.att) payload.att = m.att.kind === 'contact' || m.att.kind === 'poll' ? { kind: m.att.kind, extra: m.att.extra || '' } : { kind: m.att.kind, name: m.att.name, mime: m.att.mime, data: m.att.data };
+    if (m.att) payload.att = ['contact', 'poll', 'event'].includes(m.att.kind) ? { kind: m.att.kind, extra: m.att.extra || '' } : { kind: m.att.kind, name: m.att.name, mime: m.att.mime, data: m.att.data };
     return payload;
   }
   /** Сообщение в группу: каждому участнику отдельно (ключи попарные) + копия на мои устройства. m.gm/m.gt/m.rcpt — только у служебных сообщений о составе. */
@@ -432,6 +432,13 @@ export class BagClient extends Emitter {
   }
   /** Реакция, правка или удаление. who — кто совершил действие, chat — где лежит сообщение. */
   #applyAction(chat, who, mid, b) {
+    if (b.x === 'tag') {   // метка участника группы: каждый задаёт только свою
+      const ch = this.state.chats[chat];
+      if (!ch || !isGroupId(chat) || !ch.members?.includes(who)) return;
+      const t = String(b.t || '').trim().slice(0, 20);
+      ch.tags = { ...(ch.tags || {}) }; if (t) ch.tags[who] = t; else delete ch.tags[who];
+      this.changed(); return;
+    }
     const list = this.state.messages[chat]; const msg = list?.find((x) => x.id === mid); if (!msg) return;
     const mine = who === this.me;
     if ((b.x === 'edit' || b.x === 'del') && !msg.fromMe && msg.from && msg.from !== who) return;   // в группе править и удалять можно только своё
@@ -442,6 +449,8 @@ export class BagClient extends Emitter {
     } else if (b.x === 'edit') {
       if (msg.fromMe !== mine) return;   // править можно только своё
       msg.text = String(b.text || ''); msg.edited = true;
+    } else if (b.x === 'rsvp') {
+      applyRsvp(msg, who, String(b.a || ''));
     } else if (b.x === 'pin') {
       const ch = this.#chat(chat);
       if (b.on === false) { if (ch.pinMsg === mid) delete ch.pinMsg; } else ch.pinMsg = mid;
@@ -490,6 +499,18 @@ export class BagClient extends Emitter {
   deleteForEveryone(chat, mid) {
     const body = { x: 'del' };
     this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
+  }
+  /** Ответ на событие: yes | maybe | no; повторное нажатие снимает ответ. */
+  rsvp(chat, mid, answer) {
+    const msg = this.state.messages[chat]?.find((x) => x.id === mid); if (!msg?.att || msg.att.kind !== 'event') return;
+    let cur = ''; try { cur = JSON.parse(msg.att.extra).rsvp?.[this.me] || ''; } catch {}
+    const body = { x: 'rsvp', a: cur === answer ? '' : answer };
+    this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
+  }
+  /** Моя метка в группе (видна всем участникам рядом с именем). */
+  setMyTag(gid, tag) {
+    const body = { x: 'tag', t: String(tag || '').trim().slice(0, 20) };
+    this.#applyAction(gid, this.me, crypto.randomUUID(), body); return this.#sendAction(gid, crypto.randomUUID(), body);
   }
   async vote(chat, msgId, opt) {
     const me = this.me;
@@ -598,8 +619,17 @@ export class BagClient extends Emitter {
 export function parseAtt(a) {
   if (!a || typeof a !== 'object') return null;
   if (['photo', 'file', 'music', 'voice', 'vnote'].includes(a.kind)) return { kind: a.kind, name: a.name || 'file', mime: a.mime || '', data: a.data || '' };
-  if (a.kind === 'contact' || a.kind === 'poll') return { kind: a.kind, extra: a.extra || '' };
+  if (a.kind === 'contact' || a.kind === 'poll' || a.kind === 'event') return { kind: a.kind, extra: a.extra || '' };
   return null;
+}
+
+/** Событие: extra = JSON {t, at, p, rsvp:{userId: 'yes'|'maybe'|'no'}} */
+export function applyRsvp(msg, who, answer) {
+  const a = msg.att; if (!a || a.kind !== 'event') return;
+  let o; try { o = JSON.parse(a.extra); } catch { return; }
+  o.rsvp = o.rsvp || {};
+  if (['yes', 'maybe', 'no'].includes(answer)) o.rsvp[who] = answer; else delete o.rsvp[who];
+  a.extra = JSON.stringify(o);
 }
 
 /** Опрос: extra = JSON {q, opts, votes:{voterId: index}} */

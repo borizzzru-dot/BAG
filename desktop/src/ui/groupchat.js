@@ -45,6 +45,11 @@ export function openGroupInfo(gid) {
       body.append(h('div', { class: 'chat-i' }, avatar(id, me ? c.state.profile.name : c.nameOf(id), 36), h('div', { class: 'grow' }, h('div', { class: 'nm' }, me ? c.state.profile.name + ' (вы)' : c.nameOf(id)), h('div', { class: 'prev' }, '@' + id)),
         !me && h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox('Убрать участника?', c.nameOf(id) + ' больше не будет получать сообщения группы.', 'Убрать', true)) { c.removeGroupMember(gid, id); draw(); } } }, 'Убрать')));
     }
+    const myTag = ch.tags?.[c.me] || '';
+    body.append(h('button', { class: 'btn', style: { marginTop: '10px' }, onclick: () => {
+      const inp = h('input', { class: 'inp', maxLength: 20, placeholder: 'Например: бухгалтер', value: myTag });
+      modal('Моя метка в группе', h('div', null, inp, h('p', { class: 'hint' }, 'Видна всем участникам рядом с вашим именем.')), { cls: 'sm', buttons: [{ label: 'Отмена' }, { label: 'Сохранить', cls: 'primary', onclick: () => { c.setMyTag(gid, inp.value); setTimeout(draw, 50); } }] });
+    } }, '🏷 Моя метка' + (myTag ? ': ' + myTag : '')));
     const cand = c.state.contacts.filter((x) => x.id !== c.me && !ch.members.includes(x.id));
     if (cand.length && ch.members.length < MAX_MEMBERS) body.append(h('button', { class: 'btn', style: { marginTop: '10px' }, onclick: () => pickMembers(gid, cand, draw) }, '+ Добавить участников'));
   };

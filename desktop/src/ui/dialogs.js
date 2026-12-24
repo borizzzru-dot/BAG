@@ -290,6 +290,20 @@ export function openPollDialog(peer) {
     ctx.client.sendMessage(peer, '', { att: { kind: 'poll', extra: JSON.stringify({ q: q.value.trim(), opts: o, votes: {} }) } });
   } }] });
 }
+export function openEventDialog(peer) {
+  const title = h('input', { class: 'inp', placeholder: 'Название события', maxLength: 60 });
+  const place = h('input', { class: 'inp', style: { marginTop: '6px' }, placeholder: 'Место (необязательно)', maxLength: 80 });
+  const d = new Date(Date.now() + 864e5); d.setHours(19, 0, 0, 0);
+  const pad = (n) => String(n).padStart(2, '0');
+  const when = h('input', { type: 'datetime-local', class: 'inp', style: { marginTop: '6px' }, value: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}` });
+  modal('Новое событие', h('div', null, title, place, when), { cls: 'sm', buttons: [{ label: 'Отмена' }, { label: 'Создать', cls: 'primary', onclick: () => {
+    const at = new Date(when.value).getTime();
+    if (!title.value.trim()) { toast('Введите название'); return false; }
+    if (!at || at <= Date.now()) { toast('Выберите время в будущем'); return false; }
+    ctx.client.sendMessage(peer, '', { att: { kind: 'event', extra: JSON.stringify({ t: title.value.trim(), at, p: place.value.trim(), rsvp: {} }) } });
+  } }] });
+  setTimeout(() => title.focus(), 30);
+}
 export function openContactPicker(peer) {
   const list = ctx.client.state.contacts.filter((x) => x.id !== peer);
   if (!list.length) { toast('Нет контактов, которыми можно поделиться'); return; }

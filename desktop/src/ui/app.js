@@ -6,12 +6,12 @@ import { h, $, clear, avatar, avatarColor, fmtClock, fmtListTime, fmtDay, fmtSiz
 import { ico } from './icons.js';
 import { ctx, toast, errText, applyTheme, open as openUrl } from './ctx.js';
 import { loadState, saveState, getBlob, wipe } from './store.js';
-import { openSettings, openInfo, openPollDialog, openContactPicker, confirmBox, lightbox, cmpVer, modal } from './dialogs.js';
+import { openSettings, openInfo, openPollDialog, openEventDialog, openContactPicker, confirmBox, lightbox, cmpVer, modal } from './dialogs.js';
 import { initCallUI } from './callui.js';
 import { initGroupUI, openGroupPicker } from './groupui.js';
 import { openCreateGroup, openGroupInfo } from './groupchat.js';
 import { GroupCall } from '../core/group.js';
-import { whenItems, sendOpts, remindOpts, scheduleSend, addReminder, processDue, countFor, openLaterList } from './later.js';
+import { fmtWhen, whenItems, sendOpts, remindOpts, scheduleSend, addReminder, processDue, countFor, openLaterList } from './later.js';
 import { FILTERS, searchChat, searchAll, snippet, parseDay, splitHits } from './search.js';
 
 const native = ctx.native;
@@ -136,7 +136,7 @@ function lastOf(peer) { const l = ctx.client.state.messages[peer]; return l?.[l.
 function preview(m) {
   if (!m) return '';
   const a = m.att, pre = m.fromMe ? 'Вы: ' : (m.from ? ctx.client.nameOf(m.from) + ': ' : '');
-  if (a) { const t = { photo: '🖼 Фото', file: '📎 ' + (a.name || 'Файл'), music: '🎵 ' + (a.name || 'Музыка'), voice: '🎤 Голосовое', vnote: '⏺ Видеосообщение', contact: '👤 Контакт', poll: '📊 Опрос' }[a.kind] || 'Вложение'; return pre + (m.text ? m.text : t); }
+  if (a) { const t = { photo: '🖼 Фото', file: '📎 ' + (a.name || 'Файл'), music: '🎵 ' + (a.name || 'Музыка'), voice: '🎤 Голосовое', vnote: '⏺ Видеосообщение', contact: '👤 Контакт', poll: '📊 Опрос', event: '📅 Событие' }[a.kind] || 'Вложение'; return pre + (m.text ? m.text : t); }
   return pre + m.text.replace(/\s+/g, ' ');
 }
 function renderSide() {
@@ -243,7 +243,7 @@ function renderChatPane() {
   const sendB = h('button', { class: 'ibtn', style: { color: 'var(--accent)' }, title: 'Отправить', onclick: send }, ico('send'));
   const laterB = h('button', { class: 'ibtn', title: 'Отправить позже', onclick: (e) => sendLater(e) }, '⏰');
   const micB = h('button', { class: 'ibtn', title: 'Голосовое сообщение', onclick: toggleRec }, ico('mic'));
-  const clipB = h('button', { class: 'ibtn', title: 'Прикрепить', onclick: (e) => { const r = clipB.getBoundingClientRect(); menu({ clientX: r.left, clientY: r.top - 190 }, [['🖼 Фото', () => pick('photo', 'image/*')], ['📎 Файл', () => pick('file', '')], ['🎵 Музыка', () => pick('music', 'audio/*')], ['📊 Опрос', () => openPollDialog(peer)], ['👤 Контакт', () => openContactPicker(peer)]]); } }, ico('clip'));
+  const clipB = h('button', { class: 'ibtn', title: 'Прикрепить', onclick: (e) => { const r = clipB.getBoundingClientRect(); menu({ clientX: r.left, clientY: r.top - 190 }, [['🖼 Фото', () => pick('photo', 'image/*')], ['📎 Файл', () => pick('file', '')], ['🎵 Музыка', () => pick('music', 'audio/*')], ['📊 Опрос', () => openPollDialog(peer)], ['📅 Событие', () => openEventDialog(peer)], ['👤 Контакт', () => openContactPicker(peer)]]); } }, ico('clip'));
   const pick = (kind, accept) => { fileIn.dataset.kind = kind; fileIn.accept = accept; fileIn.click(); };
   const sinp = h('input', { class: 'inp', placeholder: 'Поиск в чате (или дата: вчера, 14.08)', spellcheck: false, oninput: () => runSearch(), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); stepHit(e.shiftKey ? 1 : -1); } else if (e.key === 'Escape') { e.stopPropagation(); toggleSearch(false); } } });
   const ssel = h('select', { class: 'inp', style: { width: '130px' }, onchange: () => { chatUi.filter = ssel.value; runSearch(); } }, FILTERS.map(([v, l]) => h('option', { value: v }, l)));
@@ -336,7 +336,7 @@ function renderMessages() {
 const STATUS = { sending: '⏳', sent: '✓', delivered: '✓✓', failed: '❗' };
 function msgEl(m, peer) {
   const c = ctx.client, a = m.att; const body = [];
-  if (!m.fromMe && m.from) body.push(h('div', { class: 'who', style: { color: avatarColor(m.from) } }, c.nameOf(m.from)));
+  if (!m.fromMe && m.from) body.push(h('div', { class: 'who', style: { color: avatarColor(m.from) } }, c.nameOf(m.from) + (c.state.chats[chatUi.peer]?.tags?.[m.from] ? ' · ' + c.state.chats[chatUi.peer].tags[m.from] : '')));
   if (m.reply) body.push(h('div', { class: 'quote' }, m.reply));
   if (a) body.push(attEl(m));
   if (m.text) body.push(h('div', { class: 'txt' }, hlNodes(linkify(m.text, openUrl), chatUi?.q)));
@@ -369,6 +369,7 @@ function forwardMenu(e, m) {
     const att = m.att ? { ...m.att } : null;
     if (att?.has && !att.data) att.data = await getBlob(m.id);
     if (att) delete att.has;
+    if (att?.kind === 'event') { try { const o = JSON.parse(att.extra); o.rsvp = {}; att.extra = JSON.stringify(o); } catch {} }
     if (att?.kind === 'poll') { try { const o = JSON.parse(att.extra); o.votes = {}; att.extra = JSON.stringify(o); } catch {} }
     c.sendMessage(id, m.text, { reply: '↪ Переслано', att });
     toast('Переслано');
@@ -395,6 +396,17 @@ function attEl(m) {
       let o; try { o = JSON.parse(a.extra); } catch { return h('div', null, 'Опрос недоступен'); }
       const votes = o.votes || {}, total = Object.keys(votes).length, mine = votes[c.me];
       return h('div', { class: 'poll' }, h('b', null, '📊 ' + o.q), o.opts.map((t, i) => { const n = Object.values(votes).filter((v) => v === i).length; return h('div', { class: 'opt' + (mine === i ? ' mine' : ''), onclick: () => c.vote(chatUi.peer, m.id, i) }, h('i', { style: { width: (total ? n / total * 100 : 0) + '%' } }), h('span', null, t), h('span', null, n)); }), h('div', { class: 'hint' }, total ? `Проголосовало: ${total}` : 'Голосов пока нет'));
+    }
+    case 'event': {
+      let o; try { o = JSON.parse(a.extra); } catch { return h('div', null, 'Событие недоступно'); }
+      const rs = o.rsvp || {}, mine = rs[c.me];
+      const who = (k) => Object.keys(rs).filter((id) => rs[id] === k).map((id) => (id === c.me ? 'Вы' : c.nameOf(id)));
+      const btn = (k, t) => { const n = who(k).length; return h('button', { class: 'fchip' + (mine === k ? ' on' : ''), onclick: () => c.rsvp(chatUi.peer, m.id, k) }, n ? `${t} ${n}` : t); };
+      const yes = who('yes'), maybe = who('maybe');
+      return h('div', { class: 'poll' }, h('b', null, '📅 ' + o.t), h('div', { style: { color: 'var(--accent)', margin: '2px 0' } }, fmtWhen(o.at)), o.p && h('div', { class: 'hint' }, '📍 ' + o.p),
+        h('div', { class: 'folders', style: { padding: '6px 0 2px' } }, btn('yes', 'Приду'), btn('maybe', 'Возможно'), btn('no', 'Не смогу')),
+        yes.length > 0 && h('div', { class: 'hint' }, 'Придут: ' + yes.join(', ')), maybe.length > 0 && h('div', { class: 'hint' }, 'Возможно: ' + maybe.join(', ')),
+        o.at > Date.now() + 36e5 && h('button', { class: 'btn', style: { marginTop: '6px' }, onclick: () => addReminder(chatUi.peer, m.id, 'Через час: ' + o.t, o.at - 36e5) }, '⏰ Напомнить за час'));
     }
     default: return h('div', null, 'Вложение');
   }

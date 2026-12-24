@@ -17,6 +17,7 @@ export function haystack(m) {
   let s = m.text || '';
   const a = m.att;
   if (a?.name) s += ' ' + a.name;
+  if (a?.kind === 'event' && a.extra) { try { const o = JSON.parse(a.extra); s += ' ' + (o.t || '') + ' ' + (o.p || ''); } catch {} }
   if ((a?.kind === 'poll' || a?.kind === 'contact') && a.extra) { try { const o = JSON.parse(a.extra); s += ' ' + (o.q || '') + ' ' + (o.opts || []).join(' ') + ' ' + (o.name || '') + ' ' + (o.id || ''); } catch {} }
   return norm(s);
 }

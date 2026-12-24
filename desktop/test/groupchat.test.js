@@ -106,3 +106,28 @@ test('группа: создание, переписка, доставка, ре
   await until(() => !a2.state.chats[gid].members.includes('gc_bob'));
   assert.equal(b.leaveGroup(gid), false);   // чата уже нет
 });
+
+test('группа: событие с ответами «приду/возможно/нет» и метка участника', async () => {
+  const a = await mk('Эва', 'ev_alice'), b = await mk('Ян', 'ev_bob'), c = await mk('Зоя', 'ev_carl');
+  await know(a, b); await know(a, c); await know(b, a); await know(c, a);
+  const gid = a.createGroup('События', ['ev_bob', 'ev_carl']);
+  await until(() => b.state.chats[gid]?.members?.length === 3 && c.state.chats[gid]?.members?.length === 3);
+  const at = Date.now() + 864e5;
+  a.sendMessage(gid, '', { att: { kind: 'event', extra: JSON.stringify({ t: 'Встреча', at, p: 'Офис', rsvp: {} }) } });
+  const find = (x) => x.state.messages[gid]?.find((m) => m.att?.kind === 'event');
+  await until(() => find(b) && find(c));
+  const mid = find(a).id;
+  assert.equal(find(b).id, mid);
+  b.rsvp(gid, mid, 'yes'); c.rsvp(gid, mid, 'maybe');
+  const rs = (x) => JSON.parse(find(x).att.extra).rsvp;
+  await until(() => rs(a).ev_bob === 'yes' && rs(a).ev_carl === 'maybe' && rs(c).ev_bob === 'yes' && rs(b).ev_carl === 'maybe');
+  b.rsvp(gid, mid, 'yes');   // повторное нажатие снимает ответ
+  await until(() => !('ev_bob' in rs(a)) && !('ev_bob' in rs(c)));
+  assert.equal(JSON.parse(find(a).att.extra).t, 'Встреча');
+  // метки: каждый задаёт только свою, видят все
+  c.setMyTag(gid, '  бухгалтер  ');
+  await until(() => a.state.chats[gid].tags?.ev_carl === 'бухгалтер' && b.state.chats[gid].tags?.ev_carl === 'бухгалтер');
+  assert.equal(c.state.chats[gid].tags.ev_carl, 'бухгалтер');
+  c.setMyTag(gid, '');
+  await until(() => !a.state.chats[gid].tags?.ev_carl);
+});
