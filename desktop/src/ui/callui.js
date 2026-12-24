@@ -174,6 +174,20 @@ const remoteMenu = (e) => {
     { label: 'Сохранить снимок', fn: snapshot },
   ]);
 };
+const shareMenu = (e) => {
+  e.preventDefault(); e.stopPropagation();
+  cmenu(document, e.clientX, e.clientY, [
+    { head: 'Мой показ экрана' },
+    { label: 'Качество: 720p', check: ctx.prefs.shareRes === '720', fn: () => setPref('shareRes', '720') },
+    { label: 'Качество: 1080p', check: (ctx.prefs.shareRes || '1080') === '1080', fn: () => setPref('shareRes', '1080') },
+    { label: 'Качество: исходное', check: ctx.prefs.shareRes === 'native', fn: () => setPref('shareRes', 'native') },
+    { sep: true },
+    ...[15, 30, 60].map((f) => ({ label: f + ' кадров/с', check: Number(ctx.prefs.shareFps || 30) === f, fn: () => setPref('shareFps', f) })),
+    { sep: true },
+    { label: 'Звук компьютера при следующем показе', check: ctx.prefs.shareAudio !== false, fn: () => setPref('shareAudio', ctx.prefs.shareAudio === false) },
+    { label: 'Остановить показ экрана', fn: () => calls.stopShare() },
+  ]);
+};
 const localMenu = (e) => {
   e.preventDefault(); e.stopPropagation();
   cmenu(document, e.clientX, e.clientY, [
@@ -335,6 +349,7 @@ function build(s) {
     h('div', { class: 'ctl' }, els.more, els.mic, els.cam, ctx.prefs.callChat === 'off' ? null : els.chatB, hang));
   remote.addEventListener('contextmenu', remoteMenu);
   els.pip.addEventListener('contextmenu', localMenu);
+  els.shareBadge.addEventListener('contextmenu', shareMenu);
   els.who.addEventListener('contextmenu', remoteMenu); els.who.style.pointerEvents = 'auto';
   [remote, local].forEach((v) => { v.addEventListener('loadedmetadata', fitPip); v.addEventListener('resize', fitPip); });
   // приближение чужого экрана колесом, перемещение — перетаскиванием, сброс — двойным щелчком
