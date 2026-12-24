@@ -11,6 +11,7 @@ import { initCallUI } from './callui.js';
 import { initGroupUI, openGroupPicker } from './groupui.js';
 import { openCreateGroup, openGroupInfo } from './groupchat.js';
 import { GroupCall } from '../core/group.js';
+import { whenItems, sendOpts, remindOpts, scheduleSend, addReminder, processDue, countFor, openLaterList } from './later.js';
 import { FILTERS, searchChat, searchAll, snippet, parseDay, splitHits } from './search.js';
 
 const native = ctx.native;
@@ -77,6 +78,8 @@ function startMain(st) {
   const client = new BagClient({ state: st, device: 'Windows', onChange: (s) => { saving = saving.then(() => saveState(native, s)).catch((e) => console.error('save', e)); } });
   client.focused = document.hasFocus();
   ctx.client = client; ctx.openChat = null;
+  ctx.processDue = processDue;
+  setInterval(() => { try { processDue(); } catch (e) { console.error(e); } }, 15000); setTimeout(processDue, 3000);
   ctx.calls = new CallManager(client, () => ctx.prefs);
   ctx.group = new GroupCall(client, () => ctx.prefs, ctx.calls);
   ctx.calls.groupBusy = () => ctx.group.active;
@@ -212,6 +215,7 @@ function renderChatPane() {
   const replyBar = h('div', { class: 'reply-bar', style: { display: 'none' } });
   const fileIn = h('input', { type: 'file', style: { display: 'none' }, onchange: async (e) => { for (const f of e.target.files) await sendFileObj(f, e.target.dataset.kind); e.target.value = ''; } });
   const sendB = h('button', { class: 'ibtn', style: { color: 'var(--accent)' }, title: 'Отправить', onclick: send }, ico('send'));
+  const laterB = h('button', { class: 'ibtn', title: 'Отправить позже', onclick: (e) => sendLater(e) }, '⏰');
   const micB = h('button', { class: 'ibtn', title: 'Голосовое сообщение', onclick: toggleRec }, ico('mic'));
   const clipB = h('button', { class: 'ibtn', title: 'Прикрепить', onclick: (e) => { const r = clipB.getBoundingClientRect(); menu({ clientX: r.left, clientY: r.top - 190 }, [['🖼 Фото', () => pick('photo', 'image/*')], ['📎 Файл', () => pick('file', '')], ['🎵 Музыка', () => pick('music', 'audio/*')], ['📊 Опрос', () => openPollDialog(peer)], ['👤 Контакт', () => openContactPicker(peer)]]); } }, ico('clip'));
   const pick = (kind, accept) => { fileIn.dataset.kind = kind; fileIn.accept = accept; fileIn.click(); };
@@ -220,7 +224,8 @@ function renderChatPane() {
   const scount = h('span', { class: 'hint', style: { minWidth: '70px', textAlign: 'center' } });
   const sbar = h('div', { class: 'sbar', style: { display: 'none' } }, sinp, ssel, scount,
     h('button', { class: 'ibtn', title: 'Раньше (Enter)', onclick: () => stepHit(-1) }, '▲'), h('button', { class: 'ibtn', title: 'Позже (Shift+Enter)', onclick: () => stepHit(1) }, '▼'), h('button', { class: 'ibtn', title: 'Закрыть (Esc)', onclick: () => toggleSearch(false) }, ico('x')));
-  const comp = h('div', { class: 'composer' }, clipB, ta, micB, sendB);
+  const comp = h('div', { class: 'composer' }, clipB, ta, laterB, micB, sendB);
+  sendB.addEventListener('contextmenu', (e) => { e.preventDefault(); sendLater(e); });
   const autosize = () => { ta.style.height = '40px'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
   // черновик: сохраняется при наборе, подставляется при открытии чата
   const dch = c.state.chats[peer]; if (dch?.draft) { ta.value = dch.draft; autosize(); }
@@ -240,6 +245,13 @@ function renderChatPane() {
   if (window.ResizeObserver) { const fit = () => { el.style.setProperty('--top', topStack.offsetHeight + 12 + 'px'); el.style.setProperty('--bot', botStack.offsetHeight + 12 + 'px'); if (chatUi?.stick) msgs.scrollTop = msgs.scrollHeight; }; new ResizeObserver(fit).observe(topStack); new ResizeObserver(fit).observe(botStack); fit(); }
   function drawReply() { clear(replyBar); if (editing) { replyBar.style.display = 'flex'; replyBar.append(h('div', null, '✎ Редактирование'), h('button', { class: 'ibtn', onclick: () => { editing = null; ta.value = ''; autosize(); drawReply(); } }, ico('x'))); ta.focus(); return; } if (!reply) { replyBar.style.display = 'none'; return; } replyBar.style.display = 'flex'; replyBar.append(h('div', null, 'Ответ: ' + reply), h('button', { class: 'ibtn', onclick: () => { reply = null; drawReply(); } }, ico('x'))); ta.focus(); }
   chatUi.drawReply = drawReply;
+  function sendLater(e) {
+    const t = ta.value.trim(); if (!t || editing) { toast('Сначала напишите сообщение'); return; }
+    const r = (e.currentTarget || sendB).getBoundingClientRect();
+    menu({ clientX: r.left - 120, clientY: r.top - 150 }, whenItems('Отправить позже', sendOpts(), (when) => {
+      scheduleSend(peer, ta.value.trim(), when); if (c.state.chats[peer]) delete c.state.chats[peer].draft; ta.value = ''; autosize(); reply = null; drawReply(); updateHeader();
+    }));
+  }
   async function send() {
     if (rec) { stopRec(true); return; }
     const t = ta.value.trim(); if (!t) return;
@@ -266,6 +278,7 @@ function updateHeader() {
   clear(chatUi.hdr).append(avatar(peer, c.nameOf(peer), 40, online && !self && !group), h('div', { class: 'grow t', onclick: () => info(peer) }, h('b', null, c.nameOf(peer)), h('small', { class: typing || (online && !group) ? 'on' : '' }, sub)),
     !self && !group && h('button', { class: 'ibtn', title: 'Аудиозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, false) }, ico('phone')),
     !self && !group && h('button', { class: 'ibtn', title: 'Видеозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, true) }, ico('video')),
+    countFor(peer) > 0 && h('button', { class: 'ibtn', title: 'Отложенные и напоминания', onclick: () => openLaterList(peer) }, '⏰ ' + countFor(peer)),
     h('button', { class: 'ibtn', title: 'Информация', onclick: () => info(peer) }, ico('info')));
 }
 
@@ -314,6 +327,7 @@ function msgEl(m, peer) {
     m.status !== 'failed' && m.status !== 'sending' && [c.state.chats[peer]?.pinMsg === m.id ? 'Открепить' : 'Закрепить', () => c.pinMessage(peer, m.id, c.state.chats[peer]?.pinMsg !== m.id)],
     m.status !== 'failed' && m.status !== 'sending' && ['Переслать…', () => forwardMenu(e, m)],
     ['Ответить', () => { reply = (m.text || preview(m)).slice(0, 120); chatUi.drawReply(); }],
+    m.status !== 'failed' && m.status !== 'sending' && ['Напомнить…', () => menu(e, whenItems('Напомнить о сообщении', remindOpts(), (when) => { addReminder(peer, m.id, m.text || preview(m), when); updateHeader(); }))],
     m.text && ['Копировать', () => navigator.clipboard.writeText(m.text)],
     a && ['photo', 'file', 'music', 'voice', 'vnote'].includes(a.kind) && ['Сохранить как…', () => saveAtt(m)],
     m.fromMe && m.status === 'failed' && ['Повторить отправку', () => retry(peer, m)],

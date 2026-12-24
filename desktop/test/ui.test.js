@@ -104,3 +104,29 @@ test('поиск: по всем чатам, в чате, фильтры, пер�
   await a.ev(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
   await a.until(`getComputedStyle(document.querySelector('.sbar')).display==='none'`);
 });
+
+test('отправить позже и напоминание: планирование, список, срабатывание', async () => {
+  const [a, b] = apps;
+  await a.ev(`document.querySelector('.chat-i')?.click()`);
+  await a.until(`!!document.querySelector('.composer textarea')`);
+  await a.ev(`(()=>{const t=document.querySelector('.composer textarea');t.value='Отложенное сообщение';t.dispatchEvent(new Event('input'));document.querySelector('.composer .ibtn[title="Отправить позже"]').click();})()`);
+  await a.until(`!!document.querySelector('.menu')`);
+  await a.ev(`[...document.querySelectorAll('.menu button')].find(x=>x.textContent.startsWith('Через час')).click()`);
+  await a.until(`[...document.querySelectorAll('.chat-h .ibtn')].some(x=>x.title==='Отложенные и напоминания' && x.textContent.includes('1'))`);
+  assert.equal(await a.ev(`document.querySelector('.composer textarea').value`), '');
+  // у Боба сообщения пока нет
+  assert.equal(await b.ev(`[...document.querySelectorAll('.msg .txt')].some(e=>e.textContent==='Отложенное сообщение')`), false);
+  // время пришло
+  await a.ev(`(()=>{__bag.client.state.sched.forEach(x=>x.at=Date.now()-1000);__bag.processDue();})()`);
+  await b.until(`[...document.querySelectorAll('.msg .txt')].some(e=>e.textContent==='Отложенное сообщение')`, 15000);
+  assert.equal(await a.ev(`(__bag.client.state.sched||[]).length`), 0);
+  // напоминание о сообщении: меню → Напомнить… → список
+  await a.ev(`document.querySelector('.msg .txt').closest('.msg').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:200,clientY:200}))`);
+  await a.until(`!!document.querySelector('.menu')`);
+  await a.ev(`[...document.querySelectorAll('.menu button')].find(x=>x.textContent.startsWith('Напомнить')).click()`);
+  await a.until(`[...document.querySelectorAll('.menu button')].some(x=>x.textContent.startsWith('Через 15 минут'))`);
+  await a.ev(`[...document.querySelectorAll('.menu button')].find(x=>x.textContent.startsWith('Через 15 минут')).click()`);
+  assert.equal(await a.ev(`__bag.client.state.rem.length`), 1);
+  await a.ev(`(()=>{__bag.client.state.rem[0].at=Date.now()-1;__bag.processDue();})()`);
+  assert.equal(await a.ev(`__bag.client.state.rem.length`), 0);
+});
