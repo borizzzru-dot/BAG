@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.AlertDialog
@@ -51,6 +52,7 @@ fun GroupInfoSheet(gid: String, onDismiss: () -> Unit, onLeft: () -> Unit) {
     var title by remember(chat.title) { mutableStateOf(chat.title) }
     var adding by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
+    var tagging by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<String?>(null) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(bottom = 24.dp)) {
@@ -67,11 +69,15 @@ fun GroupInfoSheet(gid: String, onDismiss: () -> Unit, onLeft: () -> Unit) {
                         Avatar(name, id, 40.dp); Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                            Text("@$id", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("@$id" + (chat.tags[id]?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (id != repo.myId) IconButton({ removing = id }) { Icon(Icons.Default.Close, "Убрать") }
                     }
                 }
+            }
+            Row(Modifier.fillMaxWidth().clickable { tagging = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Edit, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(16.dp))
+                Text("Моя метка в группе" + (chat.tags[repo.myId.orEmpty()]?.let { ": $it" } ?: ""))
             }
             Row(Modifier.fillMaxWidth().clickable { adding = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.PersonAdd, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(16.dp)); Text("Добавить участников")
@@ -80,6 +86,16 @@ fun GroupInfoSheet(gid: String, onDismiss: () -> Unit, onLeft: () -> Unit) {
                 Icon(Icons.Default.ExitToApp, null, tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(16.dp)); Text("Выйти из группы", color = MaterialTheme.colorScheme.error)
             }
         }
+    }
+    if (tagging) {
+        var tg by remember { mutableStateOf(chat.tags[repo.myId.orEmpty()].orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { tagging = false },
+            title = { Text("Моя метка в группе") },
+            text = { OutlinedTextField(tg, { tg = it.take(20) }, singleLine = true, placeholder = { Text("Например: бухгалтер") }, supportingText = { Text("Видна всем участникам рядом с вашим именем") }) },
+            confirmButton = { TextButton({ repo.setMyTag(gid, tg); tagging = false }) { Text("Сохранить") } },
+            dismissButton = { TextButton({ tagging = false }) { Text("Отмена") } },
+        )
     }
     if (adding) {
         var picked by remember { mutableStateOf(setOf<String>()) }

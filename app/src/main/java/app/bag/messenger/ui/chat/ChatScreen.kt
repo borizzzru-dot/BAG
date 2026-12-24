@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Person
@@ -368,6 +369,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                 AttachItem(Icons.Outlined.Image, "Фото") { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                                 AttachItem(Icons.Outlined.Description, "Файл") { filePicker.launch(arrayOf("*/*")) }
                                 AttachItem(Icons.Outlined.Poll, "Опрос") { attach = false; dialog = "poll" }
+                                AttachItem(Icons.Outlined.Event, "Событие") { attach = false; dialog = "event" }
                                 AttachItem(Icons.Outlined.Person, "Контакт") { attach = false; dialog = "contact" }
                                 AttachItem(Icons.Outlined.MusicNote, "Музыка") { musicPicker.launch(arrayOf("audio/*")) }
                             }
@@ -490,7 +492,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         myId = repo.myId.orEmpty(), onReact = { e -> repo.react(peerId, m.id, e) },
                         onEdit = { editing = m; reply = null; text = m.text }, onDeleteAll = { repo.deleteForEveryone(peerId, m.id) },
                         pinned = chat?.pinMsg == m.id, onPin = { repo.pinMessage(peerId, m.id, chat?.pinMsg != m.id) }, onForward = { forwarding = m }, onRemind = { remindMsg = m; dialog = "remind" },
-                        onVote = { opt -> repo.vote(peerId, m.id, opt) }, onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") })
+                        onVote = { opt -> repo.vote(peerId, m.id, opt) }, onRsvp = { a -> repo.rsvp(peerId, m.id, a) }, tag = chat?.tags?.get(m.from).orEmpty(), onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") })
                 }
             }
         }
@@ -577,6 +579,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             state.scheduled.filter { it.chatId == peerId }, state.reminders.filter { it.chatId == peerId },
             onCancelScheduled = { repo.cancelScheduled(it) }, onCancelReminder = { repo.cancelReminder(it) }, onDismiss = { dialog = null },
         )
+        "event" -> EventDialog(onDismiss = { dialog = null }, onCreate = { t, at, place -> repo.sendEvent(peerId, t, at, place); dialog = null })
         "poll" -> PollDialog(onDismiss = { dialog = null }, onCreate = { q, o -> repo.sendPoll(peerId, q, o); dialog = null })
         "contact" -> ContactPickDialog(
             contacts = state.contacts.filter { it.id != peerId }.map { it.id to it.name },
@@ -687,7 +690,7 @@ private fun openAttachment(ctx: android.content.Context, a: Attachment, toast: (
 }
 
 @Composable
-private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit) {
+private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit) {
     val ctx = LocalContext.current
     val actions = LocalActions.current
     val repo = LocalRepo.current
@@ -738,6 +741,35 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
                 else TextButton({ onAddContact(id, name) }, contentPadding = PaddingValues(0.dp)) { Text("Добавить в контакты") }
             }
         }
+        "event" -> {
+            val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
+            val at = o?.optLong("at") ?: 0L
+            val place = o?.optString("p").orEmpty()
+            val title = o?.optString("t").orEmpty()
+            val rsvp = o?.optJSONObject("rsvp")
+            val answers = rsvp?.keys()?.asSequence()?.associateWith { rsvp.optString(it) }.orEmpty()
+            val mine = answers[repo.myId.orEmpty()].orEmpty()
+            fun names(kind: String) = answers.filterValues { it == kind }.keys.map { if (it == repo.myId) "Вы" else repo.nameOf(it) }
+            Column(Modifier.widthIn(min = 230.dp)) {
+                Text("📅 $title", fontWeight = FontWeight.SemiBold)
+                Text(whenText(at), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 2.dp))
+                if (place.isNotBlank()) Text("📍 $place", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("yes" to "Приду", "maybe" to "Возможно", "no" to "Не смогу").forEach { (k, label) ->
+                        val n = answers.values.count { it == k }
+                        androidx.compose.material3.FilterChip(
+                            selected = mine == k, onClick = { onRsvp(k) },
+                            label = { Text(if (n > 0) "$label $n" else label, style = MaterialTheme.typography.labelMedium) },
+                        )
+                    }
+                }
+                names("yes").takeIf { it.isNotEmpty() }?.let { Text("Придут: " + it.joinToString(", "), style = MaterialTheme.typography.bodySmall) }
+                names("maybe").takeIf { it.isNotEmpty() }?.let { Text("Возможно: " + it.joinToString(", "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (at > System.currentTimeMillis() + 3_600_000L) TextButton({
+                    repo.addReminder(m.chatId, m.id, "Через час: $title", at - 3_600_000L); actions.toast("Напомню за час до начала")
+                }, contentPadding = PaddingValues(0.dp)) { Text("Напомнить за час") }
+            }
+        }
         "poll" -> {
             val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
             val opts = o?.optJSONArray("opts")?.let { arr -> List(arr.length()) { arr.getString(it) } }.orEmpty()
@@ -767,7 +799,7 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
 private fun Bubble(
     m: Message, scale: Float, inContacts: Boolean,
     onReply: () -> Unit, onRetry: () -> Unit, onDelete: () -> Unit,
-    onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit,
+    onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit = {}, tag: String = "",
     myId: String = "", onReact: (String) -> Unit = {}, onEdit: () -> Unit = {}, onDeleteAll: () -> Unit = {},
     pinned: Boolean = false, onPin: () -> Unit = {}, onForward: () -> Unit = {}, onRemind: () -> Unit = {},
 ) {
@@ -811,7 +843,7 @@ private fun Bubble(
                     .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 if (!mine && m.from.isNotBlank()) Text(
-                    LocalRepo.current.nameOf(m.from), color = MaterialTheme.colorScheme.primary,
+                    LocalRepo.current.nameOf(m.from) + if (tag.isNotBlank()) " · $tag" else "", color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 2.dp),
                 )
                 m.replyText?.let {
@@ -820,7 +852,7 @@ private fun Bubble(
                         Text(it, Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact) }
+                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp) }
                 if (m.text.isNotBlank()) {
                     val st = MaterialTheme.typography.bodyLarge
                     Text(m.text, style = st.copy(fontSize = st.fontSize * scale, lineHeight = st.lineHeight * scale), modifier = Modifier.padding(top = if (m.att != null) 4.dp else 0.dp))
@@ -877,4 +909,28 @@ private fun Bubble(
             }
         }
     }
+}
+
+
+@Composable
+private fun EventDialog(onDismiss: () -> Unit, onCreate: (String, Long, String) -> Unit) {
+    var title by remember { mutableStateOf("") }
+    var place by remember { mutableStateOf("") }
+    var at by remember { mutableStateOf(0L) }
+    var picking by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Новое событие") },
+        text = {
+            Column {
+                OutlinedTextField(title, { title = it.take(60) }, label = { Text("Название") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(place, { place = it.take(80) }, label = { Text("Место (необязательно)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                TextButton({ picking = true }) { Text(if (at == 0L) "Выбрать дату и время" else "Когда: " + whenText(at)) }
+            }
+        },
+        confirmButton = { TextButton({ onCreate(title, at, place) }, enabled = title.isNotBlank() && at > System.currentTimeMillis()) { Text("Создать") } },
+        dismissButton = { TextButton(onDismiss) { Text("Отмена") } },
+    )
+    if (picking) WhenDialog("Когда", eventOptions(), onPick = { at = it; picking = false }, onDismiss = { picking = false })
 }

@@ -444,7 +444,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             "photo", "file", "music", "voice", "vnote" ->
                 attachments.saveIncoming(id, k, it.optString("name", "file"), it.optString("mime"), it.optString("data"))
                     ?: Attachment(k, it.optString("name", "file"), it.optString("mime"), 0, null)
-            "contact", "poll" -> Attachment(k, extra = it.optString("extra"))
+            "contact", "poll", "event" -> Attachment(k, extra = it.optString("extra"))
             else -> null
         }
     }
@@ -528,6 +528,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     if (c.id != chat) c else if (on) c.copy(pinMsg = mid) else if (c.pinMsg == mid) c.copy(pinMsg = "") else c
                 })
             }
+            "rsvp" -> updateMessage(chat, mid) { m -> applyRsvp(m, who, b.optString("a")) }
+            "tag" -> mutate { s ->
+                val t = b.optString("t").trim().take(20)
+                s.copy(chats = s.chats.map { c ->
+                    if (c.id != chat || who !in c.members) c else c.copy(tags = if (t.isEmpty()) c.tags - who else c.tags + (who to t))
+                })
+            }
             "del" -> mutate { s ->
                 val m = s.messages[chat].orEmpty().find { it.id == mid }
                 if (m == null || m.fromMe != (who == myId)) s
@@ -590,9 +597,9 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     /** Переслать сообщение в другой чат (вложение берётся из локального файла). */
     fun forwardMessage(target: String, m: Message) {
         val att = m.att?.let { a ->
-            if (a.kind == "poll") {
+            if (a.kind == "poll" || a.kind == "event") {
                 val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
-                o?.put("votes", JSONObject())
+                o?.put(if (a.kind == "poll") "votes" else "rsvp", JSONObject())
                 a.copy(extra = o?.toString() ?: a.extra)
             } else a
         }
@@ -643,6 +650,15 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 }
             }
         }
+    }
+
+    private fun applyRsvp(msg: Message, who: String, answer: String): Message {
+        val a = msg.att ?: return msg
+        if (a.kind != "event") return msg
+        val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull() ?: return msg
+        val r = o.optJSONObject("rsvp") ?: JSONObject().also { o.put("rsvp", it) }
+        if (answer in listOf("yes", "maybe", "no")) r.put(who, answer) else r.remove(who)
+        return msg.copy(att = a.copy(extra = o.toString()))
     }
 
     private fun applyVote(msg: Message, voter: String, opt: Int): Message {
@@ -791,6 +807,30 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun sendPoll(peer: String, question: String, options: List<String>) {
         val o = JSONObject().put("q", question.trim()).put("opts", JSONArray(options.map { it.trim() })).put("votes", JSONObject())
         sendMessage(peer, "", null, Attachment("poll", extra = o.toString()))
+    }
+
+    /** Событие: название, время и место; участники отвечают «Приду / Возможно / Не смогу». */
+    fun sendEvent(peer: String, title: String, at: Long, place: String) {
+        val o = JSONObject().put("t", title.trim()).put("at", at).put("p", place.trim()).put("rsvp", JSONObject())
+        sendMessage(peer, "", null, Attachment("event", extra = o.toString()))
+    }
+
+    fun rsvp(chat: String, mid: String, answer: String) {
+        val me = myId ?: return
+        val cur = _state.value.messages[chat].orEmpty().find { it.id == mid }?.att?.extra
+            ?.let { runCatching { JSONObject(it).optJSONObject("rsvp")?.optString(me).orEmpty() }.getOrDefault("") }.orEmpty()
+        val a = if (cur == answer) "" else answer   // повторное нажатие снимает ответ
+        val body = JSONObject().put("x", "rsvp").put("a", a)
+        applyAction(chat, me, mid, body)
+        sendAction(chat, mid, body)
+    }
+
+    /** Моя метка в группе (видна всем участникам рядом с именем). */
+    fun setMyTag(gid: String, tag: String) {
+        val me = myId ?: return
+        val body = JSONObject().put("x", "tag").put("t", tag.trim().take(20))
+        applyAction(gid, me, UUID.randomUUID().toString(), body)
+        sendAction(gid, UUID.randomUUID().toString(), body)
     }
 
     fun vote(chat: String, msgId: String, opt: Int) {

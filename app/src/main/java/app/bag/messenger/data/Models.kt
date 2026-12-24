@@ -55,6 +55,7 @@ data class Message(
             "voice" -> "Голосовое сообщение"
             "vnote" -> "Видеосообщение"
             "contact" -> "Контакт"
+            "event" -> "Событие: " + runCatching { JSONObject(a.extra.orEmpty()).optString("t") }.getOrDefault("")
             "poll" -> "Опрос: " + runCatching { JSONObject(a.extra.orEmpty()).optString("q") }.getOrDefault("")
             else -> text
         }
@@ -81,6 +82,8 @@ data class Chat(
     val members: List<String> = emptyList(),
     /** Пользовательская папка (id из AppState.folders); пусто — вне папок. */
     val folder: String = "",
+    /** Группа: метки участников (id → короткая подпись, которую участник задал себе сам). */
+    val tags: Map<String, String> = emptyMap(),
 ) {
     val isGroup get() = members.isNotEmpty()
 }
@@ -188,7 +191,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         JSONObject().put("id", it.id).put("pin", it.pinned).put("mute", it.muted)
             .put("arch", it.archived).put("unread", it.unread).put("t", it.lastTime)
             .put("mu", it.muteUntil).put("si", it.silent).put("dr", if (it.draft.isBlank()) null else it.draft).put("pm", if (it.pinMsg.isBlank()) null else it.pinMsg)
-            .put("gt", if (it.title.isBlank()) null else it.title).put("gm", if (it.members.isEmpty()) null else JSONArray(it.members)).put("fo", if (it.folder.isBlank()) null else it.folder)
+            .put("gt", if (it.title.isBlank()) null else it.title).put("gm", if (it.members.isEmpty()) null else JSONArray(it.members)).put("fo", if (it.folder.isBlank()) null else it.folder).put("tg", if (it.tags.isEmpty()) null else JSONObject(it.tags as Map<*, *>))
     }))
     put("messages", JSONObject().also { o ->
         messages.forEach { (chat, list) ->
@@ -291,7 +294,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         contacts = o.optJSONArray("contacts")?.mapObjects { Contact(it.getString("id"), it.getString("name"), it.optBoolean("fav"), it.optString("pub"), it.optBoolean("kc"), it.optString("pp")) }.orEmpty(),
         chats = o.optJSONArray("chats")?.mapObjects {
             Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optLong("mu"), it.optBoolean("si"), it.optInt("unread"), it.optLong("t"), it.optString("dr"), it.optString("pm"),
-                it.optString("gt"), it.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i) } }.orEmpty(), it.optString("fo"))
+                it.optString("gt"), it.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i) } }.orEmpty(), it.optString("fo"), it.optJSONObject("tg")?.let { o -> o.keys().asSequence().associateWith { k -> o.optString(k) } }.orEmpty())
         }.orEmpty(),
         messages = msgs,
         stories = o.optJSONArray("stories")?.mapObjects { Story(it.getString("sid"), it.getString("a"), it.getString("text"), it.optInt("c"), it.getLong("t"), it.optString("img").ifBlank { null }) }.orEmpty(),

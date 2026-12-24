@@ -78,6 +78,16 @@ fun sendLaterOptions(): List<Pair<String, Long>> {
     )
 }
 
+fun eventOptions(): List<Pair<String, Long>> {
+    val now = System.currentTimeMillis()
+    return listOf(
+        "Сегодня в 19:00" to todayAt(19),
+        "Завтра в 12:00" to todayAt(12, 0, 1),
+        "Завтра в 19:00" to todayAt(19, 0, 1),
+        "Через неделю" to now + 7 * 24 * 3_600_000L,
+    )
+}
+
 fun remindOptions(): List<Pair<String, Long>> {
     val now = System.currentTimeMillis()
     return listOf(
