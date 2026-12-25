@@ -108,6 +108,8 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private val _remoteVideo = MutableStateFlow<VideoTrack?>(null)
     val remoteVideo: StateFlow<VideoTrack?> = _remoteVideo.asStateFlow()
     private val _lastEnded = MutableStateFlow<String?>(null)
+    /** Идёт ли групповой звонок (задаёт GroupCallManager): пока он идёт, одиночный начать и принять нельзя. */
+    @Volatile var groupBusy: () -> Boolean = { false }
     /** Короткое сообщение об окончании звонка («Абонент не в сети» и т.п.) для показа в UI. */
     val lastEnded: StateFlow<String?> = _lastEnded.asStateFlow()
     fun consumeEnded() { _lastEnded.value = null }
@@ -155,7 +157,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
     // ------------------------------------------------------------------ публичное API
     fun startCall(peerId: String, video: Boolean) {
-        if (_session.value != null) return
+        if (_session.value != null || groupBusy()) return
         if (!repo.state.value.settings.webrtcCalls) { _lastEnded.value = "Звонки по WebRTC отключены в настройках"; return }
         _session.value = CallSession(peerId, video, incoming = false, phase = Phase.RINGING, camOn = video)
         prepareAudio()
@@ -511,12 +513,8 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
     private fun onSignal(m: JSONObject) {
         val from = m.optString("from")
-        // Групповые звонки (поле gid) поддерживает пока только Windows-версия: вежливо отклоняем приглашение, остальное игнорируем
-        if (m.has("gid")) {
-            if (m.optString("type") == "call-offer" && m.optString("g") == "inv" && repo.devices.value.size <= 1)
-                repo.sendCall(JSONObject().put("type", "call-reject").put("to", from).put("gid", m.optString("gid")).put("reason", "busy"))
-            return
-        }
+        // Сигналы с полем gid относятся к групповому звонку — ими занимается GroupCallManager
+        if (m.has("gid")) return
         when (m.optString("type")) {
             "call-taken" -> {
                 if (from != repo.myId) return
@@ -542,7 +540,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                     releaseMedia()
                     _session.value = null
                     glare = true
-                } else if (cur != null) {
+                } else if (cur != null || groupBusy()) {
                     // при нескольких устройствах ответить может другое — не отбиваем звонок
                     if (repo.devices.value.size <= 1) repo.sendCall(JSONObject().put("type", "call-reject").put("to", from).put("reason", "busy"))
                     return
@@ -633,6 +631,9 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     }
 
     // ------------------------------------------------------------------ WebRTC
+    /** Общая фабрика WebRTC для групповых звонков (один модуль звука на приложение). */
+    internal fun sharedFactory(): PeerConnectionFactory = ensureFactory()
+
     private fun ensureFactory(): PeerConnectionFactory {
         factory?.let { return it }
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions())

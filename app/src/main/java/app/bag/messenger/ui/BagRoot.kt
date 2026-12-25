@@ -75,12 +75,15 @@ import app.bag.messenger.call.Phase
 import app.bag.messenger.ui.theme.LocalGlass
 import app.bag.messenger.ui.theme.glassPanel
 import app.bag.messenger.ui.call.CallScreen
+import app.bag.messenger.ui.call.GroupCallScreen
+import app.bag.messenger.call.GPhase
 import app.bag.messenger.ui.chat.ChatScreen
 import app.bag.messenger.ui.chat.ContactProfileScreen
 import app.bag.messenger.ui.chats.ArchiveScreen
 import app.bag.messenger.ui.chats.ChatListScreen
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.LocalCalls
+import app.bag.messenger.ui.common.LocalGroupCalls
 import app.bag.messenger.ui.common.LocalRepo
 import app.bag.messenger.ui.common.durationText
 import app.bag.messenger.ui.contacts.ContactsScreen
@@ -119,12 +122,17 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 
     val nav = rememberNavController()
     val session by calls.session.collectAsStateWithLifecycle()
+    val gcalls = LocalGroupCalls.current
+    val gsession by gcalls.session.collectAsStateWithLifecycle()
+    var gMin by remember { mutableStateOf(false) }
     var minimized by remember { mutableStateOf(false) }
     val ended by calls.lastEnded.collectAsStateWithLifecycle()
     val remoteVideo by calls.remoteVideo.collectAsStateWithLifecycle()
     val pip by app.bag.messenger.PipState.active.collectAsStateWithLifecycle()
 
     LaunchedEffect(session == null) { if (session != null) minimized = false }
+    LaunchedEffect(gsession == null) { if (gsession != null) gMin = false }
+    LaunchedEffect(Unit) { gcalls.notices.collect { actions.toast(it) } }
     LaunchedEffect(pip) { if (pip) minimized = false }
     LaunchedEffect(ended) { ended?.let { actions.toast(it); calls.consumeEnded() } }
     LaunchedEffect(openChat) { if (openChat != null) { nav.navigate("chat/$openChat") { launchSingleTop = true }; onChatOpened() } }
@@ -155,6 +163,10 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                 val s = session
                 AnimatedVisibility(s != null && minimized && !(s.video && remoteVideo != null)) {
                     if (s != null) ActiveCallBar(s.peerId, s.startedAt, s.phase) { minimized = false }
+                }
+                val gs = gsession
+                AnimatedVisibility(gs != null && gMin) {
+                    if (gs != null) ActiveGroupBar(gcalls.titleFor(gs.members), gs.startedAt, gs.phase) { gMin = false }
                 }
                 NavHost(nav, startDestination = "chats", modifier = Modifier.weight(1f)) {
                     composable("chats") {
@@ -221,6 +233,9 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
         // экран звонка — поверх всего
         AnimatedVisibility(session != null && !minimized) {
             session?.let { CallScreen(it, onMinimize = { minimized = true }) }
+        }
+        AnimatedVisibility(gsession != null && !gMin) {
+            gsession?.let { GroupCallScreen(it, onMinimize = { gMin = true }) }
         }
     }
 }
@@ -315,6 +330,27 @@ private fun ActiveCallBar(peerId: String, startedAt: Long?, phase: Phase, onClic
         Text(
             "${repo.nameOf(peerId)} · " + if (startedAt != null) durationText(elapsed) else if (phase == Phase.RINGING) "вызов…" else "соединение…",
             color = Color.White,
+        )
+        Spacer(Modifier.weight(1f))
+        Text("Вернуться", color = Color.White, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+/** Плашка «идёт групповой звонок», когда экран звонка свёрнут. */
+@Composable
+private fun ActiveGroupBar(title: String, startedAt: Long?, phase: GPhase, onClick: () -> Unit) {
+    val elapsed by produceState(0, startedAt) {
+        while (true) { value = startedAt?.let { ((System.currentTimeMillis() - it) / 1000).toInt() } ?: 0; delay(1000) }
+    }
+    Row(
+        Modifier.fillMaxWidth().background(Color(0xFF2E9E5B)).statusBarsPadding().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Call, null, tint = Color.White)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "$title · " + if (startedAt != null) durationText(elapsed) else if (phase == GPhase.RINGING) "приглашение…" else "соединение…",
+            color = Color.White, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
         )
         Spacer(Modifier.weight(1f))
         Text("Вернуться", color = Color.White, style = MaterialTheme.typography.labelLarge)

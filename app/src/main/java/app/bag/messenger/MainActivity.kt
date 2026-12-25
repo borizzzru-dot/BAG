@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import app.bag.messenger.call.GPhase
 import app.bag.messenger.call.Phase
 import app.bag.messenger.data.ThemeMode
 import app.bag.messenger.ui.theme.resolveTheme
@@ -32,6 +33,7 @@ import app.bag.messenger.ui.BagRoot
 import app.bag.messenger.ui.common.Actions
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.LocalCalls
+import app.bag.messenger.ui.common.LocalGroupCalls
 import app.bag.messenger.ui.common.LocalRepo
 import app.bag.messenger.ui.common.LocalUpdater
 import app.bag.messenger.ui.theme.BagTheme
@@ -54,10 +56,10 @@ class MainActivity : ComponentActivity() {
         openChat.value = intent?.getStringExtra(Notifier.EXTRA_CHAT)
         val app = application as BagApp
         lifecycleScope.launch {
-            app.calls.session.collect { sess ->
+            kotlinx.coroutines.flow.combine(app.calls.session, app.groupCalls.session) { a, b -> a to b }.collect { (sess, grp) ->
                 if (Build.VERSION.SDK_INT >= 27) {
-                    setShowWhenLocked(sess != null)
-                    setTurnScreenOn(sess?.incoming == true && sess.phase == Phase.RINGING)
+                    setShowWhenLocked(sess != null || grp != null)
+                    setTurnScreenOn((sess?.incoming == true && sess.phase == Phase.RINGING) || (grp?.incoming == true && grp.phase == GPhase.RINGING))
                 }
             }
         }
@@ -83,6 +85,7 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalRepo provides app.repo,
                     LocalCalls provides app.calls,
+                    LocalGroupCalls provides app.groupCalls,
                     LocalUpdater provides app.updater,
                     LocalActions provides rememberActions(app),
                 ) {
@@ -156,6 +159,12 @@ class MainActivity : ComponentActivity() {
                 },
                 toast = { toast(it) },
                 enableCamera = { withPerms(true) { app.calls.enableCamera() } },
+                startGroupCall = { ids, video -> withPerms(video) { app.groupCalls.start(ids, video) } },
+                acceptGroupCall = {
+                    val video = app.groupCalls.session.value?.video == true
+                    withPerms(video) { app.groupCalls.accept(true) }
+                },
+                enableGroupCamera = { withPerms(true) { app.groupCalls.toggleCamera() } },
                 shareScreen = {
                     // для звука устройства (AudioPlaybackCapture) нужен доступ к записи звука: запрашиваем до системного окна показа экрана
                     withPerms(false) {

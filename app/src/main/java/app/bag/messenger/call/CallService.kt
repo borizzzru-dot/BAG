@@ -22,7 +22,8 @@ class CallService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_HANGUP) {
-            (application as BagApp).calls.hangUp()
+            val app = application as BagApp
+            if (app.groupCalls.session.value != null) app.groupCalls.leave() else app.calls.hangUp()
             return START_NOT_STICKY
         }
         val video = intent?.getBooleanExtra(EXTRA_VIDEO, false) == true

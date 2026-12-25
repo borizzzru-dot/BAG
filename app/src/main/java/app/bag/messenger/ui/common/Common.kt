@@ -40,6 +40,7 @@ import java.util.Locale
 
 val LocalRepo = compositionLocalOf<BagRepository> { error("no repo") }
 val LocalCalls = compositionLocalOf<CallManager> { error("no calls") }
+val LocalGroupCalls = compositionLocalOf<app.bag.messenger.call.GroupCallManager> { error("no group calls") }
 val LocalUpdater = compositionLocalOf<app.bag.messenger.net.Updater> { error("no updater") }
 
 /** Действия, требующие разрешений Android (запрашиваются в момент использования). */
@@ -51,6 +52,9 @@ class Actions(
     val toast: (String) -> Unit,
     val enableCamera: () -> Unit,
     val shareScreen: () -> Unit,
+    val startGroupCall: (ids: List<String>, video: Boolean) -> Unit,
+    val acceptGroupCall: () -> Unit,
+    val enableGroupCamera: () -> Unit,
 )
 val LocalActions = compositionLocalOf<Actions> { error("no actions") }
 

@@ -77,11 +77,11 @@ object Notifier {
         .setContentIntent(openIntent(ctx, null, 5))
         .build()
 
-    fun incomingCall(ctx: Context, name: String, video: Boolean) {
+    fun incomingCall(ctx: Context, name: String, video: Boolean, group: Boolean = false) {
         if (!allowed(ctx)) return
         val n = NotificationCompat.Builder(ctx, CH_CALLS)
             .setSmallIcon(R.drawable.ic_stat_bag)
-            .setContentTitle(name).setContentText(if (video) "Входящий видеозвонок" else "Входящий звонок")
+            .setContentTitle(name).setContentText(if (group) (if (video) "Входящий групповой видеозвонок" else "Входящий групповой звонок") else if (video) "Входящий видеозвонок" else "Входящий звонок")
             .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true).setOnlyAlertOnce(true)
             .setFullScreenIntent(openIntent(ctx, null, 4), true)

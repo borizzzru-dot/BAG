@@ -306,7 +306,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
 }
 
 @Composable
-private fun RoundButton(icon: ImageVector, desc: String, color: Color, onClick: () -> Unit) {
+internal fun RoundButton(icon: ImageVector, desc: String, color: Color, onClick: () -> Unit) {
     Box(Modifier.size(72.dp).clip(CircleShape).background(color).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, desc, tint = Color.White, modifier = Modifier.size(32.dp))
     }
@@ -314,7 +314,7 @@ private fun RoundButton(icon: ImageVector, desc: String, color: Color, onClick: 
 
 /** Включено — горит зелёным; выключено — не горит, значок перечёркнут (…Off). */
 @Composable
-private fun Toggle(icon: ImageVector, desc: String, on: Boolean, badge: ImageVector? = null, onClick: () -> Unit) {
+internal fun Toggle(icon: ImageVector, desc: String, on: Boolean, badge: ImageVector? = null, onClick: () -> Unit) {
     Box(
         Modifier.size(48.dp).clip(CircleShape).background(if (on) Green else Color.White.copy(alpha = 0.18f)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,

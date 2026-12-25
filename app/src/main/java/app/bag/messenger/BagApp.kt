@@ -12,6 +12,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.bag.messenger.call.CallManager
+import app.bag.messenger.call.GroupCallManager
 import app.bag.messenger.data.BagRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +22,7 @@ class BagApp : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     lateinit var repo: BagRepository
     lateinit var calls: CallManager
+    lateinit var groupCalls: GroupCallManager
     lateinit var updater: app.bag.messenger.net.Updater
 
     override fun onCreate() {
@@ -28,6 +30,7 @@ class BagApp : Application() {
         Notifier.createChannels(this)
         repo = BagRepository(this, scope)
         calls = CallManager(this, repo, scope)
+        groupCalls = GroupCallManager(this, repo, scope, calls)
         updater = app.bag.messenger.net.Updater(this, scope)
         repo.connectIfReady()
         app.bag.messenger.push.Push.init(this)
@@ -36,11 +39,12 @@ class BagApp : Application() {
                 repo.appInForeground = true
                 repo.connectIfReady()
                 calls.onForeground()
+                groupCalls.onForeground()
             }
             override fun onStop(owner: LifecycleOwner) {
                 repo.appInForeground = false
                 // режим энергосбережения: без фонового соединения закрываем сокет, когда приложение свёрнуто
-                if (!repo.state.value.settings.keepAlive && calls.session.value == null) repo.disconnect()
+                if (!repo.state.value.settings.keepAlive && calls.session.value == null && groupCalls.session.value == null) repo.disconnect()
             }
         })
 

@@ -152,6 +152,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import app.bag.messenger.ui.common.LocalCalls
+import app.bag.messenger.call.GROUP_MAX
+import app.bag.messenger.ui.call.GroupCallPicker
 import kotlinx.coroutines.delay
 
 @Composable
@@ -184,6 +186,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var kind by remember { mutableStateOf("all") }   // фильтр поиска по вложениям
     var menu by remember { mutableStateOf(false) }
     var groupInfo by remember { mutableStateOf(false) }
+    var gcPick by remember { mutableStateOf<Boolean?>(null) }   // выбор участников группового звонка (true — видео)
     var confirm by remember { mutableStateOf<String?>(null) }
 
     // черновик: сохраняется при наборе и при выходе из чата
@@ -293,6 +296,13 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     if (!self && !isGroup && webrtc) {
                         IconButton({ actions.startCall(peerId, false) }) { Icon(Icons.Default.Call, "Звонок") }
                         IconButton({ actions.startCall(peerId, true) }) { Icon(Icons.Default.Videocam, "Видеозвонок") }
+                    }
+                    if (isGroup && webrtc) {
+                        val others = chat?.members.orEmpty().filter { it != repo.myId }
+                        if (others.isNotEmpty()) {
+                            IconButton({ if (others.size < GROUP_MAX) actions.startGroupCall(others, false) else gcPick = false }) { Icon(Icons.Default.Call, "Групповой звонок") }
+                            IconButton({ if (others.size < GROUP_MAX) actions.startGroupCall(others, true) else gcPick = true }) { Icon(Icons.Default.Videocam, "Групповой видеозвонок") }
+                        }
                     }
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
@@ -555,6 +565,9 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         )
     }
     if (groupInfo) GroupInfoSheet(peerId, { groupInfo = false }, onBack)
+    gcPick?.let { v ->
+        GroupCallPicker(chat?.members.orEmpty().filter { it != repo.myId }, v, { ids -> gcPick = null; actions.startGroupCall(ids, v) }, { gcPick = null })
+    }
     when (dialog) {
         "notify" -> NotifyDialog(
             current = when {
