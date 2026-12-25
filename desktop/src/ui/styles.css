@@ -161,3 +161,5 @@ mark{background:#ffd54f;color:#000;border-radius:3px;padding:0 1px}
 .sec{padding:8px 12px 4px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
 .chat-i .prev mark{background:#ffd54f;color:#000}
 .media-btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+
+.stt{margin-top:6px;max-width:320px}.stt-t{white-space:pre-wrap;line-height:1.35}.stt-a{display:inline-block;margin-top:3px;font-size:12px;color:var(--accent,#7c6cf6);cursor:pointer}.stt-a:hover{text-decoration:underline}

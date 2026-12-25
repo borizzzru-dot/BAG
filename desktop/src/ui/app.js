@@ -1,3 +1,4 @@
+import './stt.js';
 import './diag.js';
 import { BagClient, register, linkJoin, normalizeServerUrl, FILE_LIMIT, isGroupId } from '../core/client.js';
 import { CallManager } from '../core/call.js';
@@ -383,12 +384,41 @@ async function attBlob(m) {
   return new Blob([u], { type: m.att.mime || 'application/octet-stream' });
 }
 async function urlFor(m) { if (mediaUrls.has(m.id)) return mediaUrls.get(m.id); const b = await attBlob(m); if (!b) return null; const u = URL.createObjectURL(b); mediaUrls.set(m.id, u); return u; }
+// «Aa Расшифровать» под голосовым: текст хранится вместе с сообщением (m.stt), только на этом компьютере
+const sttBusy = new Set();
+function sttEl(m) {
+  const box = h('div', { class: 'stt' });
+  const draw = () => {
+    clear(box);
+    if (m.stt) { box.append(h('div', { class: 'stt-t sel' }, m.stt), h('a', { class: 'stt-a', onclick: () => { delete m.stt; ctx.client.changed(); draw(); } }, 'Скрыть расшифровку')); return; }
+    if (sttBusy.has(m.id)) { box.append(h('div', { class: 'hint stt-w' }, 'Расшифровываю…')); return; }
+    box.append(h('a', { class: 'stt-a stt-go', onclick: () => go() }, 'Aa Расшифровать'));
+  };
+  const go = async () => {
+    if (!(await ctx.stt.has())) {
+      const ok = await new Promise((res) => {
+        let fin = false; const done = (v) => { if (!fin) { fin = true; res(v); } };
+        modal('Расшифровка голосовых', h('div', null, 'Текст распознаётся на этом компьютере, звук никуда не отправляется. Один раз нужно скачать языковую модель (около 45 МБ). Скачать сейчас?'),
+          { onClose: () => done(false), buttons: [{ label: 'Отмена' }, { label: 'Скачать и расшифровать', cls: 'primary', onclick: () => done(true) }] });
+      });
+      if (!ok) return;
+    }
+    sttBusy.add(m.id); draw();
+    const off = native.onSttProgress((p) => { const w = box.querySelector('.stt-w'); if (w && p >= 0) w.textContent = 'Скачиваю модель: ' + p + '%'; });
+    try {
+      const b = await attBlob(m); if (!b) throw new Error('файл недоступен');
+      m.stt = await ctx.stt.transcribe(b); ctx.client.changed();
+    } catch (e) { toast('Не удалось расшифровать: ' + (e.message || e), 6000); }
+    finally { off?.(); sttBusy.delete(m.id); draw(); }
+  };
+  draw(); return box;
+}
 async function saveAtt(m) { const b = await attBlob(m); if (!b) return toast('Файл недоступен'); const ok = await native.saveFile(m.att.name || 'file', await b.arrayBuffer()); if (ok) toast('Сохранено'); }
 function attEl(m) {
   const a = m.att, c = ctx.client;
   switch (a.kind) {
     case 'photo': { const img = h('img', { class: 'photo', alt: a.name, onclick: async () => { const u = await urlFor(m); u && lightbox(u); } }); urlFor(m).then((u) => { if (u) img.src = u; }); return img; }
-    case 'voice': case 'music': { const au = h('audio', { controls: true, preload: 'none' }); urlFor(m).then((u) => { if (u) au.src = u; }); return h('div', null, a.kind === 'music' && h('div', null, '🎵 ' + (a.name || '')), au); }
+    case 'voice': case 'music': { const au = h('audio', { controls: true, preload: 'none' }); urlFor(m).then((u) => { if (u) au.src = u; }); return h('div', null, a.kind === 'music' && h('div', null, '🎵 ' + (a.name || '')), au, a.kind === 'voice' && sttEl(m)); }
     case 'vnote': { const v = h('video', { controls: true, preload: 'metadata' }); urlFor(m).then((u) => { if (u) v.src = u; }); return v; }
     case 'file': return h('div', { class: 'file', onclick: () => saveAtt(m) }, h('div', { class: 'ic' }, '⬇'), h('div', null, h('b', null, a.name || 'Файл'), h('small', null, a.has || a.data ? 'Нажмите, чтобы сохранить' : 'Файл недоступен')));
     case 'contact': { let o = {}; try { o = JSON.parse(a.extra); } catch {} return h('div', { class: 'contact' }, avatar(o.id || o.name || '?', o.name, 40), h('div', { class: 'grow' }, h('b', null, o.name || o.id || 'Контакт'), h('div', { class: 'hint sel' }, o.id ? 'ID: ' + o.id : o.phone || '')), o.id && o.id !== c.me && h('button', { class: 'btn', onclick: async () => { c.ensureContact(o.id, o.name); c.state.chats[o.id] ||= { unread: 0, lastTime: 0 }; c.changed(); c.lookup(o.id); openChat(o.id); } }, 'Написать')); }

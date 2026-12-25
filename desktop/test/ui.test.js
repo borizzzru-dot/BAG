@@ -17,7 +17,9 @@ before(async () => {
 after(() => { apps.forEach((a) => a.kill()); srv?.kill(); });
 
 async function newApp(n, name, id) {
-  const a = await launch(9300 + n + Math.floor(Math.random() * 50) * 10, mkdtempSync(join(tmpdir(), 'bagui-')));
+  const dir = mkdtempSync(join(tmpdir(), 'bagui-'));
+  const a = await launch(9300 + n + Math.floor(Math.random() * 50) * 10, dir);
+  a.dir = dir;
   apps.push(a);
   await a.until(`!!document.querySelector('.onb')`);
   await a.ev(`(()=>{const i=document.querySelectorAll('.onb input');i[0].value='ws://127.0.0.1:${PORT}';i[1].value=${JSON.stringify(name)};i[2].value='${id}';document.querySelector('.onb .btn.primary').click();})()`);
@@ -167,4 +169,64 @@ test('входящий звонок от незнакомого: карточк�
   // для своего контакта карточки нет
   assert.equal(await a.ev(`document.querySelectorAll('.incoming .stranger').length`), 0);
   await a.ev(`(()=>{const c=__bag.calls;c.s=null;c.emit('session',null);})()`);
+});
+
+test('голосовое: «Расшифровать» показывает текст (подставной движок) и сохраняет его в сообщении', async () => {
+  const [a] = apps;
+  const peer = await a.ev(`(()=>{const k=Object.keys(__bag.client.state.chats).find(x=>x!==__bag.client.me);return k;})()`);
+  // сообщение с «голосовым»: короткая тишина в wav
+  await a.ev(`(async()=>{
+    const c=__bag.client, peer=${JSON.stringify(peer)};
+    const n=1600, buf=new ArrayBuffer(44+n*2), v=new DataView(buf), w=(o,s)=>[...s].forEach((ch,i)=>v.setUint8(o+i,ch.charCodeAt(0)));
+    w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
+    let b64='';const u=new Uint8Array(buf);for(let i=0;i<u.length;i++)b64+=String.fromCharCode(u[i]);
+    await c.sendMessage(peer,'',{att:{kind:'voice',name:'voice.wav',mime:'audio/wav',data:btoa(b64)}});
+    __bag.stt.transcribe=async()=>'Привет, это проверка';
+  })()`);
+  await a.ev(`(()=>{const q=document.querySelector('.search input');q.value='';q.dispatchEvent(new Event('input'));})()`);
+  await a.until(`!!document.querySelector('.chat-i')`);
+  await a.ev(`document.querySelector('.chat-i').click()`);
+  await a.until(`!!document.querySelector('.stt .stt-go')`, 10000);
+  // модель «уже скачана»
+  await a.ev(`__bag.stt.has=async()=>true`);
+  await a.ev(`document.querySelector('.stt .stt-go').click()`);
+  await a.until(`document.querySelector('.stt-t')?.textContent==='Привет, это проверка'`);
+  assert.ok(await a.ev(`Object.values(__bag.client.state.messages).flat().some(m=>m.stt==='Привет, это проверка')`));
+  await a.ev(`document.querySelector('.stt .stt-a').click()`);
+  await a.until(`!!document.querySelector('.stt .stt-go')`);
+});
+
+test('движок Vosk загружается в изолированной странице (CSP, WebAssembly, worker); нет модели — ошибка, а не зависание', async () => {
+  const [a] = apps;
+  const r = await a.ev(`(async()=>{
+    const viol=[]; document.addEventListener('securitypolicyviolation',(e)=>viol.push(e.violatedDirective+' '+e.blockedURI));
+    const ping = await Promise.race([__bag.stt._probe({cmd:'ping'}), new Promise((r)=>setTimeout(()=>r({timeout:true}),15000))]);
+    const bad = await Promise.race([__bag.stt._probe({cmd:'transcribe', pcm:new Float32Array(16000)}), new Promise((r)=>setTimeout(()=>r({timeout:true}),30000))]);
+    __bag.stt._release();
+    return JSON.stringify({ping,bad,viol,logs:__bag.stt.logs});
+  })()`);
+  console.log('vosk probe:', r);
+  const o = JSON.parse(r);
+  assert.deepEqual(o.viol, [], 'CSP заблокировал: ' + o.viol);
+  assert.equal(o.ping.pong, true, 'движок не поднялся: ' + r);
+  assert.ok(o.bad.error && !o.bad.timeout, 'без модели должна быть ошибка: ' + r);
+});
+
+test('модель из tar.gz нашей сборки распаковывается движком (проверка цепочки; настоящая модель в тесте недоступна)', async () => {
+  const [a] = apps;
+  const { execFileSync } = await import('node:child_process');
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const root = join(a.dir, 'fake'); mkdirSync(join(root, 'model', 'am'), { recursive: true }); mkdirSync(join(root, 'model', 'conf'), { recursive: true });
+  writeFileSync(join(root, 'model', 'am', 'final.mdl'), 'not a real model'); writeFileSync(join(root, 'model', 'conf', 'model.conf'), '--sample-frequency=16000\n');
+  mkdirSync(join(a.dir, 'stt'), { recursive: true });
+  execFileSync('tar', ['czf', join(a.dir, 'stt', 'vosk-ru-0.22.tar.gz'), '-C', root, 'model']);
+  const r = await a.ev(`(async()=>{
+    const bad = await Promise.race([__bag.stt._probe({cmd:'transcribe', pcm:new Float32Array(16000)}), new Promise((r)=>setTimeout(()=>r({timeout:true}),40000))]);
+    __bag.stt._release();
+    return JSON.stringify({bad,logs:__bag.stt.logs});
+  })()`);
+  console.log('vosk fake-model probe:', r);
+  const o = JSON.parse(r);
+  assert.ok(!o.bad.timeout, 'движок завис на подставной модели: ' + r);
+  assert.ok(!/404/.test(o.bad.error || ''), 'файл модели не отдан движку: ' + r);
 });

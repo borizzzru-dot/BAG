@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 
 const APP_ID = 'app.bag.desktop';
+const STT_URL = 'https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip';
 app.setAppUserModelId(APP_ID);
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }]);
 
@@ -40,11 +41,18 @@ function secretGet() {
 const SRC = path.join(__dirname, 'src');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
 
+const sttFile = () => path.join(app.getPath('userData'), 'stt', 'vosk-ru-0.22.tar.gz');
+
 function registerProtocol() {
   protocol.handle('app', async (req) => {
     try {
       const u = new URL(req.url);
       let rel = decodeURIComponent(u.pathname);
+      if (rel === '/stt/model.tar.gz') { // языковая модель расшифровки лежит в данных пользователя, а не в программе
+        const f = sttFile();
+        if (!fs.existsSync(f)) return new Response('not found', { status: 404 });
+        return new Response(await fs.promises.readFile(f), { headers: { 'Content-Type': 'application/gzip', 'Cache-Control': 'no-store' } });
+      }
       if (rel === '/' || rel === '') rel = '/ui/index.html';
       const file = path.normalize(path.join(SRC, rel));
       if (!file.startsWith(SRC + path.sep)) return new Response('forbidden', { status: 403 });
@@ -170,6 +178,30 @@ function setupIpc() {
     return { name: path.basename(p), size: st.size, bytes: await fs.promises.readFile(p) };
   });
   ipcMain.on('open-external', (_e, url) => { if (/^https?:\/\//i.test(String(url))) shell.openExternal(String(url)); });
+  // ---------- расшифровка голосовых: языковая модель Vosk скачивается один раз и хранится на этом компьютере ----------
+  let sttBusy = null;
+  ipcMain.handle('stt:reset', () => { try { fs.rmSync(sttFile(), { force: true }); } catch {} return true; }); // повреждённую модель удаляем — при следующей попытке скачается заново
+  ipcMain.handle('stt:has', () => fs.existsSync(sttFile()));
+  ipcMain.handle('stt:model', async () => {
+    if (!fs.existsSync(sttFile())) {
+      sttBusy ||= (async () => {
+        const r = await net.fetch(STT_URL);
+        if (!r.ok) throw new Error('модель не скачалась (HTTP ' + r.status + ')');
+        const total = Number(r.headers.get('content-length')) || 0, chunks = [];
+        let got = 0, last = -1;
+        for await (const c of r.body) {
+          chunks.push(Buffer.from(c)); got += c.length;
+          const pct = total ? Math.min(99, Math.floor(got * 100 / total)) : -1;
+          if (pct !== last) { last = pct; try { win?.webContents.send('stt:progress', pct); } catch {} }
+        }
+        const gz = require('./stt-model.js').zipToTarGz(Buffer.concat(chunks));
+        fs.mkdirSync(path.dirname(sttFile()), { recursive: true });
+        fs.writeFileSync(sttFile() + '.tmp', gz); fs.renameSync(sttFile() + '.tmp', sttFile());
+      })().finally(() => { sttBusy = null; });
+      await sttBusy;
+    }
+    return true;
+  });
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform, portable: !!process.env.PORTABLE_EXECUTABLE_DIR }));
   ipcMain.handle('update:check', async () => {
     try {
