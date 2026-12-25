@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Poll
+import androidx.compose.material.icons.outlined.ViewSidebar
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
@@ -79,6 +80,8 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.core.content.FileProvider
 import app.bag.messenger.data.Attachment
+import app.bag.messenger.data.forwarded
+import app.bag.messenger.data.fwdFrom
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -188,6 +191,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var groupInfo by remember { mutableStateOf(false) }
     var gcPick by remember { mutableStateOf<Boolean?>(null) }   // выбор участников группового звонка (true — видео)
     var confirm by remember { mutableStateOf<String?>(null) }
+    var favFilter by remember(peerId) { mutableStateOf("all") }   // раздел «Избранного»: all / notes / other / src:Имя
+    var savedPanel by remember { mutableStateOf(false) }
 
     // черновик: сохраняется при наборе и при выходе из чата
     val latestText by androidx.compose.runtime.rememberUpdatedState(text)
@@ -254,7 +259,9 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         "link" -> linkRe.containsMatchIn(m.text)
         else -> true
     }
-    val shown = if (searching && (query.isNotBlank() || kind != "all")) msgs.filter { kindOk(it) && (query.isBlank() || (it.preview() + " " + it.text).contains(query.trim(), ignoreCase = true)) } else msgs
+    LaunchedEffect(msgs.isEmpty()) { if (msgs.isEmpty()) favFilter = "all" }
+    val listBase = if (self && favFilter != "all") msgs.filter(savedFilter(favFilter)) else msgs
+    val shown = if (searching && (query.isNotBlank() || kind != "all")) listBase.filter { kindOk(it) && (query.isBlank() || (it.preview() + " " + it.text).contains(query.trim(), ignoreCase = true)) } else listBase
     val rev = shown.asReversed()
     val listState = rememberLazyListState()
     LaunchedEffect(msgs.size) { if (!searching) listState.animateScrollToItem(0) }
@@ -293,6 +300,10 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     }
                 },
                 actions = {
+                    if (self) {
+                        IconButton({ searching = true }) { Icon(Icons.Default.Search, "Поиск") }
+                        IconButton({ savedPanel = true }) { Icon(Icons.Outlined.ViewSidebar, "Разделы избранного") }
+                    }
                     if (!self && !isGroup && webrtc) {
                         IconButton({ actions.startCall(peerId, false) }) { Icon(Icons.Default.Call, "Звонок") }
                         IconButton({ actions.startCall(peerId, true) }) { Icon(Icons.Default.Videocam, "Видеозвонок") }
@@ -527,6 +538,18 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 IconButton({ repo.pinMessage(peerId, pinnedMsg.id, false) }, Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Открепить", Modifier.size(18.dp)) }
             }
         }
+        if (self && favFilter != "all" && !searching) Row(
+            Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding() + (if (pinnedMsg != null) 62.dp else 6.dp))
+                .then(if (glassUnder) Modifier.glassPanel(RoundedCornerShape(20.dp)) else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(20.dp)))
+                .clickable { favFilter = "all" }.padding(start = 14.dp, top = 4.dp, bottom = 4.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Показано: " + savedTitle(favFilter), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
+            Icon(Icons.Default.Close, "Показать всё", Modifier.padding(start = 6.dp).size(18.dp))
+        }
+        if (savedPanel) SavedPanel(
+            msgs, favFilter, onSelect = { favFilter = it }, onClear = { savedPanel = false; confirm = "clear" }, onDismiss = { savedPanel = false },
+        )
         if (searching) androidx.compose.foundation.lazy.LazyRow(
             Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding() + 6.dp, start = 12.dp, end = 12.dp).fillMaxWidth(),
         ) {
@@ -703,7 +726,7 @@ private fun openAttachment(ctx: android.content.Context, a: Attachment, toast: (
 }
 
 @Composable
-private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit) {
+private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit, onLong: () -> Unit = {}) {
     val ctx = LocalContext.current
     val actions = LocalActions.current
     val repo = LocalRepo.current
@@ -726,8 +749,12 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
                 Text(if (a.path == null || java.io.File(a.path).exists()) sizeText(a.size) else "файл удалён", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        "voice" -> VoiceBubble(a) { actions.toast("Файл недоступен") }
-        "vnote" -> VideoNoteBubble(a) { actions.toast("Файл недоступен") }
+        "voice" -> VoiceBubble(a, { actions.toast("Файл недоступен") }, fwd = if (m.forwarded) (m.fwdFrom ?: "") else null)
+        "vnote" -> VideoNoteBubble(
+            a, { actions.toast("Файл недоступен") },
+            fwd = if (m.forwarded) (m.fwdFrom ?: "") else null, mine = m.fromMe, onLong = onLong,
+            footer = if (m.text.isBlank() && m.status != MsgStatus.FAILED) ({ MetaChip(m) }) else null,
+        )
         "contact" -> {
             val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
             val id = o?.optString("id").orEmpty()
@@ -808,6 +835,24 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
     }
 }
 
+/** Время и галочки на тёмной полупрозрачной плашке — для кружка, который показывается без пузыря. */
+@Composable
+private fun MetaChip(m: Message) {
+    NoteChip {
+        Text(timeText(m.time), color = Color.White, fontSize = 12.sp)
+        if (m.fromMe) {
+            Spacer(Modifier.width(4.dp))
+            val icon = when (m.status) {
+                MsgStatus.SENDING -> Icons.Default.Schedule
+                MsgStatus.SENT -> Icons.Default.Done
+                MsgStatus.DELIVERED -> Icons.Default.DoneAll
+                MsgStatus.FAILED -> Icons.Default.ErrorOutline
+            }
+            Icon(icon, null, Modifier.size(14.dp), tint = Color.White)
+        }
+    }
+}
+
 @Composable
 private fun Bubble(
     m: Message, scale: Float, inContacts: Boolean,
@@ -829,6 +874,8 @@ private fun Bubble(
     val r = (cc?.radius ?: 18.dp).let { if (glassOn) maxOf(it, 22.dp) else it }
     val tail = minOf(4.dp, r / 3)
     val shape = RoundedCornerShape(r, r, if (mine) tail else r, if (mine) r else tail)
+    // кружок без подписи показывается без пузыря: время и галочки лежат прямо на кружке
+    val bare = m.att?.kind == "vnote" && m.text.isBlank() && m.status != MsgStatus.FAILED
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) androidx.compose.foundation.layout.Arrangement.End else androidx.compose.foundation.layout.Arrangement.Start) {
         Box(
@@ -841,8 +888,9 @@ private fun Bubble(
                 }
         ) {
             Column(
-                Modifier.widthIn(max = 300.dp).then(
-                    if (m.status == MsgStatus.FAILED) Modifier.background(MaterialTheme.colorScheme.errorContainer, shape)
+                Modifier.widthIn(max = if (bare) 320.dp else 300.dp).then(
+                    if (bare) Modifier
+                    else if (m.status == MsgStatus.FAILED) Modifier.background(MaterialTheme.colorScheme.errorContainer, shape)
                     else Modifier.glassBubble(shape, app.bag.messenger.ui.theme.GlassAccent, mine, bg)
                 )
                     .combinedClickable(
@@ -853,24 +901,29 @@ private fun Bubble(
                         },
                         onLongClick = { menu = true },
                     )
-                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .then(if (bare) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
             ) {
                 if (!mine && m.from.isNotBlank()) Text(
                     LocalRepo.current.nameOf(m.from) + if (tag.isNotBlank()) " · $tag" else "", color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 2.dp),
+                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = if (bare) 8.dp else 0.dp, bottom = 2.dp),
                 )
                 m.replyText?.let {
-                    Row(Modifier.padding(bottom = 4.dp)) {
+                    val chipForm = m.forwarded && (m.att?.kind == "voice" || m.att?.kind == "vnote")   // у голосового и кружка — круглая метка сбоку
+                    if (m.forwarded && !chipForm) Text(
+                        it, Modifier.padding(bottom = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary,
+                    ) else if (!m.forwarded) Row(Modifier.padding(bottom = 4.dp)) {
                         Box(Modifier.width(3.dp).height(28.dp).background(MaterialTheme.colorScheme.primary))
                         Text(it, Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp) }
+                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onLong = { menu = true }) }
                 if (m.text.isNotBlank()) {
                     val st = MaterialTheme.typography.bodyLarge
                     Text(m.text, style = st.copy(fontSize = st.fontSize * scale, lineHeight = st.lineHeight * scale), modifier = Modifier.padding(top = if (m.att != null) 4.dp else 0.dp))
                 }
-                Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                if (!bare) Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     if (m.edited) Text("изм. ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(timeText(m.time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (mine) {

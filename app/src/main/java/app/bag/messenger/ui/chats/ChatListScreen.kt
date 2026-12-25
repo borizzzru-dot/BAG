@@ -75,6 +75,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import app.bag.messenger.data.Chat
 import app.bag.messenger.data.Message
 import app.bag.messenger.ui.common.Avatar
@@ -111,6 +119,12 @@ fun ChatListScreen(
     var scanned by remember { mutableStateOf<String?>(null) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     scanned?.let { app.bag.messenger.ui.more.ScannedContactDialog(it, { scanned = null }, onOpenChat) }
+
+    // истории: свёрнуты в маленькие кружки у заголовка, потянули список вниз — стали большими
+    var storiesOpen by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val pullPx = with(LocalDensity.current) { 56.dp.toPx() }
+    val pushPx = with(LocalDensity.current) { 36.dp.toPx() }
 
     var folder by remember { mutableStateOf("all") }   // all, unread, pinned или id своей папки
     var folderEdit by remember { mutableStateOf<String?>(null) }   // "" — создать, иначе id папки для переименования/удаления
@@ -152,7 +166,12 @@ fun ChatListScreen(
                     actions = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Очистить") } },
                 )
                 else -> androidx.compose.material3.TopAppBar(
-                    title = { Text("Чаты", fontWeight = FontWeight.SemiBold) },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!storiesOpen) app.bag.messenger.ui.status.StoriesMini { storiesOpen = true }
+                            Text("Чаты", fontWeight = FontWeight.SemiBold)
+                        }
+                    },
                     actions = {
                         Box {
                             IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
@@ -193,10 +212,33 @@ fun ChatListScreen(
         } else {
             val glassUnder = app.bag.messenger.ui.theme.LocalGlass.current != null
             LazyColumn(
-                (if (glassUnder) Modifier else Modifier.padding(pad)).fillMaxSize().glassSource(),
+                (if (glassUnder) Modifier else Modifier.padding(pad)).fillMaxSize().glassSource()
+                    .pointerInput(Unit) {
+                        // следим за пальцем, ничего не перехватывая: тянут вниз у самого верха — истории раскрываются, ведут вверх — сворачиваются
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            var pull = 0f
+                            var push = 0f
+                            do {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val dy = ev.changes.firstOrNull()?.positionChange()?.y ?: 0f
+                                if (dy > 0f) { push = 0f; if (!listState.canScrollBackward) pull += dy else pull = 0f }
+                                else if (dy < 0f) { pull = 0f; push -= dy }
+                                if (pull > pullPx) { storiesOpen = true; pull = 0f }
+                                if (push > pushPx && storiesOpen) { storiesOpen = false; push = 0f }
+                            } while (ev.changes.any { it.pressed })
+                        }
+                    },
+                state = listState,
                 contentPadding = if (glassUnder) androidx.compose.foundation.layout.PaddingValues(top = pad.calculateTopPadding() + 4.dp, bottom = pad.calculateBottomPadding() + app.bag.messenger.ui.theme.LocalBottomInset.current + 4.dp) else androidx.compose.foundation.layout.PaddingValues(0.dp),
             ) {
-                item(key = "stories") { app.bag.messenger.ui.status.StoriesBar(onOpenChat) }
+                item(key = "stories") {
+                    androidx.compose.animation.AnimatedVisibility(
+                        storiesOpen,
+                        enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
+                        exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut(),
+                    ) { app.bag.messenger.ui.status.StoriesBar(onOpenChat) }
+                }
                 item(key = "folders") {
                     androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
                         androidx.compose.foundation.lazy.LazyRow {

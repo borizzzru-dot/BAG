@@ -242,42 +242,45 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 
 @Composable
 private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
-    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 36.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+    // Размеры сняты со скриншота-образца: панель высотой 55 dp, вкладки по ширине подписи, плашка выбранной 47 dp
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 37.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         val glass = LocalGlass.current != null
+        val barShape = RoundedCornerShape(28.dp)
         Surface(
-            Modifier.fillMaxWidth().glassPanel(RoundedCornerShape(26.dp)), shape = RoundedCornerShape(26.dp),
+            Modifier.fillMaxWidth().glassPanel(barShape), shape = barShape,
             color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = if (glass) 0.dp else 6.dp, shadowElevation = if (glass) 0.dp else 14.dp,
         ) {
             // «жидкий» индикатор: плашка выбранной вкладки не мигает цветом, а плывёт между вкладками на пружине
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(4.dp)) {
                 val gap = 4.dp
-                val tabW = (maxWidth - gap * (tabs.size - 1)) / tabs.size
+                val weights = tabs.map { it.label.length * 21f + 83f }
+                val avail = maxWidth - gap * (tabs.size - 1)
+                val widths = weights.map { avail * (it / weights.sum()) }
                 val idx = tabs.indexOfFirst { it.route == route }.coerceAtLeast(0)
-                val pillX by androidx.compose.animation.core.animateDpAsState(
-                    (tabW + gap) * idx,
-                    androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 380f), label = "pillX",
-                )
-                Box(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+                val spec = androidx.compose.animation.core.spring<androidx.compose.ui.unit.Dp>(dampingRatio = 0.55f, stiffness = 380f)
+                val pillX by androidx.compose.animation.core.animateDpAsState(widths.take(idx).fold(0.dp) { acc, w -> acc + w + gap }, spec, label = "pillX")
+                val pillW by androidx.compose.animation.core.animateDpAsState(widths[idx], spec, label = "pillW")
+                Box(Modifier.height(47.dp)) {
                     Box(
-                        Modifier.offset(x = pillX).width(tabW).fillMaxHeight()
-                            .clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.primaryContainer)
-                            .then(if (glass) Modifier.border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.05f))), RoundedCornerShape(26.dp)) else Modifier),
+                        Modifier.offset(x = pillX).width(pillW).fillMaxHeight()
+                            .clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primaryContainer)
+                            .then(if (glass) Modifier.border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.05f))), RoundedCornerShape(24.dp)) else Modifier),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        tabs.forEach { t ->
+                        tabs.forEachIndexed { i, t ->
                             val sel = route == t.route
                             val fg by animateColorAsState(if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant, label = "tabFg")
                             val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                             val pressed by src.collectIsPressedAsState()
                             val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.92f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f), label = "tabScale")
                             Column(
-                                Modifier.width(tabW).clip(RoundedCornerShape(22.dp)).clickable(src, null) { onSelect(t.route) }.padding(vertical = 6.dp)
+                                Modifier.width(widths[i]).fillMaxHeight().clip(RoundedCornerShape(24.dp)).clickable(src, null) { onSelect(t.route) }
                                     .graphicsLayer { scaleX = scale; scaleY = scale },
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
                             ) {
-                                Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(24.dp), tint = fg)
-                                Text(t.label, fontSize = 11.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                                Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(22.dp), tint = fg)
+                                Text(t.label, fontSize = 11.sp, lineHeight = 13.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
                             }
                         }
                     }

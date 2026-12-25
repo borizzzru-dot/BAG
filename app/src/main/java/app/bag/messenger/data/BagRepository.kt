@@ -603,7 +603,14 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 a.copy(extra = o?.toString() ?: a.extra)
             } else a
         }
-        sendMessage(target, m.text, "↪ Переслано", att)
+        // источник сохраняется в пометке: «↪ Переслано от Имя»; при повторной пересылке остаётся первый автор
+        val origin = m.fwdFrom ?: when {
+            m.forwarded -> null
+            m.fromMe -> _state.value.profile?.name
+            m.from.isNotBlank() -> nameOf(m.from)
+            else -> nameOf(m.chatId)
+        }
+        sendMessage(target, m.text, if (origin.isNullOrBlank()) FWD_MARK else "$FWD_MARK от $origin", att)
     }
 
     /** Удалить сообщение и у собеседника тоже (только своё). */

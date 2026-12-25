@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -199,6 +200,31 @@ internal fun decodeStoryImage(b64: String?): androidx.compose.ui.graphics.ImageB
         val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
         android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
     }.getOrNull()
+}
+
+/** Свёрнутые истории: до трёх наложенных кружков рядом с заголовком списка чатов. Нажатие разворачивает ленту. */
+@Composable
+fun StoriesMini(onClick: () -> Unit) {
+    val repo = LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val me = state.profile ?: return
+    val dayAgo = System.currentTimeMillis() - 24 * 3600_000L
+    val active = state.stories.filter { it.time >= dayAgo }
+    val ids = buildList {
+        if (active.any { it.authorId == me.id }) add(me.id)
+        active.filter { it.authorId != me.id }.groupBy { it.authorId }.entries
+            .sortedByDescending { e -> e.value.maxOf { it.time } }.forEach { add(it.key) }
+    }.take(3)
+    if (ids.isEmpty()) return
+    val ring = Brush.sweepGradient(listOf(BagCyan, BagViolet, BagMagenta, BagOrange, BagCyan))
+    Box(Modifier.padding(end = 10.dp).width((32 + 20 * (ids.size - 1)).dp).height(32.dp).clickable(onClick = onClick)) {
+        ids.forEachIndexed { i, id ->
+            Box(
+                Modifier.offset(x = (20 * i).dp).size(32.dp).background(MaterialTheme.colorScheme.background, CircleShape)
+                    .border(2.dp, ring, CircleShape).padding(3.dp),
+            ) { Avatar(if (id == me.id) me.name else repo.nameOf(id), id, 26.dp) }
+        }
+    }
 }
 
 /** Лента историй над списком чатов: своя с «+», затем контакты с цветным кольцом. */

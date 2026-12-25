@@ -14,10 +14,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -59,11 +63,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Видеокружок в чате: круглая картинка первого кадра; касание открывает кружок по центру экрана. */
+/**
+ * Видеокружок в чате: круг 236 dp с первым кадром. Плашка длительности снизу слева, время и галочки снизу справа
+ * (приходят из чата в footer), метка пересылки сбоку. Касание открывает кружок по центру экрана.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun VideoNoteBubble(a: Attachment, onMissing: () -> Unit) {
+fun VideoNoteBubble(
+    a: Attachment, onMissing: () -> Unit,
+    fwd: String? = null, mine: Boolean = true, footer: (@Composable () -> Unit)? = null, onLong: () -> Unit = {},
+) {
     val f = a.path?.let { File(it) }?.takeIf { it.exists() }
     if (f == null) { Text("Видео недоступно", color = MaterialTheme.colorScheme.onSurfaceVariant); return }
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { Played.load(ctx) }
     var open by remember { mutableStateOf(false) }
     val thumb by produceState<ImageBitmap?>(null, a.path) {
         value = withContext(Dispatchers.IO) {
@@ -71,9 +84,25 @@ fun VideoNoteBubble(a: Attachment, onMissing: () -> Unit) {
             try { r.setDataSource(f.path); r.getFrameAtTime(0)?.asImageBitmap() } catch (_: Exception) { null } finally { runCatching { r.release() } }
         }
     }
-    Box(Modifier.size(200.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant).clickable { open = true }, contentAlignment = Alignment.Center) {
-        thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        Icon(Icons.Default.PlayArrow, null, Modifier.size(44.dp), tint = Color.White)
+    val dur by produceState(0, a.path) { value = mediaDurationMs(f.path) }
+    Row(verticalAlignment = Alignment.Bottom) {
+        if (fwd != null && mine) ForwardChip(fwd, Modifier.padding(end = 8.dp, bottom = 8.dp))
+        Box(Modifier.size(236.dp)) {
+            Box(
+                Modifier.fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
+                    .combinedClickable(onClick = { Played.mark(ctx, a.path); open = true }, onLongClick = onLong),
+                contentAlignment = Alignment.Center,
+            ) {
+                thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                Icon(Icons.Default.PlayArrow, null, Modifier.size(44.dp), tint = Color.White)
+            }
+            NoteChip(Modifier.align(Alignment.BottomStart).padding(start = 4.dp)) {
+                Text(clock(dur / 1000), color = Color.White, fontSize = 12.sp)
+                if (!Played.has(a.path)) UnplayedDot(Color.White)
+            }
+            if (footer != null) Box(Modifier.align(Alignment.BottomEnd).padding(end = 4.dp)) { footer() }
+        }
+        if (fwd != null && !mine) ForwardChip(fwd, Modifier.padding(start = 8.dp, bottom = 8.dp))
     }
     if (open) VideoNoteViewer(f.path) { open = false }
 }

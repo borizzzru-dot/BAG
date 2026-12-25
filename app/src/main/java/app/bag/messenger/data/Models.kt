@@ -308,3 +308,12 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         settings = settings,
     )
 }
+
+/** Пометка пересланного сообщения хранится в тексте ответа, поэтому её видят и другие клиенты (Windows). */
+const val FWD_MARK = "↪ Переслано"
+
+val Message.forwarded: Boolean get() = replyText?.startsWith(FWD_MARK) == true
+
+/** От кого переслано, если это известно («↪ Переслано от Имя»). */
+val Message.fwdFrom: String?
+    get() = replyText?.takeIf { it.startsWith("$FWD_MARK от ") }?.removePrefix("$FWD_MARK от ")?.trim()?.ifBlank { null }

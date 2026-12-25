@@ -217,7 +217,7 @@ fun durationText(sec: Int): String = "%d:%02d".format(sec / 60, sec % 60)
 
 /** Голосовое сообщение: кнопка воспроизведения и время. */
 @Composable
-fun VoiceBubble(a: Attachment, onMissing: () -> Unit) {
+fun VoiceBubble(a: Attachment, onMissing: () -> Unit, fwd: String? = null) {
     var playing by remember { mutableStateOf(false) }
     var pos by remember { mutableIntStateOf(0) }
     var total by remember { mutableIntStateOf(0) }
@@ -245,6 +245,8 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit) {
         confirmButton = { androidx.compose.material3.TextButton({ askModel = false; a.path?.let { app.bag.messenger.data.Transcriber.request(appCtx, it) } }) { Text("Скачать и расшифровать") } },
         dismissButton = { androidx.compose.material3.TextButton({ askModel = false }) { Text("Отмена") } },
     )
+    LaunchedEffect(Unit) { Played.load(appCtx) }
+    val dur by androidx.compose.runtime.produceState(0, a.path) { value = a.path?.takeIf { File(it).exists() }?.let { mediaDurationMs(it) } ?: 0 }
     Column {
     Row(Modifier.clickable {
         val f = a.path?.let { File(it) }?.takeIf { it.exists() }
@@ -256,20 +258,23 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit) {
             player[0] = m
         }
         mp.start(); playing = true
+        Played.mark(appCtx, a.path)
     }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.onPrimary)
+        Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onPrimary)
         }
         Column(Modifier.padding(start = 10.dp)) {
-            androidx.compose.material3.LinearProgressIndicator(
-                progress = { if (total <= 0) 0f else pos / total.toFloat() }, modifier = Modifier.size(width = 140.dp, height = 4.dp),
-            )
-            Text(
-                if (total > 0) durationText((if (playing) pos else total) / 1000) else "Голосовое сообщение",
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            Waveform(a.path.orEmpty(), if (total <= 0) 0f else pos / total.toFloat(), Modifier.size(width = 118.dp, height = 26.dp))
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                val shown = if (playing) pos else if (total > 0) total else dur
+                Text(
+                    if (shown > 0) clock(shown / 1000) else "Голосовое сообщение",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!Played.has(a.path) && a.path != null) UnplayedDot(MaterialTheme.colorScheme.primary)
+            }
         }
+        if (fwd != null) ForwardChip(fwd, Modifier.padding(start = 10.dp).align(Alignment.Top))
     }
     if (a.path != null && File(a.path).exists()) {
         if (transcript != null) {
