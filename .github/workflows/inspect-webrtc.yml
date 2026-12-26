@@ -1,0 +1,32 @@
+name: Inspect WebRTC library
+on: workflow_dispatch
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Versions
+        run: curl -sSL https://repo1.maven.org/maven2/io/getstream/stream-webrtc-android/maven-metadata.xml | grep -E "<version>|latest|release" | tail -8
+      - name: Classes
+        run: |
+          set -e
+          for v in 1.3.8 1.3.10; do
+            curl -sSLfo w$v.aar https://repo1.maven.org/maven2/io/getstream/stream-webrtc-android/$v/stream-webrtc-android-$v.aar || { echo "no $v"; continue; }
+            mkdir -p x$v && unzip -q -o w$v.aar -d x$v
+            echo "=== $v classes"
+            unzip -l x$v/classes.jar | awk '{print $4}' | grep -i -E "crypt|FrameEnc|FrameDec|AudioProcess|AudioRecordData|AudioFrameProc|NoiseSup|Sframe|e2ee" || true
+            echo "=== $v libs"; ls x$v/jni/*/ | head -5
+            echo "=== $v RtpSender/RtpReceiver"
+            javap -public -cp x$v/classes.jar org.webrtc.RtpSender org.webrtc.RtpReceiver | grep -i -E "crypt|Frame|interface|class"
+            echo "=== $v JADM.Builder"
+            javap -public -cp x$v/classes.jar 'org.webrtc.audio.JavaAudioDeviceModule$Builder' | grep -i -E "set"
+            echo "=== $v PCF.Builder"
+            javap -public -cp x$v/classes.jar 'org.webrtc.PeerConnectionFactory$Builder' | grep -i -E "set"
+          done
+      - name: Audio processing and crypt signatures
+        run: |
+          for v in 1.3.8 1.3.10; do
+            [ -d x$v ] || continue
+            for c in $(unzip -l x$v/classes.jar | awk '{print $4}' | grep -i -E "ExternalAudioProcessing|AudioProcessingFactory|FrameCrypt|FrameEncryptor|FrameDecryptor|AudioFrameProcessor" | sed 's/\.class$//; s#/#.#g'); do
+              echo "=== $v $c"; javap -public -cp x$v/classes.jar "$c"
+            done
+          done
