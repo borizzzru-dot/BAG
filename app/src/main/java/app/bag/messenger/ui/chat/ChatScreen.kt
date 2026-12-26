@@ -193,6 +193,27 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var confirm by remember { mutableStateOf<String?>(null) }
     var favFilter by remember(peerId) { mutableStateOf("all") }   // раздел «Избранного»: all / notes / other / src:Имя
     var savedPanel by remember { mutableStateOf(false) }
+    var favAsChats by remember(peerId) { mutableStateOf(false) }   // «Избранное» в виде списка чатов
+    var favList by remember(peerId) { mutableStateOf(false) }      // сейчас показан список разделов, а не лента
+    var wallRev by remember { mutableStateOf(0) }
+    val wallPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { input -> app.bag.messenger.ui.theme.customWallFile(ctx).outputStream().use { input.copyTo(it) } }
+            wallRev++
+            repo.updateSettings { it.copy(wall = "custom") }
+        }.onFailure { actions.toast("Не удалось загрузить картинку") }
+    }
+    fun pinShortcut() {
+        if (!androidx.core.content.pm.ShortcutManagerCompat.isRequestPinShortcutSupported(ctx)) { actions.toast("Лаунчер не поддерживает ярлыки"); return }
+        val open = Intent(ctx, app.bag.messenger.MainActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra(Notifier.EXTRA_CHAT, peerId)
+        val info = androidx.core.content.pm.ShortcutInfoCompat.Builder(ctx, "chat_$peerId")
+            .setShortLabel(name.take(24).ifBlank { "Чат" }).setLongLabel(name.ifBlank { "Чат" })
+            .setIcon(androidx.core.graphics.drawable.IconCompat.createWithResource(ctx, app.bag.messenger.R.mipmap.ic_launcher))
+            .setIntent(open).build()
+        androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(ctx, info, null)
+    }
+    // в режиме «чатов» системная «назад» из раздела возвращает к списку разделов
+    androidx.activity.compose.BackHandler(enabled = self && favAsChats && !favList && !searching) { favFilter = "all"; favList = true }
 
     // черновик: сохраняется при наборе и при выходе из чата
     val latestText by androidx.compose.runtime.rememberUpdatedState(text)
@@ -259,7 +280,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         "link" -> linkRe.containsMatchIn(m.text)
         else -> true
     }
-    LaunchedEffect(msgs.isEmpty()) { if (msgs.isEmpty()) favFilter = "all" }
+    LaunchedEffect(msgs.isEmpty()) { if (msgs.isEmpty()) { favFilter = "all"; favList = false } }
     val listBase = if (self && favFilter != "all") msgs.filter(savedFilter(favFilter)) else msgs
     val shown = if (searching && (query.isNotBlank() || kind != "all")) listBase.filter { kindOk(it) && (query.isBlank() || (it.preview() + " " + it.text).contains(query.trim(), ignoreCase = true)) } else listBase
     val rev = shown.asReversed()
@@ -498,8 +519,13 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     ) { pad ->
       val glassUnder = app.bag.messenger.ui.theme.LocalGlass.current != null
       Box((if (glassUnder) Modifier else Modifier.padding(pad)).fillMaxSize().glassSource()) {
-        app.bag.messenger.ui.theme.ChatWallpaper(state.settings.wall)
+        androidx.compose.runtime.key(wallRev) { app.bag.messenger.ui.theme.ChatWallpaper(state.settings.wall) }
         if (msgs.isEmpty()) EmptyState("Напишите первое сообщение", if (self) "Сохраняйте здесь заметки и ссылки" else "Здесь появится ваша переписка с $name")
+        else if (self && favList && !searching) SavedList(
+            msgs,
+            if (glassUnder) androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = pad.calculateTopPadding() + 8.dp, bottom = pad.calculateBottomPadding() + 8.dp)
+            else androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        ) { favFilter = it; favList = false }
         else LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true, contentPadding = if (glassUnder) androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = pad.calculateTopPadding() + 8.dp, bottom = pad.calculateBottomPadding() + 8.dp) else androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
             itemsIndexed(rev, key = { _, m -> m.id }) { i, m ->
                 val older = rev.getOrNull(i + 1)
@@ -519,7 +545,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         }
         // закреплённое сообщение: плашка под верхней панелью, касание прокручивает к нему
         val pinnedMsg = chat?.pinMsg?.takeIf { it.isNotEmpty() }?.let { id -> msgs.find { it.id == id } }
-        if (pinnedMsg != null && !searching) {
+        if (pinnedMsg != null && !searching && !favList) {
             Row(
                 Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding() + 6.dp, start = 16.dp, end = 16.dp).fillMaxWidth()
                     .then(if (glassUnder) Modifier.glassPanel(RoundedCornerShape(20.dp)) else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(20.dp)))
@@ -538,17 +564,23 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 IconButton({ repo.pinMessage(peerId, pinnedMsg.id, false) }, Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Открепить", Modifier.size(18.dp)) }
             }
         }
-        if (self && favFilter != "all" && !searching) Row(
+        if (self && !favList && !searching && (favFilter != "all" || favAsChats)) Row(
             Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding() + (if (pinnedMsg != null) 62.dp else 6.dp))
                 .then(if (glassUnder) Modifier.glassPanel(RoundedCornerShape(20.dp)) else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(20.dp)))
-                .clickable { favFilter = "all" }.padding(start = 14.dp, top = 4.dp, bottom = 4.dp, end = 6.dp),
+                .clickable { favFilter = "all"; favList = favAsChats }.padding(start = 14.dp, top = 4.dp, bottom = 4.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Показано: " + savedTitle(favFilter), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
             Icon(Icons.Default.Close, "Показать всё", Modifier.padding(start = 6.dp).size(18.dp))
         }
         if (savedPanel) SavedPanel(
-            msgs, favFilter, onSelect = { favFilter = it }, onClear = { savedPanel = false; confirm = "clear" }, onDismiss = { savedPanel = false },
+            msgs, favFilter, favAsChats,
+            onSelect = { favFilter = it; favList = false },
+            onAsChats = { favAsChats = !favAsChats; favFilter = "all"; favList = favAsChats },
+            onWallpaper = { wallPicker.launch("image/*") },
+            onShortcut = { pinShortcut() },
+            onClear = { savedPanel = false; confirm = "clear" },
+            onDismiss = { savedPanel = false },
         )
         if (searching) androidx.compose.foundation.lazy.LazyRow(
             Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding() + 6.dp, start = 12.dp, end = 12.dp).fillMaxWidth(),

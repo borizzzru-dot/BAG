@@ -11,6 +11,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,7 +76,66 @@ fun savedTitle(key: String): String = when {
     else -> "Все сообщения"
 }
 
-private class SavedEntry(val key: String, val title: String, val last: Message?)
+class SavedEntry(val key: String, val title: String, val last: Message?)
+
+/** Разделы «Избранного» по списку сообщений: «Все сообщения», «Мои заметки», затем источники по времени последнего сообщения. */
+fun savedEntries(msgs: List<Message>): List<SavedEntry> {
+    val out = ArrayList<SavedEntry>()
+    out += SavedEntry("all", "Все сообщения", msgs.lastOrNull())
+    val notes = msgs.filter { !it.forwarded }
+    if (notes.isNotEmpty()) out += SavedEntry("notes", "Мои заметки", notes.last())
+    val fwd = msgs.filter { it.forwarded }
+    val rest = ArrayList<SavedEntry>()
+    fwd.filter { it.fwdFrom != null }.groupBy { it.fwdFrom!! }.forEach { (n, l) -> rest += SavedEntry("src:$n", n, l.last()) }
+    val unknown = fwd.filter { it.fwdFrom == null }
+    if (unknown.isNotEmpty()) rest += SavedEntry("other", "Пересланные", unknown.last())
+    out += rest.sortedByDescending { it.last?.time ?: 0L }
+    return out
+}
+
+/** Строка раздела: значок или аватар, название, последнее сообщение и время. */
+@Composable
+fun SavedRow(e: SavedEntry, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f) else Color.Transparent, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when {
+            e.key == "all" || e.key == "other" -> Box(Modifier.size(46.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Bookmark, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onPrimary)
+            }
+            e.key == "notes" -> Box(Modifier.size(46.dp).background(MaterialTheme.colorScheme.tertiary, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Edit, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onTertiary)
+            }
+            else -> Avatar(e.title, e.title, 46.dp)
+        }
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(e.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            e.last?.let { l ->
+                Text(
+                    l.text.ifBlank { l.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        e.last?.let { l ->
+            Spacer(Modifier.width(6.dp))
+            Text(listTime(l.time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Режим «В виде чатов»: вместо ленты показан список разделов, как список чатов. */
+@Composable
+fun SavedList(msgs: List<Message>, contentPadding: PaddingValues, onSelect: (String) -> Unit) {
+    val entries = remember(msgs) { savedEntries(msgs) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding) {
+        items(entries, key = { it.key }) { e -> SavedRow(e, false) { onSelect(e.key) } }
+    }
+}
 
 /** «1 чат», «2 чата», «5 чатов». */
 private fun chatsWord(n: Int): String {
@@ -86,25 +146,16 @@ private fun chatsWord(n: Int): String {
 
 /** Боковая панель «Избранного» справа: список разделов, касание фильтрует ленту. */
 @Composable
-fun SavedPanel(msgs: List<Message>, selected: String, onSelect: (String) -> Unit, onClear: () -> Unit, onDismiss: () -> Unit) {
+fun SavedPanel(
+    msgs: List<Message>, selected: String, asChats: Boolean, onSelect: (String) -> Unit,
+    onAsChats: () -> Unit, onWallpaper: () -> Unit, onShortcut: () -> Unit, onClear: () -> Unit, onDismiss: () -> Unit,
+) {
     var query by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
 
-    val entries = remember(msgs) {
-        val out = ArrayList<SavedEntry>()
-        out += SavedEntry("all", "Все сообщения", msgs.lastOrNull())
-        val notes = msgs.filter { !it.forwarded }
-        if (notes.isNotEmpty()) out += SavedEntry("notes", "Мои заметки", notes.last())
-        val fwd = msgs.filter { it.forwarded }
-        val rest = ArrayList<SavedEntry>()
-        fwd.filter { it.fwdFrom != null }.groupBy { it.fwdFrom!! }.forEach { (n, l) -> rest += SavedEntry("src:$n", n, l.last()) }
-        val unknown = fwd.filter { it.fwdFrom == null }
-        if (unknown.isNotEmpty()) rest += SavedEntry("other", "Пересланные", unknown.last())
-        out += rest.sortedByDescending { it.last?.time ?: 0L }
-        out
-    }
+    val entries = remember(msgs) { savedEntries(msgs) }
     val chatCount = entries.size - 1
     val shown = entries.filter { query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) }
 
@@ -135,6 +186,9 @@ fun SavedPanel(msgs: List<Message>, selected: String, onSelect: (String) -> Unit
                             Box {
                                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
                                 DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                    DropdownMenuItem({ Text(if (asChats) "В виде ленты" else "В виде чатов") }, { menu = false; onAsChats(); onDismiss() })
+                                    DropdownMenuItem({ Text("Изменить обои") }, { menu = false; onWallpaper() })
+                                    DropdownMenuItem({ Text("Создать ярлык") }, { menu = false; onShortcut() })
                                     DropdownMenuItem({ Text("Очистить историю") }, { menu = false; onClear() })
                                 }
                             }
@@ -151,39 +205,7 @@ fun SavedPanel(msgs: List<Message>, selected: String, onSelect: (String) -> Unit
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         )
                         LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                            items(shown, key = { it.key }) { e ->
-                                val sel = e.key == selected
-                                Row(
-                                    Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                                        .background(if (sel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f) else Color.Transparent, RoundedCornerShape(18.dp))
-                                        .clickable { onSelect(e.key); onDismiss() }
-                                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    when {
-                                        e.key == "all" || e.key == "other" -> Box(Modifier.size(46.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.Bookmark, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onPrimary)
-                                        }
-                                        e.key == "notes" -> Box(Modifier.size(46.dp).background(MaterialTheme.colorScheme.tertiary, CircleShape), contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.Edit, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onTertiary)
-                                        }
-                                        else -> Avatar(e.title, e.title, 46.dp)
-                                    }
-                                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                        Text(e.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        e.last?.let { l ->
-                                            Text(
-                                                l.text.ifBlank { l.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                    e.last?.let { l ->
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(listTime(l.time), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
+                            items(shown, key = { it.key }) { e -> SavedRow(e, e.key == selected) { onSelect(e.key); onDismiss() } }
                         }
                     }
                 }

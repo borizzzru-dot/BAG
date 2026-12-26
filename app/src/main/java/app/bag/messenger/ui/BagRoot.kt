@@ -153,7 +153,10 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             bottomBar = {
-                if (tabs.any { it.route == route }) FloatingNavBar(route) { goTab(it) }
+                if (tabs.any { it.route == route }) FloatingNavBar(
+                    route, unread = state.chats.filter { !it.archived && !repo.isMuted(it) }.sumOf { it.unread },
+                    me = state.profile?.name.orEmpty(), meId = repo.myId.orEmpty(),
+                ) { goTab(it) }
             },
         ) { pad ->
             val underBar = LocalGlass.current != null && route == "chats"
@@ -241,7 +244,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 }
 
 @Composable
-private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
+private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String, onSelect: (String) -> Unit) {
     // Размеры сняты со скриншота-образца: панель высотой 55 dp, вкладки по ширине подписи, плашка выбранной 47 dp
     Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 37.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         val glass = LocalGlass.current != null
@@ -279,7 +282,19 @@ private fun FloatingNavBar(route: String?, onSelect: (String) -> Unit) {
                                     .graphicsLayer { scaleX = scale; scaleY = scale },
                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
                             ) {
-                                Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(22.dp), tint = fg)
+                                when (t.route) {
+                                    // счётчик непрочитанных на значке «Чаты»
+                                    "chats" -> if (unread > 0) androidx.compose.material3.BadgedBox(
+                                        badge = { androidx.compose.material3.Badge { Text(if (unread > 99) "99+" else unread.toString()) } },
+                                    ) { Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(22.dp), tint = fg) }
+                                    else Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(22.dp), tint = fg)
+                                    // на вкладке «Профиль» вместо значка — своя аватарка
+                                    "profile" -> app.bag.messenger.ui.common.Avatar(
+                                        me.ifBlank { "Я" }, meId, 24.dp,
+                                        modifier = if (sel) Modifier.border(1.5.dp, fg, androidx.compose.foundation.shape.CircleShape) else Modifier,
+                                    )
+                                    else -> Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(22.dp), tint = fg)
+                                }
                                 Text(t.label, fontSize = 11.sp, lineHeight = 13.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
                             }
                         }
