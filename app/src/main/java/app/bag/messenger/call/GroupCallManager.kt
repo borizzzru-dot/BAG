@@ -438,6 +438,7 @@ class GroupCallManager(
         capturer = cap
         surfaceHelper = SurfaceTextureHelper.create("bag-gcapture", calls.eglBase.eglBaseContext)
         val src = f.createVideoSource(cap.isScreencast)
+        if (!cap.isScreencast) src.setVideoProcessor(MirrorFixProcessor())
         videoSource = src
         cap.initialize(surfaceHelper, app, src.capturerObserver)
         cap.startCapture(640, 360, 24)

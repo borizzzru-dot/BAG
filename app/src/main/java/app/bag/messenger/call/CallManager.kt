@@ -703,6 +703,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         capturer = cap
         surfaceHelper = SurfaceTextureHelper.create("bag-capture", eglBase.eglBaseContext)
         val src = f.createVideoSource(cap.isScreencast)
+        if (!cap.isScreencast) src.setVideoProcessor(MirrorFixProcessor())
         videoSource = src
         cap.initialize(surfaceHelper, app, src.capturerObserver)
         val (vw, vh, vf) = videoCfg()
