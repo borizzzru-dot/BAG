@@ -165,6 +165,8 @@ data class Settings(
     val callAgc: Boolean = true,
     val callHwNs: Boolean = false,
     val callHwAec: Boolean = true,
+    /** Шифровать кадры звонка (между Android-устройствами BAG). */
+    val callEnc: Boolean = true,
 )
 
 data class AppState(
@@ -233,7 +235,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         .put("vkb", settings.vidMaxKbps).put("vfc", settings.vidFacing).put("vdg", settings.vidDegrade).put("vad", settings.vidAdaptive)
         .put("vss", settings.vidShowSelf).put("vsc", settings.vidStartCam)
         .put("cae", settings.callAec).put("cns", settings.callNs).put("cag", settings.callAgc)
-        .put("chn", settings.callHwNs).put("cha", settings.callHwAec))
+        .put("chn", settings.callHwNs).put("cha", settings.callHwAec).put("cen", settings.callEnc))
 }
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
@@ -278,6 +280,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         callAgc = s?.optBoolean("cag", true) ?: true,
         callHwNs = s?.optBoolean("chn", false) ?: false,
         callHwAec = s?.optBoolean("cha", true) ?: true,
+        callEnc = s?.optBoolean("cen", true) ?: true,
     )
     val msgs = o.optJSONObject("messages")?.let { mo ->
         mo.keys().asSequence().associateWith { chat ->

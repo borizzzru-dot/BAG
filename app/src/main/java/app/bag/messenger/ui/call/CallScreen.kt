@@ -161,6 +161,13 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
             if (s.phase == Phase.ACTIVE && s.route.isNotEmpty()) {
                 Text(if (s.route == "relay") "Через TURN-сервер" else "Прямое соединение (P2P)", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
+            if (s.phase == Phase.ACTIVE && s.enc.isNotEmpty()) {
+                Text(
+                    if (s.enc == "on") "Кадры зашифрованы (AES-GCM)" else "Шифрование кадров отключено: расшифровать не удалось, связь защищена только SRTP",
+                    color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, start = 24.dp, end = 24.dp),
+                )
+            }
             if (s.phase != Phase.ACTIVE && s.ice.isNotEmpty()) {
                 Text("Соединение: ${s.ice}", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }

@@ -91,6 +91,8 @@ data class CallSession(
     val shareAudio: Boolean = false,
     /** Собеседник показывает свой экран. */
     val peerSharing: Boolean = false,
+    /** Шифрование кадров: "" — нет, "on" — включено, "off" — отключено из-за ошибки расшифровки. */
+    val enc: String = "",
 )
 
 private open class SdpAdapter : SdpObserver {
@@ -119,6 +121,11 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private val _quality = MutableStateFlow(LinkQuality())
     val quality: StateFlow<LinkQuality> = _quality.asStateFlow()
     private var qualityJob: Job? = null
+    /** Шифрование кадров (только между Android-устройствами): ключ, ждущий подтверждения, и сам модуль. */
+    private var crypt: FrameCrypt? = null
+    private var cryptKey: ByteArray? = null
+    private var pendingXk: ByteArray? = null
+    private var cryptJob: Job? = null
     private var meter = LinkMeter()
     private val _lastEnded = MutableStateFlow<String?>(null)
     /** Идёт ли групповой звонок (задаёт GroupCallManager): пока он идёт, одиночный начать и принять нельзя. */
@@ -173,6 +180,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         if (_session.value != null || groupBusy()) return
         if (!repo.state.value.settings.webrtcCalls) { _lastEnded.value = "Звонки по WebRTC отключены в настройках"; return }
         _session.value = CallSession(peerId, video, incoming = false, phase = Phase.RINGING, camOn = video)
+        cryptKey = if (repo.state.value.settings.callEnc) newCallKey() else null
         prepareAudio()
         CallService.start(app, video)
         createPeer(video)
@@ -180,7 +188,9 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         p.createOffer(object : SdpAdapter() {
             override fun onCreateSuccess(d: SessionDescription) {
                 p.setLocalDescription(SdpAdapter(), d)
-                if (!repo.sendCall(JSONObject().put("type", "call-offer").put("to", peerId).put("sdp", d.description).put("video", video))) {
+                val offer = JSONObject().put("type", "call-offer").put("to", peerId).put("sdp", d.description).put("video", video)
+                cryptKey?.let { offer.put("xk2", encodeCallKey(it)) }
+                if (!repo.sendCall(offer)) {
                     scope.launch { finish("Нет соединения с сервером", CallResult.FAILED) }
                 }
             }
@@ -203,13 +213,18 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         CallService.start(app, s.video)
         createPeer(s.video)
         val p = pc ?: return fail("Не удалось принять звонок")
+        // собеседник прислал ключ шифрования кадров и у нас оно включено: подключаем до применения его предложения
+        val withEnc = pendingXk?.let { startCrypt(it) } == true
+        pendingXk = null
         p.setRemoteDescription(object : SdpAdapter() {
             override fun onSetSuccess() {
                 scope.launch { remoteDescSet = true; drainIce() }
                 p.createAnswer(object : SdpAdapter() {
                     override fun onCreateSuccess(d: SessionDescription) {
                         p.setLocalDescription(SdpAdapter(), d)
-                        repo.sendCall(JSONObject().put("type", "call-answer").put("to", s.peerId).put("sdp", d.description))
+                        val ans = JSONObject().put("type", "call-answer").put("to", s.peerId).put("sdp", d.description)
+                        if (withEnc) ans.put("xa2", 1)
+                        repo.sendCall(ans)
                     }
                 }, MediaConstraints())
             }
@@ -407,7 +422,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
             val old = videoSender
             if (old != null) old.setTrack(track, false)
-            else { videoSender = p.addTrack(track, listOf("bag-s0")); screenOnlySender = true }
+            else { videoSender = p.addTrack(track, listOf("bag-s0")); screenOnlySender = true; crypt?.attachSender(videoSender) }
             videoSender?.let { snd ->
                 val params = snd.parameters
                 params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
@@ -555,6 +570,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 }
                 val video = m.optBoolean("video")
                 pendingOfferSdp = m.getString("sdp")
+                pendingXk = if (repo.state.value.settings.callEnc) decodeCallKey(m.optString("xk2")) else null
                 pendingIce.clear(); remoteDescSet = false
                 _session.value = CallSession(from, video, incoming = true, phase = Phase.RINGING, camOn = video)
                 if (glare) { accept(); return }
@@ -570,6 +586,9 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 timeoutJob?.cancel()
                 _session.value = s.copy(phase = Phase.CONNECTING)
                 startConnectTimeout()
+                // собеседник подтвердил шифрование кадров (xa2): включаем до применения ответа, чтобы первые кадры уже шли зашифрованными
+                if (m.optInt("xa2") == 1) cryptKey?.let { startCrypt(it) }
+                cryptKey = null
                 pc?.setRemoteDescription(object : SdpAdapter() {
                     override fun onSetSuccess() { scope.launch { remoteDescSet = true; drainIce() } }
                     override fun onSetFailure(e: String?) { scope.launch { finish("Ошибка соединения", CallResult.FAILED) } }
@@ -693,6 +712,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val audioConstraints = voiceConstraints(repo.state.value.settings)
         audioSource = f.createAudioSource(audioConstraints)
         audioTrack = f.createAudioTrack("bag-a0", audioSource).also { audioSender = peer.addTrack(it, listOf("bag-s0")) }
+        crypt?.attachSender(audioSender)
         if (video) {
             startCamera(f, peer)
             if (!repo.state.value.settings.vidStartCam) {   // «начинать звонок с выключенной камерой»
@@ -717,6 +737,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         videoTrack = track
         val sender = peer.addTrack(track, listOf("bag-s0"))
         videoSender = sender
+        crypt?.attachSender(sender)
         runCatching {
             val params = sender.parameters
             params.degradationPreference = degradation()
@@ -741,6 +762,30 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 delay(4000)
             }
         }
+    }
+
+    /**
+     * Включает шифрование кадров ключом [key]. Возвращает false, если модуль не удалось создать (тогда звонок идёт как обычно).
+     * Если расшифровка не получается дольше 6 секунд (ключ не подошёл, собеседник шлёт кадры без шифрования), возвращаемся к обычным кадрам.
+     */
+    private fun startCrypt(key: ByteArray): Boolean {
+        val f = factory ?: return false
+        val c = runCatching { FrameCrypt(f, key) }.getOrNull() ?: return false
+        crypt = c
+        c.attachSender(audioSender); c.attachSender(videoSender)
+        _session.value = _session.value?.copy(enc = "on")
+        cryptJob?.cancel()
+        cryptJob = scope.launch {
+            while (crypt === c) {
+                delay(2000)
+                if (c.failingFor(6000)) {
+                    c.disable()
+                    _session.value = _session.value?.copy(enc = "off")
+                    break
+                }
+            }
+        }
+        return true
     }
 
     /** Раз в 2 секунды читаем статистику соединения для индикатора качества связи. */
@@ -831,6 +876,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         }
 
         override fun onTrack(t: RtpTransceiver) {
+            crypt?.attachReceiver(t.receiver)
             val tr = t.receiver.track()
             if (tr is VideoTrack) {
                 _remoteVideo.value = tr
@@ -928,6 +974,8 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         stopScreenShare(refreshService = false)
         tuneJob?.cancel(); tuneJob = null; videoSender = null
         qualityJob?.cancel(); qualityJob = null; _quality.value = LinkQuality()
+        cryptJob?.cancel(); cryptJob = null
+        crypt?.dispose(); crypt = null; cryptKey = null; pendingXk = null
         runCatching { capturer?.stopCapture() }
         runCatching { pc?.close() }
         runCatching { pc?.dispose() }

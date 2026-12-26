@@ -439,6 +439,8 @@ private fun VideoSection() {
     ChoiceRow("Качество показа экрана", "Для показа экрана собеседнику", s.shareRes, listOf("720" to "720p", "1080" to "1080p", "native" to "Исходное")) { v -> repo.updateSettings { it.copy(shareRes = v) } }
     ChoiceRow("Кадров в секунду при показе", "", s.shareFps, listOf(15 to "15", 30 to "30", 60 to "60")) { v -> repo.updateSettings { it.copy(shareFps = v) } }
     SwitchRow("Звук устройства", "Передавать звук с экрана вместе с изображением", s.shareAudio) { v -> repo.updateSettings { it.copy(shareAudio = v) } }
+    Header("Защита")
+    SwitchRow("Шифрование кадров звонка", "Дополнительное шифрование AES-GCM поверх SRTP. Работает, когда оба собеседника с Android-приложением BAG. В звонке с Windows кадры не шифруются: там другой формат", s.callEnc) { v -> repo.updateSettings { it.copy(callEnc = v) } }
     Header("Звук")
     SwitchRow("Подавление эха", "Собеседник не слышит самого себя из вашего динамика", s.callAec) { v -> repo.updateSettings { it.copy(callAec = v) } }
     SwitchRow("Шумоподавление", "WebRTC Noise Suppression, как в Windows-версии: клавиатура, вентилятор, фон", s.callNs) { v -> repo.updateSettings { it.copy(callNs = v) } }
