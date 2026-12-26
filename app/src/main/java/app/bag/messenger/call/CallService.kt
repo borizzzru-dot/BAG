@@ -18,7 +18,7 @@ class CallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_SHARE) {
-            (application as BagApp).calls.stopScreenShare()
+            (application as BagApp).let { it.calls.stopScreenShare(); it.groupCalls.stopScreenShare() }
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_HANGUP) {
@@ -49,7 +49,7 @@ class CallService : Service() {
             if (intent?.getBooleanExtra(EXTRA_SHARE, false) == true) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             runCatching { startForeground(Notifier.ID_ONGOING, n, type) }.onFailure { stopSelf() }
         } else startForeground(Notifier.ID_ONGOING, n)
-        if (share) (application as BagApp).calls.onShareServiceReady()
+        if (share) (application as BagApp).let { it.calls.onShareServiceReady(); it.groupCalls.onShareServiceReady() }
         return START_NOT_STICKY
     }
 

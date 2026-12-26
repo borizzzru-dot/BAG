@@ -44,7 +44,11 @@ object PipState { val active = kotlinx.coroutines.flow.MutableStateFlow(false) }
 class MainActivity : ComponentActivity() {
     private val projectionLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
         val d = r.data
-        if (r.resultCode == RESULT_OK && d != null) (application as BagApp).calls.startScreenShare(r.resultCode, d)
+        if (r.resultCode == RESULT_OK && d != null) {
+            val a = application as BagApp
+            // показ экрана идёт в тот звонок, который сейчас активен: групповой или обычный
+            if (a.groupCalls.active) a.groupCalls.startScreenShare(r.resultCode, d) else a.calls.startScreenShare(r.resultCode, d)
+        }
         else android.widget.Toast.makeText(this, "Показ экрана отменён", android.widget.Toast.LENGTH_SHORT).show()
     }
 

@@ -1,6 +1,11 @@
 package app.bag.messenger.call
 
 import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.Looper
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
@@ -39,6 +44,7 @@ import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.RTCStatsReport
+import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
@@ -74,6 +80,8 @@ data class GroupSession(
     val camOn: Boolean = false,
     val speakerOn: Boolean = true,
     val startedAt: Long? = null,
+    /** Мы показываем свой экран всем участникам. */
+    val sharing: Boolean = false,
 )
 
 private open class GSdp : SdpObserver {
@@ -175,6 +183,15 @@ class GroupCallManager(
     private var capturer: CameraVideoCapturer? = null
     private var surfaceHelper: SurfaceTextureHelper? = null
 
+    // показ экрана: один захват на всех участников (сам звук устройства в группе не передаётся, как и в Windows-версии)
+    private var projection: MediaProjection? = null
+    private var screenCapturer: ProjectionCapturer? = null
+    private var screenHelper: SurfaceTextureHelper? = null
+    private var screenSource: VideoSource? = null
+    private var screenTrack: VideoTrack? = null
+    private var pendingShare: Pair<Int, Intent>? = null
+    private var shareFps = 15
+
     private var ringtone: Ringtone? = null
     private var focusRequest: AudioFocusRequest? = null
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -199,6 +216,7 @@ class GroupCallManager(
             members = cur.members.toList(), pending = cur.pending.toList(),
             peers = legs.values.map { GroupPeer(it.peer, it.state, if (it.videoLive) it.remoteVideo else null, it.sharing) },
             micOn = cur.micOn, camOn = videoTrack != null, speakerOn = cur.speakerOn, startedAt = cur.startedAt,
+            sharing = screenTrack != null,
         )
     }
 
@@ -271,7 +289,8 @@ class GroupCallManager(
         val cur = g ?: return
         if (cur.phase == GPhase.RINGING) { decline(); return }
         for (id in (legs.keys + cur.pending).toSet()) repo.sendCall(JSONObject().put("type", "call-end").put("to", id).put("gid", cur.gid))
-        logCall(cur, CallResult.DONE)
+        // исходящий звонок, на который никто не ответил, записывается как «нет ответа»
+        logCall(cur, if (!cur.incoming && cur.startedAt == null) CallResult.MISSED else CallResult.DONE)
         teardown()
         if (note != null) notice(note)
     }
@@ -291,6 +310,77 @@ class GroupCallManager(
     }
 
     fun switchCamera() { capturer?.switchCamera(null) }
+
+    // ------------------------------------------------------------------ показ экрана
+    private fun sendShare(peer: String, on: Boolean) {
+        val cur = g ?: return
+        repo.sendCall(JSONObject().put("type", "call-sdp").put("to", peer).put("gid", cur.gid).put("g", "share").put("on", on))
+    }
+
+    /** Общий потолок исходящего потока экрана делится между участниками: каждому он кодируется отдельно. */
+    private fun shareBps(): Int {
+        val total = when (repo.state.value.settings.shareRes) { "720" -> 3_000_000; "1080" -> 5_000_000; else -> 6_000_000 }
+        return (total / legs.size.coerceAtLeast(1)).coerceIn(600_000, 3_000_000)
+    }
+
+    /** [resultCode]/[data] — ответ системного запроса MediaProjection (см. MainActivity). */
+    fun startScreenShare(resultCode: Int, data: Intent) {
+        val cur = g ?: return
+        if (cur.phase != GPhase.ACTIVE || screenTrack != null || pendingShare != null) return
+        pendingShare = resultCode to data
+        // MediaProjection можно получить только из сервиса переднего плана нужного типа: ждём, пока он поднимется
+        CallService.start(app, cur.video, share = true)
+        scope.launch { delay(3000); if (pendingShare != null) onShareServiceReady() }
+    }
+
+    fun onShareServiceReady() {
+        val (code, data) = pendingShare ?: return
+        pendingShare = null
+        val cur = g ?: return
+        val f = calls.sharedFactory()
+        val cfg = repo.state.value.settings
+        runCatching {
+            val mpm = app.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val proj = mpm.getMediaProjection(code, data) ?: error("нет MediaProjection")
+            proj.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() { scope.launch { stopScreenShare() } }
+            }, Handler(Looper.getMainLooper()))
+            projection = proj
+            shareFps = cfg.shareFps.coerceIn(5, 30)
+            val cap = ProjectionCapturer(app, proj, cfg.shareRes)
+            val helper = SurfaceTextureHelper.create("bag-gscreen", calls.eglBase.eglBaseContext)
+            val src = f.createVideoSource(true)
+            cap.initialize(helper, app, src.capturerObserver)
+            cap.startCapture(0, 0, shareFps)
+            val track = f.createVideoTrack("bag-gscreen", src)
+            screenCapturer = cap; screenHelper = helper; screenSource = src; screenTrack = track
+            for (leg in legs.values) { runCatching { leg.videoTx?.sender?.setTrack(track, false) }; tuneSenders(leg) }
+            for (peer in legs.keys) sendShare(peer, true)
+            publish()
+        }.onFailure {
+            stopScreenShare()
+            notice("Не удалось показать экран")
+        }
+    }
+
+    fun stopScreenShare(refreshService: Boolean = true) {
+        pendingShare = null
+        if (screenTrack == null && screenCapturer == null && projection == null) return
+        for (leg in legs.values) runCatching { leg.videoTx?.sender?.setTrack(videoTrack, false) }
+        runCatching { screenCapturer?.stopCapture() }
+        runCatching { screenTrack?.dispose() }
+        runCatching { screenSource?.dispose() }
+        runCatching { screenHelper?.dispose() }
+        runCatching { projection?.stop() }
+        screenCapturer = null; screenTrack = null; screenSource = null; screenHelper = null; projection = null
+        for (leg in legs.values) tuneSenders(leg)
+        val cur = g
+        if (cur != null) {
+            for (peer in legs.keys) sendShare(peer, false)
+            if (refreshService) CallService.start(app, cur.video)   // тип сервиса снова без mediaProjection
+            publish()
+        }
+    }
 
     fun toggleSpeaker() {
         val cur = g ?: return
@@ -348,11 +438,12 @@ class GroupCallManager(
         val track = f.createVideoTrack("bag-gv0", src)
         videoTrack = track
         _localVideo.value = track
-        for (leg in legs.values) { runCatching { leg.videoTx?.sender?.setTrack(track, false) }; tuneSenders(leg) }
+        // пока идёт показ экрана, камера не вытесняет его: она вернётся в звонок, когда показ закончится
+        if (screenTrack == null) for (leg in legs.values) { runCatching { leg.videoTx?.sender?.setTrack(track, false) }; tuneSenders(leg) }
     }
 
     private fun stopCamera() {
-        for (leg in legs.values) runCatching { leg.videoTx?.sender?.setTrack(null, false) }
+        if (screenTrack == null) for (leg in legs.values) runCatching { leg.videoTx?.sender?.setTrack(null, false) }
         runCatching { capturer?.stopCapture() }
         runCatching { capturer?.dispose() }
         runCatching { surfaceHelper?.dispose() }
@@ -373,13 +464,16 @@ class GroupCallManager(
             if (s.track()?.kind() != MediaStreamTrack.VIDEO_TRACK_KIND) continue
             runCatching {
                 val p = s.parameters
-                p.encodings.forEach { it.maxBitrateBps = 700_000; it.maxFramerate = 24 }
+                val sharing = screenTrack != null
+                p.degradationPreference = if (sharing) RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION else RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                p.encodings.forEach { it.maxBitrateBps = if (sharing) shareBps() else 700_000; it.maxFramerate = if (sharing) shareFps else 24 }
                 s.parameters = p
             }
         }
     }
 
     private fun releaseMedia() {
+        stopScreenShare(refreshService = false)
         stopCamera()
         runCatching { audioTrack?.dispose() }
         runCatching { audioSource?.dispose() }
@@ -453,7 +547,7 @@ class GroupCallManager(
         // добавление трансиверов запускает onRenegotiationNeeded → negotiate → offer
         val a = audioTrack
         if (a != null) leg.pc.addTransceiver(a, init) else leg.pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, init)
-        val v = videoTrack
+        val v = screenTrack ?: videoTrack
         leg.videoTx = if (v != null) leg.pc.addTransceiver(v, init) else leg.pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, init)
         tuneSenders(leg)
     }
@@ -521,7 +615,7 @@ class GroupCallManager(
                 t.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
                 when (t.mediaType) {
                     MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO -> audioTrack?.let { t.sender.setTrack(it, false) }
-                    MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO -> { leg.videoTx = t; videoTrack?.let { t.sender.setTrack(it, false) } }
+                    MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO -> { leg.videoTx = t; (screenTrack ?: videoTrack)?.let { t.sender.setTrack(it, false) } }
                     else -> {}
                 }
             }
@@ -538,6 +632,7 @@ class GroupCallManager(
                 leg.state = LegState.CONNECTED
                 if (cur.startedAt == null) { cur.startedAt = System.currentTimeMillis(); applyRoute() }
                 cur.pending.remove(peer)
+                if (screenTrack != null) sendShare(peer, true)   // присоединившийся позже должен узнать, что идёт показ экрана
                 publish()
             }
             PeerConnection.IceConnectionState.DISCONNECTED -> {
@@ -672,9 +767,13 @@ class GroupCallManager(
 
     // ------------------------------------------------------------------ завершение
     private fun logCall(c: G, result: CallResult) {
-        if (!c.incoming) return
         val dur = c.startedAt?.let { ((System.currentTimeMillis() - it) / 1000).toInt() } ?: 0
-        repo.addCallLog(CallLog(c.from, true, c.video, result, System.currentTimeMillis(), dur))
+        // в журнале групповой звонок записывается на групповой чат (имя и аватар группы, по нажатию — повторный звонок всем);
+        // если подходящего чата нет, то на того, кто начал звонок (для исходящего — на первого приглашённого)
+        val set = c.members.toSet() + me()
+        val chatId = repo.state.value.chats.firstOrNull { it.isGroup && it.members.toSet() == set }?.id
+        val peer = chatId ?: if (c.incoming) c.from else c.members.firstOrNull { it != me() } ?: return
+        repo.addCallLog(CallLog(peer, c.incoming, c.video, result, System.currentTimeMillis(), dur))
     }
 
     private fun teardown() {

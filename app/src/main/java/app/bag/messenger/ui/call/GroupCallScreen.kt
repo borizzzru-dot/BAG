@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.ScreenShare
+import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeOff
@@ -110,7 +111,7 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
     val connected = s.peers.count { it.state != LegState.CONNECTING } + 1
     val status = when {
         ringingIn -> if (s.video) "Входящий групповой видеозвонок" else "Входящий групповой звонок"
-        s.startedAt != null -> durationText(elapsed) + " · $connected из $total"
+        s.startedAt != null -> durationText(elapsed) + " · $connected из $total" + if (s.sharing) " · вы показываете экран" else ""
         s.pending.isNotEmpty() -> "Вызов…"
         else -> "Соединение…"
     }
@@ -202,6 +203,10 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
                         }
                         if (camLit) Toggle(Icons.Default.Cameraswitch, "Переключить камеру", false) { gcalls.switchCamera() }
                         Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, "Громкая связь", s.speakerOn) { gcalls.toggleSpeaker() }
+                        if (s.phase == GPhase.ACTIVE) Toggle(
+                            if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
+                            if (s.sharing) "Остановить показ экрана" else "Показать экран", s.sharing,
+                        ) { if (s.sharing) gcalls.stopScreenShare() else actions.shareScreen() }
                         RoundButton(Icons.Default.CallEnd, "Завершить", GRed) { gcalls.leave() }
                     }
                 }

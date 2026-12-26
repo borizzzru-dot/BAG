@@ -94,7 +94,14 @@ fun CallHistoryScreen(onBack: () -> Unit) {
         else LazyColumn(Modifier.padding(pad).fillMaxSize()) {
             items(calls) { c ->
                 val missed = c.result == CallResult.MISSED && c.incoming
-                Row(Modifier.fillMaxWidth().clickable { actions.startCall(c.peerId, c.video) }.padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        // запись группового звонка (id группы начинается с «g-») повторяет звонок всем участникам группы
+                        val grp = if (c.peerId.startsWith("g-")) state.chats.firstOrNull { it.id == c.peerId } else null
+                        if (grp != null) actions.startGroupCall(grp.members.filter { it != repo.myId }, c.video) else actions.startCall(c.peerId, c.video)
+                    }.padding(16.dp, 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Avatar(repo.nameOf(c.peerId), c.peerId, 48.dp)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
