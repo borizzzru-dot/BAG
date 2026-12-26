@@ -4,18 +4,26 @@ jobs:
   inspect:
     runs-on: ubuntu-latest
     steps:
-      - name: Native strings
+      - name: Camera classes
         run: |
           v=1.3.8
           curl -sSLfo w.aar https://repo1.maven.org/maven2/io/getstream/stream-webrtc-android/$v/stream-webrtc-android-$v.aar
           mkdir x && unzip -q -o w.aar -d x
-          so=x/jni/arm64-v8a/libjingle_peerconnection_so.so
-          ls -la $so
-          echo "=== constraints"
-          strings -a $so | grep -E "^(goog[A-Za-z0-9]+|echoCancellation|noiseSuppression|autoGainControl|googNoiseSuppression2|googExperimental[A-Za-z]*|googEchoCancellation[0-9]*|googTypingNoiseDetection|googAudioMirroring|googDAEchoCancellation|levelControl|audioNetworkAdaptor.*|voiceActivityDetection|noise_suppression.*)$" | sort -u
-          echo "=== ns strings"
-          strings -a $so | grep -i -E "noise_suppress|NoiseSuppress|noise suppression" | sort -u | head -30
-          echo "=== framecryptor/livekit"
-          strings -a $so | grep -i -E "LKFrameEncryptionKey|LK-ROCKS|frame_cryptor|FrameCryptor" | sort -u | head -20
-          echo "=== JNI symbols FrameCryptor"
-          nm -D --defined-only $so 2>/dev/null | grep -i -E "FrameCryptor|ExternalAudioProcessing" | head -20 || true
+          mkdir c && unzip -q -o x/classes.jar -d c
+          echo "=== Camera2Session front flip"
+          javap -p -c -cp c 'org.webrtc.Camera2Session$CaptureSessionCallback' 2>&1 | grep -n -E "createTextureBufferWithModified|isCameraFrontFacing|iconst_1|getfield" | head -30
+          javap -p -c -cp c 'org.webrtc.Camera2Session$CaptureSessionCallback$1' 2>&1 | grep -n -E "createTextureBufferWithModified|isCameraFrontFacing|getfield|iload|iconst" | head -40 || true
+          echo "=== Camera2Session fields"
+          javap -p -cp c org.webrtc.Camera2Session | head -40
+          echo "=== CameraSession static"
+          javap -p -cp c org.webrtc.CameraSession | head
+          echo "=== TextureBufferImpl"
+          javap -p -cp c org.webrtc.TextureBufferImpl | head -40
+          echo "=== VideoProcessor / VideoSource / CapturerObserver"
+          javap -p -cp c org.webrtc.VideoProcessor org.webrtc.VideoSource org.webrtc.CapturerObserver | head -60
+          echo "=== VideoFrame inner / TextureBuffer"
+          javap -p -cp c 'org.webrtc.VideoFrame$TextureBuffer' 'org.webrtc.VideoFrame$Buffer' | head -40
+          echo "=== RendererCommon"
+          javap -p -cp c org.webrtc.RendererCommon | head -40
+          echo "=== CameraEnumerator"
+          javap -p -cp c org.webrtc.Camera2Enumerator | head -30
