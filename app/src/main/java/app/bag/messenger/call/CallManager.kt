@@ -121,6 +121,9 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private val _quality = MutableStateFlow(LinkQuality())
     val quality: StateFlow<LinkQuality> = _quality.asStateFlow()
     private var qualityJob: Job? = null
+    /** Сейчас включена фронтальная камера: «зеркало для себя» относится только к ней. */
+    private val _front = MutableStateFlow(true)
+    val frontCam: StateFlow<Boolean> = _front.asStateFlow()
     /** Шифрование кадров (только между Android-устройствами): ключ, ждущий подтверждения, и сам модуль. */
     private var crypt: FrameCrypt? = null
     private var cryptKey: ByteArray? = null
@@ -310,6 +313,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val wantBack = repo.state.value.settings.vidFacing == "back"
         val name = en.deviceNames.firstOrNull { if (wantBack) en.isBackFacing(it) else en.isFrontFacing(it) }
             ?: en.deviceNames.firstOrNull() ?: return null
+        _front.value = en.isFrontFacing(name)
         return en.createCapturer(name, camEvents)
     }
 
@@ -327,7 +331,12 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         else -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
     }
 
-    fun switchCamera() { capturer?.switchCamera(null) }
+    fun switchCamera() {
+        capturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontCamera: Boolean) { _front.value = isFrontCamera }
+            override fun onCameraSwitchError(error: String?) {}
+        })
+    }
 
     /** Включить камеру посреди звонка (в том числе в аудиозвонке): добавляем видеодорожку и пересогласуем соединение. */
     fun enableCamera() {

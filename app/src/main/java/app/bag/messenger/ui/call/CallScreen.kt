@@ -99,6 +99,8 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
     val epoch by calls.cameraEpoch.collectAsStateWithLifecycle()
     val appState by repo.state.collectAsStateWithLifecycle()
     val cfg = appState.settings
+    val front by calls.frontCam.collectAsStateWithLifecycle()
+    val selfMirror = cfg.vidMirrorSelf && front
     var gear by remember { mutableStateOf(false) }
     var controls by remember { mutableStateOf(true) }   // нажатие на экран прячет и возвращает панели
     val name = repo.nameOf(s.peerId)
@@ -178,7 +180,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         if (videoShown || (swap && localShown)) {
             val bigTrack = if (swap) local else remote
             // кадры фронтальной камеры WebRTC уже отзеркалены в самом потоке: повторное отзеркаливание делало превью «наоборот»
-            val bigMirror = if (swap) cfg.vidMirrorSelf else (cfg.vidMirrorRemote && !s.peerSharing)
+            val bigMirror = if (swap) selfMirror else (cfg.vidMirrorRemote && !s.peerSharing)
             key(swap, epoch) {
                 if (!swap && s.peerSharing && remoteAspect > 0f) {
                     // экран собеседника показываем целиком; щипок — приближение, двойной тап — сброс
@@ -242,7 +244,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                         }
                     },
             ) {
-                key(swap, epoch) { VideoView(if (swap) remote else local, calls.eglBase, mirror = if (swap) (cfg.vidMirrorRemote && !s.peerSharing) else cfg.vidMirrorSelf, Modifier.fillMaxSize()) }
+                key(swap, epoch) { VideoView(if (swap) remote else local, calls.eglBase, mirror = if (swap) (cfg.vidMirrorRemote && !s.peerSharing) else selfMirror, Modifier.fillMaxSize()) }
             }
         }
         androidx.compose.animation.AnimatedVisibility(

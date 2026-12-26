@@ -99,6 +99,7 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
     val local by gcalls.localVideo.collectAsStateWithLifecycle()
     val appState by repo.state.collectAsStateWithLifecycle()
     val cfg = appState.settings
+    val front by gcalls.frontCam.collectAsStateWithLifecycle()
     var controls by remember { mutableStateOf(true) }
     var addDialog by remember { mutableStateOf(false) }
     val title = remember(s.members, appState.chats) { gcalls.titleFor(s.members) }
@@ -140,7 +141,7 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
             }
         } else {
             val tiles = buildList {
-                add(Tile("me", "Вы", me, if (s.camOn) local else null, cfg.vidMirrorSelf, "", false))
+                add(Tile("me", "Вы", me, if (s.camOn) local else null, cfg.vidMirrorSelf && front, "", false))
                 s.peers.forEach { p ->
                     val st = when (p.state) { LegState.CONNECTING -> "соединение…"; LegState.WEAK -> "слабая связь"; LegState.CONNECTED -> "" }
                     add(Tile(p.id, repo.nameOf(p.id), p.id, p.video, cfg.vidMirrorRemote && !p.sharing, st, p.sharing))

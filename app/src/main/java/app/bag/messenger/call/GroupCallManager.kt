@@ -177,6 +177,8 @@ class GroupCallManager(
     private var legSeq = 0L
     private var ringJob: Job? = null
     private var statsJob: Job? = null
+    private val _front = MutableStateFlow(true)
+    val frontCam: StateFlow<Boolean> = _front.asStateFlow()
 
     /** Качество связи по каждому участнику (ключ — id собеседника). */
     private val _quality = MutableStateFlow<Map<String, LinkQuality>>(emptyMap())
@@ -315,7 +317,12 @@ class GroupCallManager(
         publish()
     }
 
-    fun switchCamera() { capturer?.switchCamera(null) }
+    fun switchCamera() {
+        capturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontCamera: Boolean) { _front.value = isFrontCamera }
+            override fun onCameraSwitchError(error: String?) {}
+        })
+    }
 
     // ------------------------------------------------------------------ показ экрана
     private fun sendShare(peer: String, on: Boolean) {
@@ -424,6 +431,7 @@ class GroupCallManager(
         val wantBack = repo.state.value.settings.vidFacing == "back"
         val name = en.deviceNames.firstOrNull { if (wantBack) en.isBackFacing(it) else en.isFrontFacing(it) }
             ?: en.deviceNames.firstOrNull() ?: return null
+        _front.value = en.isFrontFacing(name)
         return en.createCapturer(name, camEvents)
     }
 
