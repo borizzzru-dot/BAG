@@ -230,7 +230,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
         // свёрнутый видеозвонок: маленькое окно собеседника поверх любого экрана, его можно двигать
         val sv = session
         if (sv != null && sv.video && remoteVideo != null && minimized) {
-            FloatingCallWindow(remoteVideo, calls.eglBase) { minimized = false }
+            FloatingCallWindow(remoteVideo, calls.eglBase, mirror = state.settings.vidMirrorRemote && !sv.peerSharing) { minimized = false }
         }
 
         // экран звонка — поверх всего
@@ -306,7 +306,7 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
 }
 
 @Composable
-private fun FloatingCallWindow(track: org.webrtc.VideoTrack?, egl: org.webrtc.EglBase, onOpen: () -> Unit) {
+private fun FloatingCallWindow(track: org.webrtc.VideoTrack?, egl: org.webrtc.EglBase, mirror: Boolean, onOpen: () -> Unit) {
     var drag by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     var area by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     var win by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
@@ -328,7 +328,7 @@ private fun FloatingCallWindow(track: org.webrtc.VideoTrack?, egl: org.webrtc.Eg
                 }
                 .pointerInput(Unit) { detectTapGestures { onOpen() } },
         ) {
-            app.bag.messenger.ui.call.VideoView(track, egl, mirror = false, Modifier.fillMaxSize())
+            app.bag.messenger.ui.call.VideoView(track, egl, mirror = mirror, Modifier.fillMaxSize())
         }
     }
 }

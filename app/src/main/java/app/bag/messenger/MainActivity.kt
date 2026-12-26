@@ -104,6 +104,12 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 26) runCatching { setPictureInPictureParams(pipParams(videoCall)) }
     }
 
+    override fun onStop() {
+        super.onStop()
+        // состояние (в том числе отзеркаливание видео) сохраняется до того, как систему потянет убить процесс
+        runCatching { (application as BagApp).repo.flush() }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         val s = (application as BagApp).calls.session.value

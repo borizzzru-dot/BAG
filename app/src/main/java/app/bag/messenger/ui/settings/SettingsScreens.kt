@@ -419,8 +419,8 @@ private fun VideoSection() {
     val state by repo.state.collectAsStateWithLifecycle()
     val s = state.settings
     Header("Изображение")
-    SwitchRow("Отзеркалить себя", "Моё окно показывается как в зеркале (применяется сразу)", s.vidMirrorSelf) { v -> repo.updateSettings { it.copy(vidMirrorSelf = v) } }
-    SwitchRow("Отзеркалить собеседника", "Картинка собеседника переворачивается слева направо (применяется сразу)", s.vidMirrorRemote) { v -> repo.updateSettings { it.copy(vidMirrorRemote = v) } }
+    SwitchRow("Отзеркалить себя", "Моё окно показывается как в зеркале (применяется сразу)", s.vidMirrorSelf) { v -> repo.updateSettingsNow { it.copy(vidMirrorSelf = v) } }
+    SwitchRow("Отзеркалить собеседника", "Картинка собеседника переворачивается слева направо (применяется сразу)", s.vidMirrorRemote) { v -> repo.updateSettingsNow { it.copy(vidMirrorRemote = v) } }
     SwitchRow("Показывать своё окно", "Маленькое окно с моим видео поверх звонка", s.vidShowSelf) { v -> repo.updateSettings { it.copy(vidShowSelf = v) } }
     Header("Камера")
     ChoiceRow("Какая камера по умолчанию", "С неё начинается видеозвонок", s.vidFacing, listOf("front" to "Фронтальная", "back" to "Основная")) { v -> repo.updateSettings { it.copy(vidFacing = v) } }

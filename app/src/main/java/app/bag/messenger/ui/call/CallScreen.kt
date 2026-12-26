@@ -124,7 +124,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
     if (pip) {
         // маленькое окно поверх других приложений: только собеседник
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            if (videoShown) VideoView(remote, calls.eglBase, mirror = false, Modifier.fillMaxSize())
+            if (videoShown) VideoView(remote, calls.eglBase, mirror = cfg.vidMirrorRemote && !s.peerSharing, Modifier.fillMaxSize())
             else Avatar(name, s.peerId, 72.dp)
         }
         return
@@ -252,8 +252,8 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                         { Text(label) }, { click() },
                         trailingIcon = { androidx.compose.material3.Switch(on, { click() }) },
                     )
-                    check("Отзеркалить себя", cfg.vidMirrorSelf) { repo.updateSettings { it.copy(vidMirrorSelf = !it.vidMirrorSelf) } }
-                    check("Отзеркалить собеседника", cfg.vidMirrorRemote) { repo.updateSettings { it.copy(vidMirrorRemote = !it.vidMirrorRemote) } }
+                    check("Отзеркалить себя", cfg.vidMirrorSelf) { repo.updateSettingsNow { it.copy(vidMirrorSelf = !it.vidMirrorSelf) } }
+                    check("Отзеркалить собеседника", cfg.vidMirrorRemote) { repo.updateSettingsNow { it.copy(vidMirrorRemote = !it.vidMirrorRemote) } }
                     check("Показывать своё окно", cfg.vidShowSelf) { repo.updateSettings { it.copy(vidShowSelf = !it.vidShowSelf) } }
                     if (s.phase == Phase.ACTIVE) androidx.compose.material3.DropdownMenuItem(
                         { Text(if (s.sharing) "Остановить показ экрана" else "Показать экран") },

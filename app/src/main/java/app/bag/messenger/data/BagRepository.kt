@@ -138,13 +138,34 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             .getOrElse { AppState(settings = Settings(serverUrl = def)) }
     }
 
-    private fun mutate(f: (AppState) -> AppState) {
+    private val saveLock = Any()
+
+    private fun writeState() {
+        // запись через временный файл: если процесс убьют посреди записи, останется целая прежняя копия
+        synchronized(saveLock) {
+            runCatching {
+                val tmp = File(file.path + ".tmp")
+                tmp.writeText(_state.value.toJson().toString())
+                if (!tmp.renameTo(file)) { file.writeText(tmp.readText()); tmp.delete() }
+            }
+        }
+    }
+
+    private fun mutate(f: (AppState) -> AppState) = mutateNow(false, f)
+
+    private fun mutateNow(now: Boolean, f: (AppState) -> AppState) {
         _state.update(f)
         saveJob?.cancel()
         saveJob = scope.launch(Dispatchers.IO) {
-            delay(250)
-            runCatching { file.writeText(_state.value.toJson().toString()) }
+            if (!now) delay(250)
+            writeState()
         }
+    }
+
+    /** Записать состояние на диск прямо сейчас: при уходе приложения в фон, чтобы система не убила процесс раньше записи. */
+    fun flush() {
+        saveJob?.cancel()
+        writeState()
     }
 
     // ---------------- соединение ----------------
@@ -366,6 +387,9 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     fun updateSettings(f: (Settings) -> Settings) = mutate { it.copy(settings = f(it.settings)) }
+
+    /** То же, но без задержки записи: для переключателей, которые нельзя потерять (отзеркаливание в звонке). */
+    fun updateSettingsNow(f: (Settings) -> Settings) = mutateNow(true) { it.copy(settings = f(it.settings)) }
 
     private fun subscribeAll() {
         val ids = _state.value.contacts.map { it.id }
