@@ -401,10 +401,7 @@ class GroupCallManager(
     // ------------------------------------------------------------------ локальные медиа
     private fun openLocalMedia(video: Boolean): Boolean {
         val f = calls.sharedFactory()
-        val constraints = MediaConstraints().apply {
-            listOf("googEchoCancellation", "googNoiseSuppression", "googAutoGainControl", "googHighpassFilter")
-                .forEach { mandatory.add(MediaConstraints.KeyValuePair(it, "true")) }
-        }
+        val constraints = voiceConstraints(repo.state.value.settings)
         return runCatching {
             audioSource = f.createAudioSource(constraints)
             audioTrack = f.createAudioTrack("bag-ga0", audioSource)

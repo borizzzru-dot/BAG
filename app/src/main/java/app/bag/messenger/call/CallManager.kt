@@ -60,6 +60,14 @@ private const val MIN_VIDEO_BPS = 250_000
 
 enum class Phase { RINGING, CONNECTING, ACTIVE }
 
+/** Обработка голоса из настроек: эхо, шум, автоусиление. [voice] = false — режим показа экрана со звуком устройства (оставляем только эхоподавление). */
+internal fun voiceConstraints(s: app.bag.messenger.data.Settings, voice: Boolean = true): MediaConstraints = MediaConstraints().apply {
+    mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", s.callAec.toString()))
+    mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", (voice && s.callNs).toString()))
+    mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", (voice && s.callAgc).toString()))
+    mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", voice.toString()))
+}
+
 data class CallSession(
     val peerId: String,
     val video: Boolean,
@@ -475,12 +483,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val f = factory ?: return
         val snd = audioSender ?: return
         val enabled = audioTrack?.enabled() ?: true
-        val c = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", voiceMode.toString()))
-            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", voiceMode.toString()))
-            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", voiceMode.toString()))
-        }
+        val c = voiceConstraints(repo.state.value.settings, voiceMode)
         runCatching {
             val src = f.createAudioSource(c)
             val tr = f.createAudioTrack(if (voiceMode) "bag-a0" else "bag-a1", src)
@@ -643,7 +646,11 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         factory?.let { return it }
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions())
         // свой модуль звука: через него подмешиваем звук устройства при показе экрана
+        val cs = repo.state.value.settings
         val adm = JavaAudioDeviceModule.builder(app)
+            // шумоподавление и эхоподавление: программные WebRTC (как в Windows) или встроенные в телефон; читается один раз при запуске
+            .setUseHardwareNoiseSuppressor(cs.callHwNs)
+            .setUseHardwareAcousticEchoCanceler(cs.callHwAec)
             .setAudioRecordDataCallback(object : AudioRecordDataCallback {
                 override fun onAudioDataRecorded(audioFormat: Int, channelCount: Int, sampleRate: Int, audioBuffer: java.nio.ByteBuffer) {
                     mixerRef?.mix(audioBuffer, sampleRate, channelCount)
@@ -683,10 +690,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         }
         val peer = f.createPeerConnection(cfg, observer) ?: return
         pc = peer
-        val audioConstraints = MediaConstraints().apply {
-            listOf("googEchoCancellation", "googNoiseSuppression", "googAutoGainControl", "googHighpassFilter")
-                .forEach { mandatory.add(MediaConstraints.KeyValuePair(it, "true")) }
-        }
+        val audioConstraints = voiceConstraints(repo.state.value.settings)
         audioSource = f.createAudioSource(audioConstraints)
         audioTrack = f.createAudioTrack("bag-a0", audioSource).also { audioSender = peer.addTrack(it, listOf("bag-s0")) }
         if (video) {

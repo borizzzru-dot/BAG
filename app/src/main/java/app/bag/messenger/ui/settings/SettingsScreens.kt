@@ -90,7 +90,7 @@ private val sections = listOf(
     Section("chats", "Настройка чатов", Icons.AutoMirrored.Filled.Chat),
     Section("privacy", "Конфиденциальность", Icons.Default.Lock),
     Section("notify", "Уведомления", Icons.Default.Notifications),
-    Section("video", "Настройки видео", Icons.Default.Videocam),
+    Section("video", "Видео и звук в звонке", Icons.Default.Videocam),
     Section("data", "Данные и память", Icons.Default.Storage),
     Section("devices", "Устройства", Icons.Default.Devices),
     Section("power", "Энергосбережение", Icons.Default.BatterySaver),
@@ -439,5 +439,11 @@ private fun VideoSection() {
     ChoiceRow("Качество показа экрана", "Для показа экрана собеседнику", s.shareRes, listOf("720" to "720p", "1080" to "1080p", "native" to "Исходное")) { v -> repo.updateSettings { it.copy(shareRes = v) } }
     ChoiceRow("Кадров в секунду при показе", "", s.shareFps, listOf(15 to "15", 30 to "30", 60 to "60")) { v -> repo.updateSettings { it.copy(shareFps = v) } }
     SwitchRow("Звук устройства", "Передавать звук с экрана вместе с изображением", s.shareAudio) { v -> repo.updateSettings { it.copy(shareAudio = v) } }
+    Header("Звук")
+    SwitchRow("Подавление эха", "Собеседник не слышит самого себя из вашего динамика", s.callAec) { v -> repo.updateSettings { it.copy(callAec = v) } }
+    SwitchRow("Шумоподавление", "WebRTC Noise Suppression, как в Windows-версии: клавиатура, вентилятор, фон", s.callNs) { v -> repo.updateSettings { it.copy(callNs = v) } }
+    SwitchRow("Автоусиление микрофона", "Выравнивает громкость голоса", s.callAgc) { v -> repo.updateSettings { it.copy(callAgc = v) } }
+    SwitchRow("Шумоподавление самого телефона", "Вместо программного. Качество зависит от модели; если голос звучит хуже, оставьте выключенным (после перезапуска приложения)", s.callHwNs) { v -> repo.updateSettings { it.copy(callHwNs = v) } }
+    SwitchRow("Эхоподавление самого телефона", "Если есть эхо, попробуйте выключить: тогда работает программное (после перезапуска приложения)", s.callHwAec) { v -> repo.updateSettings { it.copy(callHwAec = v) } }
     Text("Разрешение, кадры, битрейт и камера применяются к следующему звонку.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

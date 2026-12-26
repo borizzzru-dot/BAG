@@ -159,6 +159,12 @@ data class Settings(
     val vidAdaptive: Boolean = true,
     val vidShowSelf: Boolean = true,
     val vidStartCam: Boolean = true,
+    /** Звук в звонке: эхоподавление, шумоподавление и автоусиление (программные, WebRTC), встроенные в телефон шумо- и эхоподавление. */
+    val callAec: Boolean = true,
+    val callNs: Boolean = true,
+    val callAgc: Boolean = true,
+    val callHwNs: Boolean = false,
+    val callHwAec: Boolean = true,
 )
 
 data class AppState(
@@ -225,7 +231,9 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         .put("sres", settings.shareRes).put("sfps", settings.shareFps).put("saud", settings.shareAudio)
         .put("vms", settings.vidMirrorSelf).put("vmr", settings.vidMirrorRemote).put("vres", settings.vidRes).put("vfps", settings.vidFps)
         .put("vkb", settings.vidMaxKbps).put("vfc", settings.vidFacing).put("vdg", settings.vidDegrade).put("vad", settings.vidAdaptive)
-        .put("vss", settings.vidShowSelf).put("vsc", settings.vidStartCam))
+        .put("vss", settings.vidShowSelf).put("vsc", settings.vidStartCam)
+        .put("cae", settings.callAec).put("cns", settings.callNs).put("cag", settings.callAgc)
+        .put("chn", settings.callHwNs).put("cha", settings.callHwAec))
 }
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
@@ -265,6 +273,11 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         vidAdaptive = s?.optBoolean("vad", true) ?: true,
         vidShowSelf = s?.optBoolean("vss", true) ?: true,
         vidStartCam = s?.optBoolean("vsc", true) ?: true,
+        callAec = s?.optBoolean("cae", true) ?: true,
+        callNs = s?.optBoolean("cns", true) ?: true,
+        callAgc = s?.optBoolean("cag", true) ?: true,
+        callHwNs = s?.optBoolean("chn", false) ?: false,
+        callHwAec = s?.optBoolean("cha", true) ?: true,
     )
     val msgs = o.optJSONObject("messages")?.let { mo ->
         mo.keys().asSequence().associateWith { chat ->
