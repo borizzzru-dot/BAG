@@ -3,6 +3,7 @@ package app.bag.messenger.call
 import app.bag.messenger.data.AppState
 import app.bag.messenger.data.Settings
 import app.bag.messenger.data.appStateFromJson
+import app.bag.messenger.data.toJson
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
