@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -168,6 +169,7 @@ class GroupCallManager(
         var videoTx: RtpTransceiver? = null
         var timer: Job? = null
         var weakJob: Job? = null
+        val meter = LinkMeter()
     }
 
     private var g: G? = null
@@ -175,6 +177,10 @@ class GroupCallManager(
     private var legSeq = 0L
     private var ringJob: Job? = null
     private var statsJob: Job? = null
+
+    /** Качество связи по каждому участнику (ключ — id собеседника). */
+    private val _quality = MutableStateFlow<Map<String, LinkQuality>>(emptyMap())
+    val quality: StateFlow<Map<String, LinkQuality>> = _quality.asStateFlow()
 
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
@@ -654,6 +660,7 @@ class GroupCallManager(
     private fun dropLeg(peer: String, quiet: Boolean = false) {
         val leg = legs.remove(peer) ?: return
         leg.timer?.cancel(); leg.weakJob?.cancel()
+        _quality.update { it - peer }
         scope.launch { runCatching { leg.pc.close() }; runCatching { leg.pc.dispose() } }
         if (quiet) return
         publish()
@@ -673,6 +680,10 @@ class GroupCallManager(
                             val frames = report.statsMap.values
                                 .filter { it.type == "inbound-rtp" && (it.members["kind"] ?: it.members["mediaType"]) == "video" }
                                 .sumOf { (it.members["framesDecoded"] as? Number)?.toLong() ?: 0L }
+                            if (leg.state != LegState.CONNECTING && legs[leg.peer] === leg) {
+                                val q = leg.meter.update(LinkMeter.read(report), System.currentTimeMillis())
+                                _quality.update { it + (leg.peer to q) }
+                            }
                             scope.launch {
                                 val live = leg.lastFrames >= 0 && frames > leg.lastFrames
                                 leg.lastFrames = frames
@@ -780,6 +791,7 @@ class GroupCallManager(
         ringJob?.cancel(); statsJob?.cancel(); statsJob = null
         stopRingtone(); Notifier.cancelIncomingCall(app)
         for (peer in legs.keys.toList()) dropLeg(peer, quiet = true)
+        _quality.value = emptyMap()
         releaseMedia()
         val wasActive = g?.phase == GPhase.ACTIVE
         g = null

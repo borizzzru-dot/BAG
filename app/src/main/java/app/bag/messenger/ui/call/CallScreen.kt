@@ -262,6 +262,10 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     )
                 }
             }
+            if (s.phase == Phase.ACTIVE) {
+                val q by calls.quality.collectAsStateWithLifecycle()
+                QualityBadge(listOf(name to q), s.route == "relay")
+            }
         }
         }
 

@@ -177,6 +177,10 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
                     Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(status, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
                 } else Spacer(Modifier.weight(1f))
+                if (s.phase == GPhase.ACTIVE) {
+                    val qs by gcalls.quality.collectAsStateWithLifecycle()
+                    QualityBadge(s.peers.mapNotNull { p -> qs[p.id]?.let { repo.nameOf(p.id) to it } }, relay = false)
+                }
                 if (s.phase == GPhase.ACTIVE && total < GROUP_MAX) {
                     IconButton({ addDialog = true }) { Icon(Icons.Default.PersonAdd, "Добавить участника", tint = Color.White) }
                 }

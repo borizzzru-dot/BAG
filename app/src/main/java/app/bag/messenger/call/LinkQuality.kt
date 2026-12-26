@@ -93,3 +93,15 @@ class LinkMeter {
         }
     }
 }
+
+/** Короткое объяснение, почему связь плохая, или null, если жаловаться не на что. [relay] — звонок идёт через TURN-сервер. */
+fun qualityHint(q: LinkQuality, relay: Boolean): String? {
+    if (q.level == 0 || q.level == 3) return null
+    val why = mutableListOf<String>()
+    if (q.lossPct > 3f) why += "теряется ${"%.1f".format(java.util.Locale.US, q.lossPct)}% пакетов: сеть нестабильна (слабый Wi-Fi или мобильный сигнал)"
+    val r = q.rttMs
+    if (r != null && r > 200) why += "высокая задержка $r мс" + if (relay) ": звонок идёт через сервер, а не напрямую" else ""
+    val j = q.jitterMs
+    if (j != null && j > 40) why += "звук приходит неравномерно (дрожание $j мс)"
+    return if (why.isEmpty()) null else why.joinToString("; ").replaceFirstChar { it.uppercase() }
+}

@@ -107,6 +107,11 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     val localVideo: StateFlow<VideoTrack?> = _localVideo.asStateFlow()
     private val _remoteVideo = MutableStateFlow<VideoTrack?>(null)
     val remoteVideo: StateFlow<VideoTrack?> = _remoteVideo.asStateFlow()
+    /** Качество связи в активном звонке (раз в 2 секунды); level == 0, пока данных нет. */
+    private val _quality = MutableStateFlow(LinkQuality())
+    val quality: StateFlow<LinkQuality> = _quality.asStateFlow()
+    private var qualityJob: Job? = null
+    private var meter = LinkMeter()
     private val _lastEnded = MutableStateFlow<String?>(null)
     /** Идёт ли групповой звонок (задаёт GroupCallManager): пока он идёт, одиночный начать и принять нельзя. */
     @Volatile var groupBusy: () -> Boolean = { false }
@@ -733,6 +738,23 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         }
     }
 
+    /** Раз в 2 секунды читаем статистику соединения для индикатора качества связи. */
+    private fun startQuality() {
+        if (qualityJob?.isActive == true) return
+        meter = LinkMeter()
+        qualityJob = scope.launch {
+            while (true) {
+                delay(2000)
+                val p = pc ?: continue
+                runCatching {
+                    p.getStats { report: RTCStatsReport ->
+                        _quality.value = meter.update(LinkMeter.read(report), System.currentTimeMillis())
+                    }
+                }
+            }
+        }
+    }
+
     private fun tuneOnce() {
         val p = pc ?: return
         val sender = videoSender ?: return
@@ -778,6 +800,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                             updateProximity()
                         }
                         launch { delay(2500); probeRoute() }
+                        startQuality()
                     }
                     PeerConnection.IceConnectionState.DISCONNECTED -> {
                         // кратковременная потеря сети: даём шанс восстановиться, затем перезапускаем ICE
@@ -899,6 +922,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private fun releaseMedia() {
         stopScreenShare(refreshService = false)
         tuneJob?.cancel(); tuneJob = null; videoSender = null
+        qualityJob?.cancel(); qualityJob = null; _quality.value = LinkQuality()
         runCatching { capturer?.stopCapture() }
         runCatching { pc?.close() }
         runCatching { pc?.dispose() }

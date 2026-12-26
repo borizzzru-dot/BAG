@@ -41,3 +41,19 @@ class LinkQualityTest {
         assertEquals(1, q.level)
     }
 }
+
+class QualityHintTest {
+    @Test fun noHintWhenGoodOrUnknown() {
+        org.junit.Assert.assertNull(qualityHint(LinkQuality(level = 0), false))
+        org.junit.Assert.assertNull(qualityHint(LinkQuality(rttMs = 30, level = 3), false))
+    }
+
+    @Test fun hintNamesTheReason() {
+        val loss = qualityHint(LinkQuality(rttMs = 30, lossPct = 9.5f, level = 1), false)!!
+        assertEquals(true, loss.contains("9.5%"))
+        val slow = qualityHint(LinkQuality(rttMs = 450, level = 1), true)!!
+        assertEquals(true, slow.contains("450 мс") && slow.contains("через сервер"))
+        val direct = qualityHint(LinkQuality(rttMs = 450, level = 1), false)!!
+        assertEquals(false, direct.contains("через сервер"))
+    }
+}
