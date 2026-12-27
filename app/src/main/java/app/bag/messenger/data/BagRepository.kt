@@ -455,6 +455,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             "status-del" -> onStatusDel(m)
             "status-comment" -> onStatusComment(m)
             "status-comment-del" -> onStatusCommentDel(m)
+            "status-comments" -> onStatusComments(m)
             "status-react" -> onStatusReact(m)
             "status-view" -> onStatusView(m)
             "status-stats" -> onStatusStats(m)
@@ -746,6 +747,18 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (sid.isBlank() || cid.isBlank() || text.isBlank()) return
         val c = StoryComment(cid, sid, m.optString("author"), m.optString("from"), text, m.optLong("time", System.currentTimeMillis()))
         mutate { s -> if (s.stories.none { it.sid == sid } || s.storyComments.any { it.cid == cid }) s else s.copy(storyComments = s.storyComments + c) }
+    }
+
+    /** Полный снимок комментариев статуса с сервера (при входе/подписке): заменяет локальный список этого статуса. */
+    private fun onStatusComments(m: JSONObject) {
+        val sid = m.optString("sid"); val author = m.optString("author")
+        val arr = m.optJSONArray("list") ?: return
+        val list = (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val cid = o.optString("cid"); val text = o.optString("text")
+            if (cid.isBlank() || text.isBlank()) null else StoryComment(cid, sid, author, o.optString("from"), text, o.optLong("time"))
+        }
+        mutate { s -> if (s.stories.none { it.sid == sid }) s else s.copy(storyComments = s.storyComments.filterNot { it.sid == sid } + list) }
     }
 
     private fun onStatusCommentDel(m: JSONObject) {

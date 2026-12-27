@@ -133,7 +133,8 @@ function storyFanout(aid, obj) {
   for (const w of conns(aid)) if (!done.has(w)) send(w, obj);
 }
 function sendStoryExtras(ws, aid, s, forAuthor) {
-  for (const c of s.comments || []) send(ws, { type: 'status-comment', author: aid, sid: s.sid, cid: c.cid, from: c.from, text: c.text, time: c.time });
+  // снимок комментариев целиком: клиент заменяет им свой список, поэтому удалённые, пока он был офлайн, тоже исчезают
+  if ((s.comments || []).length || forAuthor) send(ws, { type: 'status-comments', author: aid, sid: s.sid, list: (s.comments || []).map((c) => ({ cid: c.cid, from: c.from, text: c.text, time: c.time })) });
   if (forAuthor && (s.views || s.reacts)) send(ws, { type: 'status-stats', sid: s.sid, views: s.views || {}, reacts: s.reacts || {} });
 }
 // «в сети» — если хотя бы одно устройство в сети и не скрыло присутствие

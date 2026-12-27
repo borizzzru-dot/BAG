@@ -184,7 +184,7 @@ server.listen(0, async () => {
     const sd = await client(port); sd.j({ type: 'hello', id: 'story_d', name: 'SD', token: 'tsd' }); await sd.next((m) => m.type === 'hello-ok');
     sd.j({ type: 'subscribe', ids: ['story_a'] });
     await sd.next((m) => m.type === 'status' && m.sid === 's2');
-    assert.strictEqual((await sd.next((m) => m.type === 'status-comment' && m.cid === 'c1')).text, 'Круто!');
+    assert.strictEqual((await sd.next((m) => m.type === 'status-comments' && m.sid === 's2')).list.find((c) => c.cid === 'c1').text, 'Круто!');
     // удалять может автор комментария и автор статуса, но не посторонний подписчик
     sd.j({ type: 'status-comment-del', author: 'story_a', sid: 's2', cid: 'c1' });
     await nope(sa, (m) => m.type === 'status-comment-del');
@@ -207,7 +207,9 @@ server.listen(0, async () => {
     const sa2 = await client(port); sa2.j({ type: 'hello', id: 'story_a', name: 'SA', token: 'tsa' }); await sa2.next((m) => m.type === 'hello-ok');
     const stat = await sa2.next((m) => m.type === 'status-stats' && m.sid === 's2');
     assert.deepStrictEqual(Object.keys(stat.views).sort(), ['story_b', 'story_d']); assert.strictEqual(stat.reacts.story_b, '❤');
-    assert.strictEqual((await sa2.next((m) => m.type === 'status-comment' && m.cid === 'c4')).text, 'ещё');
+    const snap = (await sa2.next((m) => m.type === 'status-comments' && m.sid === 's2')).list;
+    assert.deepStrictEqual(snap.map((c) => c.cid), ['c4']);   // c1 удалён, остался только c4
+    assert.strictEqual(snap[0].text, 'ещё');
     // реакцию можно снять
     sb.j({ type: 'status-react', author: 'story_a', sid: 's2', emoji: '' });
     assert.strictEqual((await sa2.next((m) => m.type === 'status-react')).emoji, '');
