@@ -316,3 +316,81 @@ test('модель из tar.gz нашей сборки распаковывае�
   assert.ok(!o.bad.timeout, 'движок завис на подставной модели: ' + r);
   assert.ok(!/404/.test(o.bad.error || ''), 'файл модели не отдан движку: ' + r);
 });
+
+// ---------- аккаунт не должен сбрасываться при запуске ----------
+async function restart(a) {
+  const { dir } = a; a.kill(); await sleep(1500);
+  const n = await launch(9400 + Math.floor(Math.random() * 400), dir); n.dir = dir; apps.push(n);
+  return n;
+}
+const okFiles = async (dir) => { const { existsSync } = await import('node:fs'); return existsSync(join(dir, 'secret.bin')) && existsSync(join(dir, 'secret.rec')); };
+
+test('перезапуск программы: аккаунт на месте, входить заново не нужно (секрет лежит в двух видах)', async () => {
+  const a = await newApp(11, 'Вера', 'ui_vera');
+  await sleep(1500);
+  assert.ok(await okFiles(a.dir), 'secret.bin и secret.rec должны быть записаны сразу после входа');
+  const b = await restart(a);
+  await b.until(`!!document.querySelector('.app')`, 20000);
+  assert.equal(await b.ev(`__bag.client.state.profile.id`), 'ui_vera');
+  assert.equal(await b.ev(`!!document.querySelector('.onb')`), false);
+  await b.until(`document.querySelector('.conn')?.textContent==='в сети'`, 20000);   // и тот же токен принят сервером
+});
+
+test('основной файл секрета испорчен (ключ Windows потерян): аккаунт берётся из резервной копии и файл чинится', async () => {
+  const { writeFileSync, readFileSync } = await import('node:fs');
+  const a = await newApp(12, 'Глеб', 'ui_gleb');
+  await sleep(1500);
+  const b0 = a; b0.kill(); await sleep(1500);
+  writeFileSync(join(a.dir, 'secret.bin'), Buffer.from('E1\x00испорчено'));
+  const b = await launch(9400 + Math.floor(Math.random() * 400), a.dir); b.dir = a.dir; apps.push(b);
+  await b.until(`!!document.querySelector('.app')`, 20000);
+  assert.equal(await b.ev(`__bag.client.state.profile.id`), 'ui_gleb');
+  await sleep(500);
+  const fixed = readFileSync(join(a.dir, 'secret.bin')).subarray(0, 2).toString();
+  assert.ok(fixed === 'E1' || fixed === 'P1', 'основной файл перезаписан: ' + fixed);
+  const log = readFileSync(join(a.dir, 'bag-main.log'), 'utf8');
+  assert.match(log, /восстановлено из резервной копии/);
+});
+
+test('локальная база сообщений пропала: остаёмся в том же аккаунте и честно говорим, что истории нет', async () => {
+  const { rmSync } = await import('node:fs');
+  const a = await newApp(13, 'Дина', 'ui_dina');
+  await sleep(1500); a.kill(); await sleep(1500);
+  rmSync(join(a.dir, 'IndexedDB'), { recursive: true, force: true });
+  const b = await launch(9400 + Math.floor(Math.random() * 400), a.dir); b.dir = a.dir; apps.push(b);
+  await b.until(`!!document.querySelector('.app')`, 20000);
+  assert.equal(await b.ev(`__bag.client.state.profile.id`), 'ui_dina');
+  await b.until(`document.body.textContent.includes('историю сообщений')`, 5000);
+  await b.until(`document.querySelector('.conn')?.textContent==='в сети'`, 20000);
+});
+
+test('база есть, а ключ прочитать нечем: не предлагаем регистрироваться поверх, показываем причину; «Войти заново» — по подтверждению', async () => {
+  const { rmSync } = await import('node:fs');
+  const a = await newApp(14, 'Егор', 'ui_egor');
+  await sleep(1500); a.kill(); await sleep(1500);
+  rmSync(join(a.dir, 'secret.bin'), { force: true }); rmSync(join(a.dir, 'secret.rec'), { force: true });
+  const b = await launch(9400 + Math.floor(Math.random() * 400), a.dir); b.dir = a.dir; apps.push(b);
+  await b.until(`document.querySelector('.onb .sub')?.textContent==='Не удалось открыть сохранённый аккаунт'`, 20000);
+  assert.equal(await b.ev(`document.querySelectorAll('.onb input').length`), 0, 'полей регистрации быть не должно');
+  assert.match(await b.ev(`document.querySelector('.onb .err').textContent`), /ключ устройства/);
+  // «Повторить» ничего не стирает: экран тот же
+  await b.ev(`[...document.querySelectorAll('.onb .btn')].find(x=>x.textContent==='Повторить').click()`);
+  await sleep(1500);
+  await b.until(`document.querySelector('.onb .sub')?.textContent==='Не удалось открыть сохранённый аккаунт'`, 20000);
+  // «Войти заново» требует подтверждения и только потом открывает обычный вход
+  await b.ev(`[...document.querySelectorAll('.onb .btn')].find(x=>x.textContent==='Войти заново').click()`);
+  await b.until(`!!document.querySelector('.ov')`);
+  assert.equal(await b.ev(`document.querySelectorAll('.onb input').length`), 0);
+  await b.ev(`[...document.querySelectorAll('.ov .btn')].find(x=>x.textContent==='Войти заново').click()`);
+  await b.until(`document.querySelectorAll('.onb input').length>=3`, 20000);
+});
+
+test('контакт без переписки (так выглядит аккаунт после подключения по коду) не ломает следующий запуск', async () => {
+  const a = await newApp(15, 'Жанна', 'ui_zhanna');
+  await a.ev(`(()=>{const s=__bag.client.state; s.contacts.push({id:'ui_nobody',name:'Никто',fav:false,pub:'',pendingPub:'',keyChanged:false}); s.chats['ui_nobody']={unread:0,lastTime:0}; delete s.messages['ui_nobody']; __bag.client.changed();})()`);
+  await sleep(1500);
+  const b = await restart(a);
+  await b.until(`!!document.querySelector('.app')`, 20000);
+  assert.equal(await b.ev(`__bag.client.state.profile.id`), 'ui_zhanna');
+  assert.equal(await b.ev(`!!__bag.client.state.chats['ui_nobody']`), true);
+});

@@ -1,12 +1,12 @@
 import './stt.js';
 import './diag.js';
-import { BagClient, register, linkJoin, normalizeServerUrl, FILE_LIMIT, isGroupId } from '../core/client.js';
+import { BagClient, register, linkJoin, emptyState, normalizeServerUrl, FILE_LIMIT, isGroupId } from '../core/client.js';
 import { CallManager } from '../core/call.js';
 import { isValidCode, normalizeCode } from '../core/crypto.js';
 import { h, $, clear, avatar, avatarColor, fmtClock, fmtListTime, fmtDay, fmtSize, linkify, blobToB64, downscalePhoto, badgeIcon } from './util.js';
 import { ico } from './icons.js';
 import { ctx, toast, errText, applyTheme, open as openUrl } from './ctx.js';
-import { loadState, saveState, getBlob, wipe } from './store.js';
+import { loadStateEx, saveState, getBlob, wipe } from './store.js';
 import { openSettings, openInfo, openPollDialog, openEventDialog, openContactPicker, confirmBox, lightbox, cmpVer, modal } from './dialogs.js';
 import { initCallUI } from './callui.js';
 import { initGroupUI, openGroupPicker } from './groupui.js';
@@ -40,9 +40,36 @@ applyTheme();
 boot().catch((e) => { console.error(e); root.append(h('pre', { style: { padding: '20px' } }, 'Ошибка запуска: ' + (e.stack || e))); });
 
 async function boot() {
-  let st = null;
-  try { st = await loadState(native); } catch (e) { console.error('load', e); }
-  if (st) startMain(st); else { const n = sessionStorage.getItem('bag.notice') || ''; sessionStorage.removeItem('bag.notice'); onboarding(n); }
+  let r = {};
+  try { r = await loadStateEx(native); } catch (e) { console.error('load', e); r = { problem: 'idb', detail: (e && e.message) || String(e) }; }
+  if (r.st) { native.mainLogWrite?.('аккаунт открыт: ' + r.st.profile.id); return startMain(r.st); }
+  if (r.mirror) {
+    // локальная база сообщений пропала (повреждена или очищена), но ключ и токен устройства целы: остаёмся в том же аккаунте
+    const m = r.mirror, st = emptyState();
+    st.serverUrl = m.serverUrl; st.profile = { id: m.id, name: m.name || m.id, bio: m.bio || '', token: m.token, pub: m.pub, priv: m.priv };
+    native.mainLogWrite?.('локальная база не найдена — аккаунт ' + m.id + ' восстановлен из секрета устройства, история пуста');
+    startMain(st);
+    toast('Аккаунт сохранён, но историю сообщений на этом компьютере найти не удалось', 9000);
+    return;
+  }
+  if (r.problem) { native.mainLogWrite?.('не удалось открыть сохранённый аккаунт: ' + r.problem + ' — ' + r.detail); return problemScreen(r); }
+  const n = sessionStorage.getItem('bag.notice') || ''; sessionStorage.removeItem('bag.notice'); onboarding(n);
+}
+
+/** Данные аккаунта на диске есть, но прочитать их не вышло: ничего не стираем и не предлагаем регистрироваться поверх, пока человек не решит сам. */
+async function problemScreen(r) {
+  clear(root);
+  const tail = h('pre', { class: 'diagbox', style: { maxHeight: '160px', overflow: 'auto', fontSize: '11px', whiteSpace: 'pre-wrap', textAlign: 'left' } }, 'Читаю журнал…');
+  native.mainLog?.().then((t) => { tail.textContent = (t || '').trim().split('\n').slice(-12).join('\n') || 'Журнал пуст.'; }).catch(() => { tail.textContent = ''; });
+  const what = r.problem === 'secret'
+    ? 'Переписка на этом компьютере сохранилась, но ключ этого устройства прочитать не удалось. Обычно это бывает, если Windows не успела сохранить свой ключ защиты. Нажмите «Повторить»: данные не удаляются.'
+    : 'Не открывается локальное хранилище сообщений. Нажмите «Повторить»: данные не удаляются.';
+  root.append(h('div', { class: 'onb' }, h('div', { class: 'card' }, h('img', { class: 'logo', src: '../assets/logo.png' }), h('h1', null, 'BAG'),
+    h('div', { class: 'sub' }, 'Не удалось открыть сохранённый аккаунт'),
+    h('p', { class: 'hint', style: { textAlign: 'left' } }, what), h('div', { class: 'err' }, r.detail || ''), tail,
+    h('button', { class: 'btn primary', style: { width: '100%', marginTop: '10px' }, onclick: () => location.reload() }, 'Повторить'),
+    h('button', { class: 'btn', style: { width: '100%', marginTop: '8px' }, onclick: async () => { try { await navigator.clipboard.writeText('--- BAG: аккаунт не открылся ---\n' + (r.detail || '') + '\n' + tail.textContent); toast('Отчёт скопирован'); } catch { toast('Не удалось скопировать'); } } }, 'Скопировать отчёт'),
+    h('button', { class: 'btn', style: { width: '100%', marginTop: '8px' }, onclick: async () => { if (!(await confirmBox('Войти заново?', 'Сохранённая на этом компьютере переписка будет заменена. Аккаунт на сервере и другие устройства не затрагиваются.', 'Войти заново'))) return; await wipe(native); location.reload(); } }, 'Войти заново'))));
 }
 
 // =============================================================== вход

@@ -226,13 +226,16 @@ export async function openSettings(tab = 'profile') {
     async diag(p, reg) {
       const { diagLines, diagClear, dlog } = await import('./diag.js');
       const inf = await ctx.native.info();
+      let shell = '', vinfo = '';
+      try { shell = (await ctx.native.mainLog()).trim().split('\n').slice(-40).join('\n'); const v = await ctx.native.secretInfo(); vinfo = `Хранилище секрета: источник при запуске — ${v.source || 'нет'}; защита ОС: ${v.protectedByOs ? 'есть' : 'нет'}${v.problems?.length ? '; проблемы: ' + v.problems.join('; ') : ''}`; } catch {}
       const sys = () => [
         `BAG для Windows ${inf.version} (Electron ${inf.electron}, Chromium ${inf.chrome}${inf.portable ? ', портативная' : ''})`,
         `ОС: ${inf.platform}; язык: ${navigator.language}; экран: ${screen.width}×${screen.height} @${devicePixelRatio}`,
         `Аккаунт: ${st.profile.id}; устройство: ${c.devices.find((d) => d.current)?.name || '—'}; сервер: ${st.serverUrl}`,
         `Соединение с сервером: ${c.conn}; звонок: ${ctx.calls?.s ? ctx.calls.s.phase + ' (' + (ctx.calls.s.route || 'маршрут не определён') + ')' : 'нет'}`,
         `Настройки звонков: ${JSON.stringify(ctx.prefs)}`,
-      ].join('\n');
+        vinfo,
+      ].filter(Boolean).join('\n');
       const box = h('textarea', { class: 'inp diagbox', readOnly: true, rows: 14, spellcheck: false });
       const draw = () => { const l = diagLines(); box.value = l.length ? l.join('\n') : 'Ошибок и предупреждений пока нет.'; box.scrollTop = box.scrollHeight; };
       const status = h('p', { class: 'hint' });
@@ -240,7 +243,7 @@ export async function openSettings(tab = 'profile') {
       refresh(); const tm = setInterval(refresh, 2000); reg(() => clearInterval(tm));
       p.append(h('h3', null, 'Диагностика'), status, box,
         h('div', { class: 'row', style: { marginTop: '10px' } },
-          h('button', { class: 'btn primary', onclick: async () => { await navigator.clipboard.writeText('--- BAG: отчёт для поддержки ---\n' + sys() + '\n--- журнал ---\n' + diagLines().join('\n')); toast('Отчёт скопирован — отправьте его разработчику'); } }, 'Копировать отчёт об ошибках'),
+          h('button', { class: 'btn primary', onclick: async () => { await navigator.clipboard.writeText('--- BAG: отчёт для поддержки ---\n' + sys() + '\n--- журнал ---\n' + diagLines().join('\n') + (shell ? '\n--- журнал оболочки ---\n' + shell : '')); toast('Отчёт скопирован — отправьте его разработчику'); } }, 'Копировать отчёт об ошибках'),
           h('button', { class: 'btn', onclick: () => { diagClear(); dlog('журнал', 'очищен'); draw(); } }, 'Очистить'),
           h('button', { class: 'btn', onclick: () => { dlog('проверка', 'тестовая запись'); draw(); } }, 'Тестовая запись')),
         h('p', { class: 'hint' }, 'В отчёт попадают версия программы, настройки звонков и последние события и ошибки. Содержимое переписки, ключи и пароли в него не входят.'));

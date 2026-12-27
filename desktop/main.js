@@ -19,22 +19,20 @@ let prefs = { closeToTray: true, autostart: false, bounds: null, maximized: fals
 function loadPrefs() { try { prefs = { ...prefs, ...JSON.parse(fs.readFileSync(prefsFile(), 'utf8')) }; } catch {} }
 function savePrefs() { try { fs.writeFileSync(prefsFile(), JSON.stringify(prefs)); } catch {} }
 
-// ---------- секреты (закрытый ключ и токен устройства) под защитой Windows DPAPI ----------
-const secretFile = () => path.join(app.getPath('userData'), 'secret.bin');
-function secretSet(obj) {
-  const json = JSON.stringify(obj);
-  const buf = safeStorage.isEncryptionAvailable() ? Buffer.concat([Buffer.from('E1'), safeStorage.encryptString(json)]) : Buffer.concat([Buffer.from('P1'), Buffer.from(json, 'utf8')]);
-  const tmp = secretFile() + '.tmp';
-  fs.writeFileSync(tmp, buf); fs.renameSync(tmp, secretFile());
-}
-function secretGet() {
-  try {
-    const b = fs.readFileSync(secretFile());
-    const tag = b.subarray(0, 2).toString(), body = b.subarray(2);
-    if (tag === 'E1') return JSON.parse(safeStorage.decryptString(body));
-    if (tag === 'P1') return JSON.parse(body.toString('utf8'));
-  } catch {}
-  return null;
+// ---------- секреты (закрытый ключ и токен устройства): защита Windows + резервная копия, см. vault.js ----------
+const { createVault, createMainLog } = require('./vault.js');
+let vault = null, mlog = null;
+const mainLog = (t) => { try { mlog?.write(t); } catch {} };
+function initVault() {
+  const dir = app.getPath('userData');
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  mlog = createMainLog(path.join(dir, 'bag-main.log'));
+  vault = createVault({ dir, safeStorage, log: mainLog });
+  let osKey = 'нет файла';
+  try { osKey = JSON.parse(fs.readFileSync(path.join(dir, 'Local State'), 'utf8'))?.os_crypt?.encrypted_key ? 'есть' : 'нет в файле'; } catch {}
+  let sec = 'нет';
+  try { sec = ['secret.bin', 'secret.rec'].filter((f) => fs.existsSync(path.join(dir, f))).join('+') || 'нет'; } catch {}
+  mainLog(`запуск ${app.getVersion()}; Electron ${process.versions.electron}; ${process.platform}; данные: ${dir}; ${process.env.PORTABLE_EXECUTABLE_DIR ? 'портативная; ' : ''}защита ОС: ${safeStorage.isEncryptionAvailable() ? 'доступна' : 'нет'}; ключ защиты в Local State: ${osKey}; файлы секрета: ${sec}`);
 }
 
 // ---------- окно ----------
@@ -96,7 +94,8 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://bag/')) { e.preventDefault(); if (/^https?:\/\//i.test(url)) shell.openExternal(url); } });
-  win.webContents.on('render-process-gone', (_e, d) => { if (!quitting) { console.error('renderer gone', d); win.reload(); } });
+  win.webContents.on('render-process-gone', (_e, d) => { mainLog('окно аварийно закрылось: ' + JSON.stringify(d)); if (!quitting) { console.error('renderer gone', d); win.reload(); } });
+  win.on('session-end', () => mainLog('завершение сеанса Windows'));
 }
 function send(ch, ...a) { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); }
 function showWin() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
@@ -134,10 +133,13 @@ function setupSession() {
 
 // ---------- IPC ----------
 function setupIpc() {
-  ipcMain.handle('secret:get', () => secretGet());
-  ipcMain.handle('secret:set', (_e, o) => { secretSet(o); return true; });
-  ipcMain.handle('secret:clear', () => { try { fs.unlinkSync(secretFile()); } catch {} return true; });
+  ipcMain.handle('secret:get', () => { const r = vault.get(); mainLog('чтение секрета: ' + (r.value ? 'прочитан (' + r.source + ')' : 'нет данных')); return r.value; });
+  ipcMain.handle('secret:set', (_e, o) => vault.set(o));
+  ipcMain.handle('secret:clear', () => { mainLog('секрет удалён (выход из аккаунта)'); return vault.clear(); });
   ipcMain.handle('secret:protected', () => safeStorage.isEncryptionAvailable());
+  ipcMain.handle('secret:info', () => vault.info());
+  ipcMain.handle('mainlog:read', () => mlog?.read() || '');
+  ipcMain.on('mainlog:write', (_e, t) => mainLog('окно: ' + String(t).slice(0, 300)));
 
   ipcMain.handle('screens:list', async () => {
     const list = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true });
@@ -217,7 +219,7 @@ function setupIpc() {
 app.on('second-instance', showWin);
 let flushed = false;
 app.on('before-quit', (e) => {
-  quitting = true;
+  quitting = true; if (!flushed) mainLog('выход: before-quit');
   // перед выходом даём окну дописать данные на диск (иначе обновление/выход могут оборвать запись)
   if (!flushed && win && !win.isDestroyed()) {
     e.preventDefault(); flushed = true;
@@ -228,5 +230,5 @@ app.on('before-quit', (e) => {
 });
 app.on('window-all-closed', () => { if (quitting) app.quit(); });
 app.whenReady().then(() => {
-  loadPrefs(); registerProtocol(); setupSession(); setupIpc(); createWindow(); createTray();
+  loadPrefs(); initVault(); registerProtocol(); setupSession(); setupIpc(); createWindow(); createTray();
 });
