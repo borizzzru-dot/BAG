@@ -54,6 +54,7 @@ class StoryExtrasTest {
             ),
             storySeen = setOf("a1"),
             storyHidden = setOf("cat_1"),
+            settings = Settings(serverUrl = "wss://x.test"),
         )
         assertEquals(listOf("bob_user", "ann_1"), otherStoryGroups(s).map { it.first })
         assertEquals(listOf("cat_1"), otherStoryGroups(s, hidden = true).map { it.first })
