@@ -24,6 +24,15 @@ const mediaUrls = new Map();       // id сообщения → object URL
 ctx.logout = logout; window.__bag = ctx;
 ctx.closeChat = () => openChat(null);
 ctx.openChatById = (id) => openChat(id);
+// чат во время звонка: боковая колонка сжимается до аватарок, рядом открывается обычный чат, справа остаётся звонок
+ctx.callChat = false;
+ctx.setCallChat = (on, peer) => {
+  const app = document.querySelector('.app'); on = !!on && !!app;
+  ctx.callChat = on; app?.classList.toggle('callchat', on);
+  if (on && peer && ctx.openChat !== peer) openChat(peer);
+  queue();
+  if (on) setTimeout(() => ui.chat?.querySelector('textarea')?.focus(), 80);
+};
 const info = (id) => (isGroupId(id) ? openGroupInfo(id) : openInfo(id));
 ctx.openSearch = (peer, filter) => { if (ctx.openChat !== peer) openChat(peer); toggleSearch(true, filter); };
 
@@ -161,7 +170,7 @@ function renderSide() {
   if (q && /^[a-z0-9_]{4,20}$/.test(q) && !rows.some((r) => r.id === q)) ui.list.append(h('div', { class: 'chat-i', onclick: () => startByLookup(q) }, h('div', { class: 'avatar', style: { width: '42px', height: '42px', background: 'var(--accent)' } }, ico('search')), h('div', { class: 'grow' }, h('div', { class: 'nm' }, 'Найти «' + q + '»'), h('div', { class: 'meta' }, 'Начать чат по ID'))));
   for (const r of rows) {
     const unread = r.ch.unread || 0;
-    ui.list.append(h('div', { class: 'chat-i' + (r.id === ctx.openChat ? ' on' : ''), onclick: () => openChat(r.id), oncontextmenu: (e) => { e.preventDefault(); menu(e, [['Информация', () => info(r.id)], ['В папку…', () => folderMenu(e, r.id)], r.id !== c.me && ['Удалить чат', async () => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(r.id); if (ctx.openChat === r.id) openChat(null); } }, 'dng']]); } },
+    ui.list.append(h('div', { class: 'chat-i' + (r.id === ctx.openChat ? ' on' : ''), title: ctx.callChat ? r.name : null, 'data-unread': unread ? (unread > 99 ? '99+' : String(unread)) : null, onclick: () => openChat(r.id), oncontextmenu: (e) => { e.preventDefault(); menu(e, [['Информация', () => info(r.id)], ['В папку…', () => folderMenu(e, r.id)], r.id !== c.me && ['Удалить чат', async () => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(r.id); if (ctx.openChat === r.id) openChat(null); } }, 'dng']]); } },
       avatar(r.id, r.name, 42, c.online.has(r.id)),
       h('div', { class: 'grow' }, h('div', { class: 'top' }, h('span', { class: 'nm' }, r.name), h('span', { class: 'meta' }, fmtListTime(r.last?.time))), h('div', { class: 'prev' }, h('span', null, c.typing.has(r.id) ? 'печатает…' : (r.ch.draft && r.id !== ctx.openChat) ? [h('b', { style: { color: 'var(--danger)' } }, 'Черновик: '), r.ch.draft.replace(/\s+/g, ' ')] : preview(r.last)), unread ? h('span', { class: 'badge' }, unread > 99 ? '99+' : unread) : null))));
   }
@@ -215,13 +224,17 @@ function checkUpdates() {
 
 function menu(e, items) {
   document.querySelector('.menu')?.remove();
+  // закрытие: по нажатию мимо меню, Esc или потере фокуса окном; нажатие на сам пункт не закрывает до «click»,
+  // иначе меню исчезало бы раньше, чем сработает пункт
+  const onDown = (ev) => { if (!m.contains(ev.target)) close(); };
+  const onKey = (ev) => { if (ev.key === 'Escape') close(); };
+  const close = () => { m.remove(); document.removeEventListener('mousedown', onDown, true); document.removeEventListener('keydown', onKey, true); removeEventListener('blur', close); };
   const m = h('div', { class: 'menu' }, items.filter(Boolean).map(([l, fn, cls]) => cls === 'rxrow'
-    ? h('div', { class: 'rxrow' }, l.split(/\s+/).map((e) => h('button', { onclick: () => { m.remove(); fn(e); } }, e)))
-    : h('button', { class: cls || '', onclick: () => { m.remove(); fn(); } }, l)));
+    ? h('div', { class: 'rxrow' }, l.split(/\s+/).map((e) => h('button', { onclick: () => { close(); fn(e); } }, e)))
+    : h('button', { class: cls || '', onclick: () => { close(); fn(); } }, l)));
   document.body.append(m);
   const r = m.getBoundingClientRect(); m.style.left = Math.min(e.clientX, innerWidth - r.width - 8) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - r.height - 8) + 'px';
-  const off = () => { m.remove(); document.removeEventListener('mousedown', off, true); };
-  setTimeout(() => document.addEventListener('mousedown', off, true), 0);
+  setTimeout(() => { document.addEventListener('mousedown', onDown, true); document.addEventListener('keydown', onKey, true); addEventListener('blur', close); }, 0);
 }
 
 // ---------- чат ----------
@@ -302,11 +315,11 @@ function updateHeader() {
   const group = isGroupId(peer);
   const typing = c.typing.has(peer), online = c.online.has(peer);
   const sub = group ? (typing ? (c.typing.get(peer).who || 'Кто-то') + ' печатает…' : (c.state.chats[peer]?.members?.length || 0) + ' участн.') : self ? 'заметки для себя' : typing ? 'печатает…' : online ? 'в сети' : '';
-  clear(chatUi.hdr).append(avatar(peer, c.nameOf(peer), 40, online && !self && !group), h('div', { class: 'grow t', onclick: () => info(peer) }, h('b', null, c.nameOf(peer)), h('small', { class: typing || (online && !group) ? 'on' : '' }, sub)),
+  clear(chatUi.hdr).append(...[avatar(peer, c.nameOf(peer), 40, online && !self && !group), h('div', { class: 'grow t', onclick: () => info(peer) }, h('b', null, c.nameOf(peer)), h('small', { class: typing || (online && !group) ? 'on' : '' }, sub)),
     !self && !group && h('button', { class: 'ibtn', title: 'Аудиозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, false) }, ico('phone')),
     !self && !group && h('button', { class: 'ibtn', title: 'Видеозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, true) }, ico('video')),
     countFor(peer) > 0 && h('button', { class: 'ibtn', title: 'Отложенные и напоминания', onclick: () => openLaterList(peer) }, '⏰ ' + countFor(peer)),
-    h('button', { class: 'ibtn', title: 'Информация', onclick: () => info(peer) }, ico('info')));
+    h('button', { class: 'ibtn', title: 'Информация', onclick: () => info(peer) }, ico('info'))].filter(Boolean));
 }
 
 // --- сообщения ---

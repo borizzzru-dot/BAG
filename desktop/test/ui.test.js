@@ -86,6 +86,92 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.until(`!document.querySelector('.call')`); await b.until(`!document.querySelector('.call')`, 10000);
 });
 
+// настоящий щелчок мыши по центру элемента (программный .click() обходит mousedown и скрывает ошибки меню)
+async function rclick(x, sel) {
+  const r = JSON.parse(await x.ev(`(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)return 'null';const r=e.getBoundingClientRect();return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2,w:r.width,h:r.height})})()`));
+  assert.ok(r && r.w > 0 && r.h > 0, 'элемент не виден: ' + sel);
+  for (const [type, buttons] of [['mouseMoved', 0], ['mousePressed', 1], ['mouseReleased', 0]]) await x.cdp('Input.dispatchMouseEvent', { type, x: r.x, y: r.y, button: 'left', buttons, clickCount: 1 });
+}
+
+test('скрепка в чате: пункты меню срабатывают при настоящем щелчке мыши', async () => {
+  const [a] = apps;
+  await a.until(`!!document.querySelector('.composer .ibtn[title="Прикрепить"]')`);
+  const n0 = await a.ev(`document.querySelectorAll('.msg').length`);
+  await rclick(a, '.composer .ibtn[title="Прикрепить"]');
+  await a.until(`!!document.querySelector('.menu')`);
+  await a.ev(`document.querySelector('.menu button:nth-child(5)').textContent`); // «Событие»/«Опрос» — любой пункт должен открыть окно
+  const label = await a.ev(`[...document.querySelectorAll('.menu button')].map(b=>b.textContent).join('|')`);
+  assert.match(label, /Фото.*Файл.*Музыка.*Опрос/);
+  const idx = (await a.ev(`[...document.querySelectorAll('.menu button')].findIndex(b=>/Опрос/.test(b.textContent))`)) + 1;
+  await rclick(a, `.menu button:nth-child(${idx})`);
+  await a.until(`!document.querySelector('.menu') && !!document.querySelector('.dlg')`, 5000);
+  await a.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));document.querySelectorAll('.ov').forEach(e=>e.remove())`);
+  assert.equal(await a.ev(`document.querySelectorAll('.msg').length`), n0);
+});
+
+test('чат во время звонка: колонка сжимается влево, рядом открывается полноценный чат со вложениями', async () => {
+  const [a, b] = apps;
+  await a.ev(`document.querySelector('.chat-h .ibtn[title="Видеозвонок"]').click()`);
+  await b.until(`!!document.querySelector('.incoming')`, 15000);
+  await b.ev(`[...document.querySelectorAll('.incoming .btn')].find(x=>x.textContent.startsWith('Ответить')).click()`);
+  for (const x of [a, b]) await x.until(`!!document.querySelector('.call') && /\\d\\d:\\d\\d/.test(document.querySelector('.call .top span')?.textContent||'')`, 30000);
+  const cw = (x) => x.ev(`(()=>{const q=(s)=>document.querySelector(s)?.getBoundingClientRect();const s=q('.side'),c=q('.chat'),k=q('.call')||{left:0,width:0};return JSON.stringify({side:Math.round(s.width),chat:Math.round(c.width),chatL:Math.round(c.left),callL:Math.round(k.left),callW:Math.round(k.width),vw:innerWidth})})()`).then(JSON.parse);
+  const before = await cw(a);
+  assert.equal(before.callL, 0, 'без чата звонок на весь экран');
+  // открыть чат настоящим щелчком
+  await rclick(a, '.call .cbtn[title="Чат"]');
+  await a.until(`document.querySelector('.app').classList.contains('callchat') && document.querySelector('.call').classList.contains('with-chat')`, 5000);
+  await a.until(`!!document.querySelector('.chat .composer textarea') && document.querySelector('.chat-h b')?.textContent==='Боб'`, 5000);
+  const open = await cw(a);
+  assert.ok(open.side < 100, 'колонка чатов должна сжаться: ' + open.side);
+  assert.ok(open.chat >= 290, 'чат должен быть полноценным по ширине: ' + open.chat);
+  assert.ok(open.callL >= open.side + open.chat, 'звонок должен быть справа от чата: ' + JSON.stringify(open));
+  assert.ok(open.callW >= 300, 'звонок остаётся виден: ' + open.callW);
+  assert.ok(!/false|undefined|null/.test(await a.ev(`document.querySelector('.chat-h').textContent`)), 'в шапке чата не должно быть служебных слов');
+  // в узкой колонке нет текста и поиска, только аватарки
+  assert.equal(await a.ev(`getComputedStyle(document.querySelector('.side .search')).display`), 'none');
+  assert.equal(await a.ev(`getComputedStyle(document.querySelector('.side .chat-i .grow')).display`), 'none');
+  assert.ok(await a.ev(`!!document.querySelector('.side .chat-i .avatar')`));
+  // полный набор элементов: ответ/вложения/голос/отправка позже
+  for (const t of ['Прикрепить', 'Голосовое сообщение', 'Отправить', 'Отправить позже']) assert.ok(await a.ev(`!!document.querySelector('.chat .composer [title="${t}"]')`), 'нет кнопки ' + t);
+  // сообщение уходит собеседнику и появляется у него
+  await a.ev(`(()=>{const t=document.querySelector('.chat .composer textarea');t.focus();t.value='Сообщение из чата во время звонка';t.dispatchEvent(new Event('input',{bubbles:true}));t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()`);
+  await a.until(`[...document.querySelectorAll('.chat .msg .txt')].some(e=>e.textContent.includes('во время звонка'))`, 5000);
+  await b.until(`document.querySelector('.cbtn.chatb')?.dataset.n==='1'`, 8000); // у собеседника — счётчик непрочитанного на кнопке «Чат»
+  // меню скрепки внутри звонка: пункты кликабельны и окно опроса видно поверх звонка
+  await rclick(a, '.chat .composer .ibtn[title="Прикрепить"]');
+  await a.until(`!!document.querySelector('.menu')`);
+  const idx = (await a.ev(`[...document.querySelectorAll('.menu button')].findIndex(b=>/Опрос/.test(b.textContent))`)) + 1;
+  await rclick(a, `.menu button:nth-child(${idx})`);
+  await a.until(`!!document.querySelector('.ov .dlg')`, 5000);
+  assert.equal(await a.ev(`(()=>{const o=document.querySelector('.ov');return Number(getComputedStyle(o).zIndex)>Number(getComputedStyle(document.querySelector('.call')).zIndex)})()`), true, 'окно должно быть поверх звонка');
+  await a.ev(`document.querySelectorAll('.ov').forEach(e=>e.remove())`);
+  // файл из диалога выбора уходит как вложение
+  await a.ev(`(()=>{const i=document.querySelector('.chat input[type=file]');const dt=new DataTransfer();dt.items.add(new File(['hello'],'в-звонке.txt',{type:'text/plain'}));i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await a.until(`[...document.querySelectorAll('.chat .msg')].some(e=>e.textContent.includes('в-звонке.txt'))`, 8000);
+  // Esc в поле чата не сворачивает звонок
+  await a.ev(`document.querySelector('.chat .composer textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+  assert.equal(await a.ev(`document.querySelector('.call').classList.contains('min')`), false);
+  // звонок можно свернуть — раскладка возвращается, при возврате чат снова на месте
+  await a.ev(`document.querySelector('.call .ibtn[title^="Свернуть"]').click()`);
+  await a.until(`!document.querySelector('.app').classList.contains('callchat')`, 3000);
+  assert.ok((await cw(a)).side > 300, 'после сворачивания колонка обычная');
+  await a.ev(`document.querySelector('.callbar').click()`);
+  await a.until(`document.querySelector('.app').classList.contains('callchat')`, 3000);
+  // закрыть чат повторным щелчком по «Чат»
+  await rclick(a, '.call .cbtn[title="Чат"]');
+  await a.until(`!document.querySelector('.app').classList.contains('callchat') && !document.querySelector('.call').classList.contains('with-chat')`, 3000);
+  const closed = await cw(a);
+  assert.equal(closed.callL, 0); assert.ok(closed.side > 300);
+  // завершение звонка при открытом чате возвращает обычную раскладку
+  await rclick(a, '.call .cbtn[title="Чат"]');
+  await a.until(`document.querySelector('.app').classList.contains('callchat')`, 3000);
+  await rclick(a, '.call .cbtn[title="Завершить"]');
+  await a.until(`!document.querySelector('.call') && !document.querySelector('.app').classList.contains('callchat')`, 5000);
+  assert.ok((await cw(a)).side > 300);
+  await b.until(`!document.querySelector('.call')`, 10000);
+});
+
 test('поиск: по всем чатам, в чате, фильтры, переход к сообщению', async () => {
   const [a] = apps;
   await a.ev(`(()=>{const s=document.querySelector('.search input');s.value='Ответ';s.dispatchEvent(new Event('input'));})()`);

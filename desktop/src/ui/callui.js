@@ -29,8 +29,7 @@ export function initCallUI() {
   els.audio = { get volume() { return 1; }, set volume(v) { auds.forEach((a) => { if (a.dataset.k !== 'sys') a.volume = v; }); } };
 
   calls.on('log', (t) => dlog('звонок', t));
-  c.on('state', () => chatPane?._draw?.());
-  c.on('message', (from) => { if (overlay && ctx.calls.s?.peer === from && !chatPane) { chatUnread++; updateChatBadge(); } else if (chatPane) chatPane._draw?.(); });
+  c.on('message', (from) => { if (overlay && ctx.calls.s?.peer === from && !chatOn) { chatUnread++; updateChatBadge(); } });
   calls.on('remote', (st) => { syncAudio(st); refreshVideos(); });
   calls.on('local', () => refreshVideos());
   calls.on('screen', () => refreshVideos());
@@ -50,7 +49,7 @@ export function initCallUI() {
     ctx.native.attention(false);
   });
   calls.on('session', render);
-  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && overlay && !popEl && !moreBox && !openMenu && !document.fullscreenElement) minimize(true); });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && overlay && !popEl && !moreBox && !openMenu && !document.fullscreenElement && !(chatOn && e.target?.closest?.('.app'))) minimize(true); });
   // «нажми и говори»: пока удерживается пробел (вне полей ввода)
   const typing = (e) => e.target?.matches?.('input, textarea, select') || document.querySelector('.dlg');
   window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.repeat && overlay && ctx.prefs.ptt && !typing(e)) { e.preventDefault(); calls.setTalking(true); els.ptt?.classList.add('talk'); } });
@@ -146,8 +145,9 @@ function cmenu(doc, x, y, items) {
   const W = doc.defaultView.innerWidth, H = doc.defaultView.innerHeight, r = m.getBoundingClientRect();
   m.style.left = Math.max(4, Math.min(x, W - r.width - 4)) + 'px'; m.style.top = Math.max(4, Math.min(y, H - r.height - 4)) + 'px';
   openMenu = m;
-  const off = (e) => { if (!m.contains(e.target)) { closeMenu(); } };
-  setTimeout(() => { doc.addEventListener('mousedown', off, { once: true, capture: true }); doc.addEventListener('keydown', (e) => e.key === 'Escape' && closeMenu(), { once: true }); }, 0);
+  // нажатие внутри меню (например, ползунок) его не закрывает и не расходует обработчик; устаревший обработчик чужое меню не трогает
+  const off = (e) => { if (openMenu !== m) { doc.removeEventListener('mousedown', off, true); return; } if (!m.contains(e.target)) { closeMenu(); doc.removeEventListener('mousedown', off, true); } };
+  setTimeout(() => { doc.addEventListener('mousedown', off, true); doc.addEventListener('keydown', (e) => e.key === 'Escape' && closeMenu(), { once: true }); }, 0);
   return m;
 }
 const fx = (k, label) => ({ label, slider: { min: 50, max: 160, step: 5, get: () => (ctx.prefs.vfx || {})[k] ?? 100, set: (v) => setFx(k, v), fmt: (v) => v + '%' } });
@@ -277,24 +277,17 @@ function toggleViewPanel() {
 }
 
 // ---------- чат во время звонка ----------
-let chatPane = null, chatUnread = 0;
+// левая колонка (чаты, настройки) сжимается до аватарок, на её месте открывается обычный полноценный чат, звонок уходит вправо
+let chatOn = false, chatWasOn = false, chatUnread = 0;
 function updateChatBadge() { if (els.chatB) els.chatB.dataset.n = chatUnread ? String(chatUnread) : ''; }
-function toggleChat() {
-  if (chatPane) { chatPane.remove(); chatPane = null; overlay?.classList.remove('with-chat'); return; }
-  const s = ctx.calls.s, c = ctx.client; if (!s || !overlay) return;
-  const peer = s.peer; chatUnread = 0; updateChatBadge();
-  const list = h('div', { class: 'cc-list' });
-  const inp = h('input', { class: 'inp', placeholder: 'Сообщение…', onkeydown: (e) => { if (e.key === 'Enter') send(); } });
-  const send = () => { const t = inp.value.trim(); if (!t) return; c.sendMessage(peer, t); inp.value = ''; };
-  const draw = () => {
-    clear(list);
-    (c.state.messages[peer] || []).slice(-60).forEach((m) => list.append(h('div', { class: 'cc-m' + (m.fromMe ? ' me' : '') }, m.text || (m.att ? '📎 ' + (m.att.name || m.att.kind) : ''), h('small', null, fmtClock(m.time)))));
-    list.scrollTop = list.scrollHeight;
-  };
-  chatPane = h('div', { class: 'callchat' }, h('div', { class: 'cc-h' }, c.nameOf(peer), h('button', { class: 'ibtn', onclick: toggleChat }, '✕')), list, h('div', { class: 'cc-in' }, inp, h('button', { class: 'btn primary', onclick: send }, '➤')));
-  chatPane._draw = draw; draw();
-  overlay.classList.add('with-chat'); overlay.append(chatPane); inp.focus();
+function setChat(on) {
+  on = !!on && !!overlay && !!ctx.calls.s;
+  if (on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  chatOn = on; overlay?.classList.toggle('with-chat', on); els.chatB?.classList.toggle('active', on);
+  if (on) { chatUnread = 0; updateChatBadge(); }
+  ctx.setCallChat?.(on, ctx.calls.s?.peer);
 }
+function toggleChat() { setChat(!chatOn); }
 
 function ctlBtn(name, title, onclick, cls = '') { const b = h('button', { class: 'cbtn ' + cls, title, onclick }, ico(name)); return b; }
 
@@ -441,9 +434,10 @@ function toggleStats() {
   };
   tick(); statT = setInterval(tick, 1000);
 }
-function cleanupExtras() { closeMore(); closeMenu(); els.recDone = false; closeAllPops(); chatPane = null; viewBox = null; chatUnread = 0; if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
+function cleanupExtras() { closeMore(); closeMenu(); els.recDone = false; closeAllPops(); chatWasOn = false; if (chatOn) setChat(false); viewBox = null; chatUnread = 0; if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
 
 function minimize(on) {
+  if (on && chatOn) { chatWasOn = true; setChat(false); } else if (!on && chatWasOn) { chatWasOn = false; setTimeout(() => overlay && setChat(true), 0); }
   overlay?.classList.toggle('min', on);
   document.querySelector('.callbar')?.remove();
   if (on && ctx.calls.s) { const b = h('div', { class: 'callbar', onclick: () => minimize(false) }, h('span', null, 'Идёт звонок — нажмите, чтобы вернуться'), h('span', null, '')); document.body.append(b); b.dataset.t = '1'; }
