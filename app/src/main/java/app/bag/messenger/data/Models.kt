@@ -97,7 +97,17 @@ data class Reminder(val id: String, val chatId: String, val msgId: String, val t
 /** Пользовательская папка чатов. */
 data class Folder(val id: String, val name: String)
 
-data class Story(val sid: String, val authorId: String, val text: String, val color: Int, val time: Long, val img: String? = null)
+/** Статус. Для репоста repostFrom — автор оригинала, repostTime — когда оригинал был опубликован. */
+data class Story(
+    val sid: String, val authorId: String, val text: String, val color: Int, val time: Long, val img: String? = null,
+    val repostFrom: String? = null, val repostTime: Long = 0L,
+)
+
+/** Комментарий под статусом: виден автору статуса и всем, кто этот статус видит. */
+data class StoryComment(val cid: String, val sid: String, val authorId: String, val from: String, val text: String, val time: Long)
+
+/** Сводка по своему статусу: кто смотрел (id → время) и кто поставил реакцию (id → эмодзи). */
+data class StoryStat(val views: Map<String, Long> = emptyMap(), val reacts: Map<String, String> = emptyMap())
 
 enum class CallResult { MISSED, DECLINED, DONE, FAILED }
 
@@ -167,6 +177,8 @@ data class Settings(
     val callHwAec: Boolean = true,
     /** Шифровать кадры звонка (между Android-устройствами BAG). */
     val callEnc: Boolean = true,
+    /** Сообщать авторам, что я посмотрел их статус (в списке просмотров). */
+    val storyViews: Boolean = true,
 )
 
 data class AppState(
@@ -175,6 +187,14 @@ data class AppState(
     val chats: List<Chat> = emptyList(),
     val messages: Map<String, List<Message>> = emptyMap(),
     val stories: List<Story> = emptyList(),
+    val storyComments: List<StoryComment> = emptyList(),
+    /** sid своего статуса → просмотры и реакции (приходят с сервера). */
+    val storyStats: Map<String, StoryStat> = emptyMap(),
+    /** sid чужого статуса → моя реакция. */
+    val storyMyReact: Map<String, String> = emptyMap(),
+    val storySeen: Set<String> = emptySet(),
+    /** Авторы, чьи статусы скрыты из ленты. */
+    val storyHidden: Set<String> = emptySet(),
     val calls: List<CallLog> = emptyList(),
     val folders: List<Folder> = emptyList(),
     val scheduled: List<Scheduled> = emptyList(),
@@ -215,8 +235,14 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         }
     })
     put("stories", JSONArray(stories.map {
-        JSONObject().put("sid", it.sid).put("a", it.authorId).put("text", it.text).put("c", it.color).put("t", it.time).apply { it.img?.let { i -> put("img", i) } }
+        JSONObject().put("sid", it.sid).put("a", it.authorId).put("text", it.text).put("c", it.color).put("t", it.time)
+            .apply { it.img?.let { i -> put("img", i) }; it.repostFrom?.let { f -> put("rf", f).put("rt", it.repostTime) } }
     }))
+    put("scm", JSONArray(storyComments.map { JSONObject().put("c", it.cid).put("s", it.sid).put("a", it.authorId).put("f", it.from).put("x", it.text).put("t", it.time) }))
+    put("sst", JSONObject().also { o -> storyStats.forEach { (sid, st) -> o.put(sid, JSONObject().put("v", JSONObject(st.views.mapValues { it.value })).put("r", JSONObject(st.reacts.mapValues { it.value }))) } })
+    put("smr", JSONObject(storyMyReact.mapValues { it.value }))
+    put("ssn", JSONArray(storySeen.toList()))
+    put("shd", JSONArray(storyHidden.toList()))
     put("calls", JSONArray(calls.takeLast(200).map {
         JSONObject().put("p", it.peerId).put("in", it.incoming).put("v", it.video)
             .put("r", it.result.name).put("t", it.time).put("d", it.durationSec)
@@ -235,7 +261,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         .put("vkb", settings.vidMaxKbps).put("vfc", settings.vidFacing).put("vdg", settings.vidDegrade).put("vad", settings.vidAdaptive)
         .put("vss", settings.vidShowSelf).put("vsc", settings.vidStartCam)
         .put("cae", settings.callAec).put("cns", settings.callNs).put("cag", settings.callAgc)
-        .put("chn", settings.callHwNs).put("cha", settings.callHwAec).put("cen", settings.callEnc))
+        .put("chn", settings.callHwNs).put("cha", settings.callHwAec).put("cen", settings.callEnc).put("svw", settings.storyViews))
 }
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
@@ -281,6 +307,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         callHwNs = s?.optBoolean("chn", false) ?: false,
         callHwAec = s?.optBoolean("cha", true) ?: true,
         callEnc = s?.optBoolean("cen", true) ?: true,
+        storyViews = s?.optBoolean("svw", true) ?: true,
     )
     val msgs = o.optJSONObject("messages")?.let { mo ->
         mo.keys().asSequence().associateWith { chat ->
@@ -313,7 +340,23 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
                 it.optString("gt"), it.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i) } }.orEmpty(), it.optString("fo"), it.optJSONObject("tg")?.let { o -> o.keys().asSequence().associateWith { k -> o.optString(k) } }.orEmpty())
         }.orEmpty(),
         messages = msgs,
-        stories = o.optJSONArray("stories")?.mapObjects { Story(it.getString("sid"), it.getString("a"), it.getString("text"), it.optInt("c"), it.getLong("t"), it.optString("img").ifBlank { null }) }.orEmpty(),
+        stories = o.optJSONArray("stories")?.mapObjects {
+            Story(it.getString("sid"), it.getString("a"), it.getString("text"), it.optInt("c"), it.getLong("t"), it.optString("img").ifBlank { null },
+                it.optString("rf").ifBlank { null }, it.optLong("rt"))
+        }.orEmpty(),
+        storyComments = o.optJSONArray("scm")?.mapObjects { StoryComment(it.getString("c"), it.getString("s"), it.getString("a"), it.getString("f"), it.getString("x"), it.getLong("t")) }.orEmpty(),
+        storyStats = o.optJSONObject("sst")?.let { so ->
+            so.keys().asSequence().associateWith { sid ->
+                val e = so.getJSONObject(sid)
+                StoryStat(
+                    e.optJSONObject("v")?.let { v -> v.keys().asSequence().associateWith { k -> v.optLong(k) } }.orEmpty(),
+                    e.optJSONObject("r")?.let { r -> r.keys().asSequence().associateWith { k -> r.optString(k) } }.orEmpty(),
+                )
+            }
+        }.orEmpty(),
+        storyMyReact = o.optJSONObject("smr")?.let { r -> r.keys().asSequence().associateWith { k -> r.optString(k) } }.orEmpty(),
+        storySeen = o.optJSONArray("ssn")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty(),
+        storyHidden = o.optJSONArray("shd")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty(),
         calls = o.optJSONArray("calls")?.mapObjects {
             CallLog(it.getString("p"), it.getBoolean("in"), it.getBoolean("v"),
                 runCatching { CallResult.valueOf(it.getString("r")) }.getOrDefault(CallResult.DONE), it.getLong("t"), it.optInt("d"))

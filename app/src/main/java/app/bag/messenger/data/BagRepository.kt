@@ -453,6 +453,11 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             "typing" -> onTyping(m.getString("from"))
             "status" -> onStatus(m)
             "status-del" -> onStatusDel(m)
+            "status-comment" -> onStatusComment(m)
+            "status-comment-del" -> onStatusCommentDel(m)
+            "status-react" -> onStatusReact(m)
+            "status-view" -> onStatusView(m)
+            "status-stats" -> onStatusStats(m)
             "undelivered" -> {
                 val kind = m.optString("kind")
                 if (kind == "msg") setStatus(m.getString("to"), m.optString("id"), MsgStatus.FAILED)
@@ -731,13 +736,63 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val from = m.getString("from")
         if (_state.value.contacts.none { it.id == from }) return
         val time = m.optLong("time", 0L).takeIf { it > 0 } ?: System.currentTimeMillis()
-        val story = Story(m.optString("sid", UUID.randomUUID().toString()), from, m.optString("text"), m.optInt("color"), time, m.optString("img").ifBlank { null })
-        mutate { s -> if (s.stories.any { it.sid == story.sid }) s else s.copy(stories = pruneStories(s.stories + story)) }
+        val story = Story(m.optString("sid", UUID.randomUUID().toString()), from, m.optString("text"), m.optInt("color"), time, m.optString("img").ifBlank { null },
+            m.optString("rf").ifBlank { null }, m.optLong("rt"))
+        mutate { s -> if (s.stories.any { it.sid == story.sid }) s else s.copy(stories = pruneStories(s.stories + story)).tidyStories() }
+    }
+
+    private fun onStatusComment(m: JSONObject) {
+        val sid = m.optString("sid"); val cid = m.optString("cid"); val text = m.optString("text")
+        if (sid.isBlank() || cid.isBlank() || text.isBlank()) return
+        val c = StoryComment(cid, sid, m.optString("author"), m.optString("from"), text, m.optLong("time", System.currentTimeMillis()))
+        mutate { s -> if (s.stories.none { it.sid == sid } || s.storyComments.any { it.cid == cid }) s else s.copy(storyComments = s.storyComments + c) }
+    }
+
+    private fun onStatusCommentDel(m: JSONObject) {
+        val cid = m.optString("cid")
+        mutate { s -> s.copy(storyComments = s.storyComments.filterNot { it.cid == cid }) }
+    }
+
+    /** Чужая реакция или просмотр моего статуса (приходит только автору). */
+    private fun onStatusReact(m: JSONObject) = updateStat(m.optString("sid"), m.optString("from")) { st, who ->
+        val emoji = m.optString("emoji")
+        st.copy(views = if (who in st.views) st.views else st.views + (who to m.optLong("time", System.currentTimeMillis())),
+            reacts = if (emoji.isBlank()) st.reacts - who else st.reacts + (who to emoji))
+    }
+
+    private fun onStatusView(m: JSONObject) = updateStat(m.optString("sid"), m.optString("from")) { st, who ->
+        if (who in st.views) st else st.copy(views = st.views + (who to m.optLong("time", System.currentTimeMillis())))
+    }
+
+    private fun onStatusStats(m: JSONObject) {
+        val sid = m.optString("sid")
+        val v = m.optJSONObject("views"); val r = m.optJSONObject("reacts")
+        val stat = StoryStat(
+            v?.let { o -> o.keys().asSequence().associateWith { k -> o.optLong(k) } }.orEmpty(),
+            r?.let { o -> o.keys().asSequence().associateWith { k -> o.optString(k) } }.orEmpty(),
+        )
+        mutate { s -> if (s.stories.none { it.sid == sid && it.authorId == myId }) s else s.copy(storyStats = s.storyStats + (sid to stat)) }
+    }
+
+    private fun updateStat(sid: String, who: String, f: (StoryStat, String) -> StoryStat) {
+        if (sid.isBlank() || who.isBlank()) return
+        mutate { s -> if (s.stories.none { it.sid == sid && it.authorId == myId }) s else s.copy(storyStats = s.storyStats + (sid to f(s.storyStats[sid] ?: StoryStat(), who))) }
+    }
+
+    /** Убирает комментарии, статистику, реакции и отметки «просмотрено» у статусов, которых уже нет. */
+    private fun AppState.tidyStories(): AppState {
+        val live = stories.map { it.sid }.toSet()
+        return copy(
+            storyComments = storyComments.filter { it.sid in live },
+            storyStats = storyStats.filterKeys { it in live },
+            storyMyReact = storyMyReact.filterKeys { it in live },
+            storySeen = storySeen.filter { it in live }.toSet(),
+        )
     }
 
     private fun onStatusDel(m: JSONObject) {
         val sid = m.optString("sid"); val from = m.optString("from")
-        mutate { s -> s.copy(stories = s.stories.filterNot { it.sid == sid && it.authorId == from }) }
+        mutate { s -> s.copy(stories = s.stories.filterNot { it.sid == sid && it.authorId == from }).tidyStories() }
     }
 
     private fun pruneStories(l: List<Story>): List<Story> {
@@ -1150,17 +1205,71 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     // ---------------- статусы ----------------
     /** img — JPEG в base64 (уже сжатый, до ~110 КБ) или null для текстового статуса. */
-    fun postStory(text: String, color: Int, img: String? = null) {
+    fun postStory(text: String, color: Int, img: String? = null, repostFrom: String? = null, repostTime: Long = 0L) {
         val me = myId ?: return
-        val st = Story(UUID.randomUUID().toString(), me, text.trim(), color, System.currentTimeMillis(), img)
-        mutate { it.copy(stories = pruneStories(it.stories + st)) }
-        signaling.send(JSONObject().put("type", "status").put("sid", st.sid).put("text", st.text).put("color", color).apply { img?.let { put("img", it) } })
+        val st = Story(UUID.randomUUID().toString(), me, text.trim(), color, System.currentTimeMillis(), img, repostFrom, repostTime)
+        mutate { it.copy(stories = pruneStories(it.stories + st)).tidyStories() }
+        signaling.send(JSONObject().put("type", "status").put("sid", st.sid).put("text", st.text).put("color", color)
+            .apply { img?.let { put("img", it) }; if (repostFrom != null) put("rf", repostFrom).put("rt", repostTime) })
     }
 
+    /** Репост чужого статуса к себе; у репоста репоста источником остаётся первый автор. */
+    fun repostStory(src: Story) = postStory(src.text, src.color, src.img, src.repostFrom ?: src.authorId, if (src.repostFrom != null) src.repostTime else src.time)
+
     fun deleteStory(sid: String) {
-        mutate { s -> s.copy(stories = s.stories.filterNot { it.sid == sid }) }
+        mutate { s -> s.copy(stories = s.stories.filterNot { it.sid == sid }).tidyStories() }
         signaling.send(JSONObject().put("type", "status-del").put("sid", sid))
     }
+
+    /** Комментарий под статусом: виден автору и всем, кто видит статус. Показывается сразу, сервер разошлёт остальным. */
+    fun commentStory(st: Story, text: String) {
+        val me = myId ?: return
+        val t = text.trim().take(300)
+        if (t.isEmpty()) return
+        val cid = UUID.randomUUID().toString().replace("-", "").take(24)
+        val c = StoryComment(cid, st.sid, st.authorId, me, t, System.currentTimeMillis())
+        mutate { it.copy(storyComments = it.storyComments + c) }
+        signaling.send(JSONObject().put("type", "status-comment").put("author", st.authorId).put("sid", st.sid).put("cid", cid).put("text", t))
+    }
+
+    /** Удалить комментарий: свой или (автору статуса) любой. */
+    fun deleteStoryComment(c: StoryComment) {
+        mutate { s -> s.copy(storyComments = s.storyComments.filterNot { it.cid == c.cid }) }
+        signaling.send(JSONObject().put("type", "status-comment-del").put("author", c.authorId).put("sid", c.sid).put("cid", c.cid))
+    }
+
+    /** Реакция на чужой статус; пустая строка снимает её. Автор видит её в списке просмотров. */
+    fun reactStory(st: Story, emoji: String) {
+        if (st.authorId == myId) return
+        mutate { s -> s.copy(storyMyReact = if (emoji.isBlank()) s.storyMyReact - st.sid else s.storyMyReact + (st.sid to emoji), storySeen = s.storySeen + st.sid) }
+        signaling.send(JSONObject().put("type", "status-react").put("author", st.authorId).put("sid", st.sid).put("emoji", emoji))
+    }
+
+    /** Отметка «просмотрено»: кольцо в ленте становится серым, автор видит меня в списке просмотров (если это не отключено). */
+    fun markStorySeen(st: Story) {
+        if (st.authorId == myId || st.sid in _state.value.storySeen) return
+        mutate { it.copy(storySeen = it.storySeen + st.sid) }
+        if (_state.value.settings.storyViews) signaling.send(JSONObject().put("type", "status-view").put("author", st.authorId).put("sid", st.sid))
+    }
+
+    fun hideStoryAuthor(id: String, hide: Boolean) = mutate { it.copy(storyHidden = if (hide) it.storyHidden + id else it.storyHidden - id) }
+
+    /** Ответ на статус уходит в личный чат автора с цитатой статуса. */
+    fun replyToStory(st: Story, text: String) {
+        val quote = "Статус" + (if (st.text.isNotBlank()) ": " + st.text.replace('\n', ' ').take(60) else if (st.img != null) " (фото)" else "")
+        sendMessage(st.authorId, text, quote)
+    }
+
+    /** Переслать статус в чат как сообщение с пометкой «Переслано от …» (фото и подпись). */
+    fun shareStory(target: String, st: Story) {
+        val id = UUID.randomUUID().toString()
+        val att = st.img?.let { attachments.saveIncoming(id, "photo", "status.jpg", "image/jpeg", it) }
+        val origin = if (st.authorId == myId) _state.value.profile?.name.orEmpty() else nameOf(st.authorId)
+        sendMessage(target, st.text.ifBlank { if (att == null) "Статус" else "" }, if (origin.isBlank()) FWD_MARK else "$FWD_MARK от $origin", att, id)
+    }
+
+    /** Фото статуса для сохранения в галерею (JPEG). */
+    fun storyPhotoBytes(st: Story): ByteArray? = st.img?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
 
     // ---------------- звонки ----------------
     fun addCallLog(log: CallLog) = mutate { it.copy(calls = it.calls + log) }

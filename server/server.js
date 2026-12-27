@@ -117,6 +117,25 @@ function send(ws, obj) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
 }
 const conns = (id) => Array.from((online.get(id) || new Map()).values());
+// ---- статусы: комментарии, реакции, просмотры ----
+const STORY_COMMENTS_MAX = 200, COMMENT_MAX = 300;
+const storyDay = () => Date.now() - 24 * 3600 * 1000;
+const findStory = (aid, sid) => { const r = users[aid]; return r && r.stories ? r.stories.find((x) => x.sid === sid && x.time >= storyDay()) || null : null; };
+// статус видит автор и те, кто на него подписан (так же, как сам статус)
+const canSeeStory = (viewer, aid) => viewer === aid || Array.from(watchers.get(aid) || []).some((w) => w.id === viewer);
+function storyMsg(id, s) {
+  return { type: 'status', from: id, sid: s.sid, text: s.text, color: s.color, time: s.time, ...(s.img ? { img: s.img } : {}), ...(s.rf ? { rf: s.rf, rt: s.rt } : {}) };
+}
+// комментарии получают автор (на всех его устройствах) и все подписчики
+function storyFanout(aid, obj) {
+  const done = new Set();
+  for (const w of watchers.get(aid) || []) { done.add(w); send(w, obj); }
+  for (const w of conns(aid)) if (!done.has(w)) send(w, obj);
+}
+function sendStoryExtras(ws, aid, s, forAuthor) {
+  for (const c of s.comments || []) send(ws, { type: 'status-comment', author: aid, sid: s.sid, cid: c.cid, from: c.from, text: c.text, time: c.time });
+  if (forAuthor && (s.views || s.reacts)) send(ws, { type: 'status-stats', sid: s.sid, views: s.views || {}, reacts: s.reacts || {} });
+}
 // «в сети» — если хотя бы одно устройство в сети и не скрыло присутствие
 const visibleOnline = (id) => conns(id).some((w) => !w.hidden);
 function notifyPresence(id) {
@@ -179,6 +198,7 @@ wss.on('connection', (ws) => {
       ws.hidden = !!m.hidden;
       send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null });
       flushPending(ws);
+      if (rec.stories) for (const s of rec.stories) if (s.time >= storyDay()) sendStoryExtras(ws, id, s, true);   // свои статусы: просмотры, реакции, комментарии
       notifyPresence(id);
       return;
     }
@@ -223,7 +243,7 @@ wss.on('connection', (ws) => {
           send(ws, { type: 'presence', id, online: visibleOnline(id) });
           if (users[id] && users[id].pub) send(ws, { type: 'pubkey', id, pub: users[id].pub });
           if (users[id] && users[id].avatar) send(ws, { type: 'avatar', id, data: users[id].avatar });
-          if (users[id] && users[id].stories) { const day = Date.now() - 24 * 3600 * 1000; for (const s of users[id].stories) if (s.time >= day) send(ws, { type: 'status', from: id, sid: s.sid, text: s.text, color: s.color, time: s.time, ...(s.img ? { img: s.img } : {}) }); }
+          if (users[id] && users[id].stories) { const day = storyDay(); for (const s of users[id].stories) if (s.time >= day) { send(ws, storyMsg(id, s)); sendStoryExtras(ws, id, s, id === ws.id); } }
         }
         return;
       }
@@ -294,14 +314,61 @@ wss.on('connection', (ws) => {
         const set = watchers.get(ws.id);
         const out = { type: 'status', from: ws.id, sid: String(m.sid || '').slice(0, 60), text: String(m.text || '').slice(0, 500), color: m.color | 0, time: Date.now() };
         if (typeof m.img === 'string' && m.img.length > 100 && m.img.length <= STORY_IMG_MAX) out.img = m.img;   // фото-статус: JPEG в base64
+        // репост чужого статуса: кто автор оригинала и когда он был опубликован
+        if (typeof m.rf === 'string' && ID_RE.test(m.rf) && Number(m.rt) > 0) { out.rf = m.rf; out.rt = Number(m.rt); }
         // статусы живут 24 часа и хранятся на сервере, чтобы контакты видели их и после входа в сеть
         const rec = users[ws.id];
         if (rec && out.sid) {
           const day = Date.now() - 24 * 3600 * 1000;
-          rec.stories = (rec.stories || []).filter((x) => x.time >= day && x.sid !== out.sid).concat([{ sid: out.sid, text: out.text, color: out.color, time: out.time, ...(out.img ? { img: out.img } : {}) }]).slice(-8);
+          rec.stories = (rec.stories || []).filter((x) => x.time >= day && x.sid !== out.sid).concat([{ sid: out.sid, text: out.text, color: out.color, time: out.time, ...(out.img ? { img: out.img } : {}), ...(out.rf ? { rf: out.rf, rt: out.rt } : {}) }]).slice(-8);
           saveUsers();
         }
         if (set) for (const w of set) send(w, out);
+        return;
+      }
+      case 'status-comment': {
+        const aid = String(m.author || '').toLowerCase(), sid = String(m.sid || '').slice(0, 60);
+        const text = String(m.text || '').trim().slice(0, COMMENT_MAX);
+        const st = findStory(aid, sid);
+        if (!st || !text || !canSeeStory(ws.id, aid)) return;
+        const cid = String(m.cid || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || crypto.randomUUID();
+        st.comments = st.comments || [];
+        if (st.comments.some((c) => c.cid === cid)) return;
+        if (st.comments.length >= STORY_COMMENTS_MAX) st.comments.shift();
+        const c = { cid, from: ws.id, text, time: Date.now() };
+        st.comments.push(c); saveUsers();
+        storyFanout(aid, { type: 'status-comment', author: aid, sid, cid, from: c.from, text, time: c.time });
+        return;
+      }
+      case 'status-comment-del': {
+        const aid = String(m.author || '').toLowerCase(), sid = String(m.sid || '').slice(0, 60), cid = String(m.cid || '');
+        const st = findStory(aid, sid);
+        const c = st && (st.comments || []).find((x) => x.cid === cid);
+        if (!c || (c.from !== ws.id && aid !== ws.id)) return;     // удалить может автор комментария или автор статуса
+        st.comments = st.comments.filter((x) => x.cid !== cid); saveUsers();
+        storyFanout(aid, { type: 'status-comment-del', author: aid, sid, cid });
+        return;
+      }
+      case 'status-react': {
+        const aid = String(m.author || '').toLowerCase(), sid = String(m.sid || '').slice(0, 60);
+        const st = findStory(aid, sid);
+        if (!st || aid === ws.id || !canSeeStory(ws.id, aid)) return;
+        const emoji = String(m.emoji || '').slice(0, 8);
+        st.reacts = st.reacts || {}; st.views = st.views || {};
+        if (emoji) st.reacts[ws.id] = emoji; else delete st.reacts[ws.id];
+        if (!st.views[ws.id]) st.views[ws.id] = Date.now();     // реакция тоже считается просмотром
+        saveUsers();
+        for (const w of conns(aid)) send(w, { type: 'status-react', from: ws.id, sid, emoji, time: st.views[ws.id] });
+        return;
+      }
+      case 'status-view': {
+        const aid = String(m.author || '').toLowerCase(), sid = String(m.sid || '').slice(0, 60);
+        const st = findStory(aid, sid);
+        if (!st || aid === ws.id || !canSeeStory(ws.id, aid)) return;
+        st.views = st.views || {};
+        if (st.views[ws.id]) return;
+        st.views[ws.id] = Date.now(); saveUsers();
+        for (const w of conns(aid)) send(w, { type: 'status-view', from: ws.id, sid, time: st.views[ws.id] });
         return;
       }
       case 'status-del': {

@@ -45,6 +45,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
@@ -59,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.bag.messenger.data.AppState
 import app.bag.messenger.data.Story
 import app.bag.messenger.ui.common.Avatar
 import app.bag.messenger.ui.common.EmptyState
@@ -84,6 +87,19 @@ val StoryColors: List<Pair<Color, Color>> = listOf(
     BagViolet to BagMagenta, BagCyan to BagViolet, BagOrange to BagMagenta, BagLime to BagCyan, Color(0xFF1B1035) to BagViolet,
 )
 
+/** Кольцо вокруг аватара: цветное, пока есть непросмотренные статусы, серое — когда всё просмотрено. */
+internal fun storyRing(allSeen: Boolean): Brush =
+    if (allSeen) SolidColor(Color.Gray.copy(alpha = 0.55f)) else Brush.sweepGradient(listOf(BagCyan, BagViolet, BagMagenta, BagOrange, BagCyan))
+
+/** Статусы контактов по авторам: сначала непросмотренные, затем самые свежие; скрытые авторы исключены (или, наоборот, только они). */
+internal fun otherStoryGroups(state: AppState, hidden: Boolean = false): List<Pair<String, List<Story>>> {
+    val me = state.profile?.id
+    val dayAgo = System.currentTimeMillis() - 24 * 3600_000L
+    return state.stories.filter { it.time >= dayAgo && it.authorId != me && (it.authorId in state.storyHidden) == hidden }
+        .groupBy { it.authorId }.map { (a, l) -> a to l.sortedBy { it.time } }
+        .sortedWith(compareBy<Pair<String, List<Story>>> { g -> g.second.all { it.sid in state.storySeen } }.thenByDescending { it.second.last().time })
+}
+
 @Composable
 fun StatusesScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
     val repo = LocalRepo.current
@@ -92,16 +108,18 @@ fun StatusesScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
     val dayAgo = System.currentTimeMillis() - 24 * 3600_000L
     val active = state.stories.filter { it.time >= dayAgo }
     val mine = active.filter { it.authorId == me.id }.sortedBy { it.time }
-    val byAuthor = active.filter { it.authorId != me.id }.groupBy { it.authorId }
-        .map { (a, l) -> a to l.sortedBy { it.time } }.sortedByDescending { it.second.last().time }
+    val byAuthor = otherStoryGroups(state)
+    val hiddenGroups = otherStoryGroups(state, hidden = true)
+    val myViews = mine.sumOf { state.storyStats[it.sid]?.views?.size ?: 0 }
+    val myComments = state.storyComments.count { c -> mine.any { it.sid == c.sid } }
 
     var composing by remember { mutableStateOf(false) }
-    var viewing by remember { mutableStateOf<List<Story>?>(null) }
+    var viewing by remember { mutableStateOf<Pair<List<List<Story>>, Int>?>(null) }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Статусы", fontWeight = FontWeight.SemiBold) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) }) { pad ->
         LazyColumn(Modifier.padding(pad).fillMaxSize()) {
             item {
-                Row(Modifier.fillMaxWidth().clickable { if (mine.isEmpty()) composing = true else viewing = mine }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable { if (mine.isEmpty()) composing = true else viewing = listOf(mine) to 0 }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box {
                         Avatar(me.name, me.id, 56.dp)
                         Box(Modifier.align(Alignment.BottomEnd).size(22.dp).background(MaterialTheme.colorScheme.primary, CircleShape).clickable { composing = true }, contentAlignment = Alignment.Center) {
@@ -111,26 +129,42 @@ fun StatusesScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
                     Spacer(Modifier.width(16.dp))
                     Column {
                         Text("Мой статус", fontWeight = FontWeight.SemiBold)
-                        Text(if (mine.isEmpty()) "Добавить статус" else "${mine.size} · ${listTime(mine.last().time)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        Text(if (mine.isEmpty()) "Добавить статус" else "${mine.size} · ${listTime(mine.last().time)}" + (if (myViews > 0) " · 👁 $myViews" else "") + (if (myComments > 0) " · 💬 $myComments" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 HorizontalDivider()
             }
             if (byAuthor.isEmpty()) item { EmptyState("Статусов пока нет", "Здесь появятся статусы ваших контактов", Modifier.padding(top = 24.dp), action = "Добавить статус", onAction = { composing = true }) }
             items(byAuthor, key = { it.first }) { (author, list) ->
-                Row(Modifier.fillMaxWidth().clickable { viewing = list }.padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.border(3.dp, Brush.sweepGradient(listOf(BagCyan, BagViolet, BagMagenta, BagOrange, BagCyan)), CircleShape).padding(4.dp)) { Avatar(repo.nameOf(author), author, 52.dp) }
+                val seen = list.all { it.sid in state.storySeen }
+                val comments = state.storyComments.count { c -> list.any { it.sid == c.sid } }
+                Row(Modifier.fillMaxWidth().clickable { viewing = byAuthor.map { it.second } to byAuthor.indexOfFirst { it.first == author } }.padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.border(3.dp, storyRing(seen), CircleShape).padding(4.dp)) { Avatar(repo.nameOf(author), author, 52.dp) }
                     Spacer(Modifier.width(16.dp))
                     Column {
-                        Text(repo.nameOf(author), fontWeight = FontWeight.SemiBold)
-                        Text(listTime(list.last().time), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        Text(repo.nameOf(author), fontWeight = if (seen) FontWeight.Normal else FontWeight.SemiBold)
+                        Text(listTime(list.last().time) + (if (list.any { it.repostFrom != null }) " · репост" else "") + (if (comments > 0) " · 💬 $comments" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            if (hiddenGroups.isNotEmpty()) {
+                item { Text("Скрытые статусы", Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) }
+                items(hiddenGroups, key = { "h" + it.first }) { (author, list) ->
+                    Row(Modifier.fillMaxWidth().padding(16.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(repo.nameOf(author), author, 44.dp)
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(repo.nameOf(author), fontWeight = FontWeight.SemiBold)
+                            Text("Новых: ${list.size}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton({ repo.hideStoryAuthor(author, false) }) { Text("Показать") }
                     }
                 }
             }
         }
     }
     if (composing) ComposeStory(onDismiss = { composing = false })
-    viewing?.let { StoryViewer(it, onClose = { viewing = null }, onReply = { author, text -> repo.sendMessage(author, text); viewing = null; onOpenChat(author) }) }
+    viewing?.let { v -> StoryViewer(v.first, v.second, onClose = { viewing = null }, onOpenChat = { viewing = null; onOpenChat(it) }) }
 }
 
 @Composable
@@ -212,16 +246,14 @@ fun StoriesMini(onClick: () -> Unit) {
     val active = state.stories.filter { it.time >= dayAgo }
     val ids = buildList {
         if (active.any { it.authorId == me.id }) add(me.id)
-        active.filter { it.authorId != me.id }.groupBy { it.authorId }.entries
-            .sortedByDescending { e -> e.value.maxOf { it.time } }.forEach { add(it.key) }
+        otherStoryGroups(state).forEach { add(it.first) }
     }.take(3)
     if (ids.isEmpty()) return
-    val ring = Brush.sweepGradient(listOf(BagCyan, BagViolet, BagMagenta, BagOrange, BagCyan))
     Box(Modifier.padding(end = 10.dp).width((32 + 20 * (ids.size - 1)).dp).height(32.dp).clickable(onClick = onClick)) {
         ids.forEachIndexed { i, id ->
             Box(
                 Modifier.offset(x = (20 * i).dp).size(32.dp).background(MaterialTheme.colorScheme.background, CircleShape)
-                    .border(2.dp, ring, CircleShape).padding(3.dp),
+                    .border(2.dp, storyRing(id != me.id && active.filter { it.authorId == id }.all { it.sid in state.storySeen }), CircleShape).padding(3.dp),
             ) { Avatar(if (id == me.id) me.name else repo.nameOf(id), id, 26.dp) }
         }
     }
@@ -236,12 +268,12 @@ fun StoriesBar(onOpenChat: (String) -> Unit) {
     val dayAgo = System.currentTimeMillis() - 24 * 3600_000L
     val active = state.stories.filter { it.time >= dayAgo }
     val mine = active.filter { it.authorId == me.id }.sortedBy { it.time }
-    val others = active.filter { it.authorId != me.id }.groupBy { it.authorId }.map { (a, l) -> a to l.sortedBy { it.time } }.sortedByDescending { it.second.last().time }
+    val others = otherStoryGroups(state)
     var composing by remember { mutableStateOf(false) }
-    var viewing by remember { mutableStateOf<List<Story>?>(null) }
+    var viewing by remember { mutableStateOf<Pair<List<List<Story>>, Int>?>(null) }
     androidx.compose.foundation.lazy.LazyRow(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         item(key = "me") {
-            Column(Modifier.width(66.dp).clickable { if (mine.isEmpty()) composing = true else viewing = mine }, horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.width(66.dp).clickable { if (mine.isEmpty()) composing = true else viewing = listOf(mine) to 0 }, horizontalAlignment = Alignment.CenterHorizontally) {
                 Box {
                     Box(Modifier.then(if (mine.isNotEmpty()) Modifier.border(2.5.dp, Brush.sweepGradient(listOf(BagCyan, BagViolet, BagMagenta, BagOrange, BagCyan)), CircleShape).padding(3.dp) else Modifier.padding(3.dp))) { Avatar(me.name, me.id, 54.dp) }
                     Box(Modifier.align(Alignment.BottomEnd).size(22.dp).background(MaterialTheme.colorScheme.primary, CircleShape).clickable { composing = true }, contentAlignment = Alignment.Center) {
@@ -252,78 +284,12 @@ fun StoriesBar(onOpenChat: (String) -> Unit) {
             }
         }
         items(others, key = { it.first }) { (author, list) ->
-            Column(Modifier.width(66.dp).clickable { viewing = list }, horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.border(2.5.dp, Brush.sweepGradient(listOf(BagCyan, BagViolet, BagMagenta, BagOrange, BagCyan)), CircleShape).padding(3.dp)) { Avatar(repo.nameOf(author), author, 54.dp) }
+            Column(Modifier.width(66.dp).clickable { viewing = others.map { it.second } to others.indexOfFirst { it.first == author } }, horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.border(2.5.dp, storyRing(list.all { it.sid in state.storySeen }), CircleShape).padding(3.dp)) { Avatar(repo.nameOf(author), author, 54.dp) }
                 Text(repo.nameOf(author), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
     if (composing) ComposeStory(onDismiss = { composing = false })
-    viewing?.let { StoryViewer(it, onClose = { viewing = null }, onReply = { author, text -> repo.sendMessage(author, text); viewing = null; onOpenChat(author) }) }
-}
-
-/** Тап справа — дальше, слева — назад, удержание — пауза, ✕ — закрыть. Ответ уходит в личный чат. */
-@Composable
-internal fun StoryViewer(stories: List<Story>, onClose: () -> Unit, onReply: (String, String) -> Unit) {
-    val repo = LocalRepo.current
-    var index by remember { mutableIntStateOf(0) }
-    var paused by remember { mutableStateOf(false) }
-    var reply by remember { mutableStateOf("") }
-    val progress = remember(index) { Animatable(0f) }
-    val st = stories[index]
-    val mine = st.authorId == repo.myId
-    val bmp = remember(st.sid) { decodeStoryImage(st.img) }
-
-    LaunchedEffect(index, paused) {
-        if (!paused) {
-            progress.animateTo(1f, tween(((1f - progress.value) * 5000).toInt().coerceAtLeast(1), easing = LinearEasing))
-            if (index < stories.lastIndex) index++ else onClose()
-        }
-    }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(
-            Modifier.fillMaxSize().background(if (bmp != null) Brush.linearGradient(listOf(Color.Black, Color.Black)) else Brush.linearGradient(StoryColors[st.color.coerceIn(0, StoryColors.lastIndex)].toList()))
-                .pointerInput(index) {
-                    detectTapGestures(
-                        onPress = { paused = true; tryAwaitRelease(); paused = false },
-                        onTap = { o -> if (o.x < size.width / 3) { if (index > 0) index-- } else if (index < stories.lastIndex) index++ else onClose() },
-                    )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (bmp != null) {
-                androidx.compose.foundation.Image(bmp, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
-                if (st.text.isNotBlank()) Text(st.text, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (mine) 24.dp else 90.dp).background(Color.Black.copy(alpha = 0.45f), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(12.dp, 8.dp))
-            } else Text(st.text, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.padding(32.dp))
-            Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    stories.forEachIndexed { i, _ ->
-                        LinearProgressIndicator(
-                            progress = { if (i < index) 1f else if (i == index) progress.value else 0f },
-                            modifier = Modifier.weight(1f).height(3.dp), color = Color.White, trackColor = Color.White.copy(alpha = 0.3f),
-                        )
-                    }
-                }
-                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(repo.nameOf(st.authorId), st.authorId, 36.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (mine) "Мой статус" else repo.nameOf(st.authorId), color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Text(listTime(st.time), color = Color.White.copy(alpha = 0.8f))
-                    if (mine) IconButton({ repo.deleteStory(st.sid); onClose() }) { Icon(Icons.Default.Delete, "Удалить статус", tint = Color.White) }
-                    IconButton(onClose) { Icon(Icons.Default.Close, "Закрыть", tint = Color.White) }
-                }
-            }
-            if (!mine) Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextField(
-                    reply, { reply = it; paused = true }, placeholder = { Text("Ответить…") }, modifier = Modifier.weight(1f),
-                    colors = TextFieldDefaults.colors(focusedContainerColor = Color.Black.copy(alpha = 0.35f), unfocusedContainerColor = Color.Black.copy(alpha = 0.35f),
-                        focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedPlaceholderColor = Color.White.copy(alpha = 0.7f), unfocusedPlaceholderColor = Color.White.copy(alpha = 0.7f),
-                        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp), singleLine = true,
-                )
-                IconButton({ if (reply.isNotBlank()) onReply(st.authorId, "↩ Статус «${st.text.take(40)}»: ${reply.trim()}") }) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить", tint = Color.White) }
-            }
-        }
-    }
+    viewing?.let { v -> StoryViewer(v.first, v.second, onClose = { viewing = null }, onOpenChat = { viewing = null; onOpenChat(it) }) }
 }

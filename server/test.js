@@ -12,7 +12,10 @@ function client(port) {
   ws.on('message', (d) => { const m = JSON.parse(d); const w = waiters.findIndex((x) => x.p(m)); if (w >= 0) waiters.splice(w, 1)[0].r(m); else q.push(m); });
   ws.next = (p, ms = 2000) => new Promise((r, j) => {
     const i = q.findIndex(p); if (i >= 0) return r(q.splice(i, 1)[0]);
-    const t = setTimeout(() => j(new Error('timeout')), ms); waiters.push({ p, r: (m) => { clearTimeout(t); r(m); } });
+    const err = new Error('timeout ожидания: ' + String(p).slice(0, 120));   // стек снимаем сразу, чтобы видеть, какая проверка не дождалась
+    const w = { p, r: (m) => { clearTimeout(t); r(m); } };
+    const t = setTimeout(() => { const k = waiters.indexOf(w); if (k >= 0) waiters.splice(k, 1); j(err); }, ms);   // просроченное ожидание не должно «съедать» следующие сообщения
+    waiters.push(w);
   });
   ws.j = (o) => ws.send(JSON.stringify(o));
   return new Promise((r) => ws.on('open', () => r(ws)));
@@ -158,6 +161,56 @@ server.listen(0, async () => {
     assert.strictEqual((await sb.next((m) => m.type === 'status-del')).sid, 's1');
     sb.j({ type: 'subscribe', ids: ['story_a'] }); await new Promise((r) => setTimeout(r, 100));
     assert.ok(!(await sb.next((m) => m.type === 'status', 300).catch(() => null)), 'удалённый статус не должен приходить');
+
+    // статусы: репост, комментарии, реакции, просмотры
+    const nope = async (x, pred, ms = 300) => assert.ok(!(await x.next(pred, ms).catch(() => null)), 'лишнее сообщение');
+    sa.j({ type: 'status', sid: 's2', text: 'пост', color: 0, rf: 'orig_author', rt: 1700000000000 });
+    sb.j({ type: 'subscribe', ids: ['story_a'] });
+    const rp = await sb.next((m) => m.type === 'status' && m.sid === 's2');
+    assert.strictEqual(rp.rf, 'orig_author'); assert.strictEqual(rp.rt, 1700000000000);
+    // комментарий подписчика приходит и ему, и автору; чужой (не подписанный) не принимается
+    sb.j({ type: 'status-comment', author: 'story_a', sid: 's2', cid: 'c1', text: '  Круто!  ' });
+    const ca = await sa.next((m) => m.type === 'status-comment' && m.cid === 'c1');
+    assert.strictEqual(ca.text, 'Круто!'); assert.strictEqual(ca.from, 'story_b'); assert.strictEqual(ca.author, 'story_a');
+    await sb.next((m) => m.type === 'status-comment' && m.cid === 'c1');
+    const sc = await client(port); sc.j({ type: 'hello', id: 'story_c', name: 'SC', token: 'tsc' }); await sc.next((m) => m.type === 'hello-ok');
+    sc.j({ type: 'status-comment', author: 'story_a', sid: 's2', cid: 'c2', text: 'я чужой' });
+    await nope(sa, (m) => m.type === 'status-comment' && m.cid === 'c2');
+    // повтор того же cid и пустой текст игнорируются
+    sb.j({ type: 'status-comment', author: 'story_a', sid: 's2', cid: 'c1', text: 'дубль' });
+    sb.j({ type: 'status-comment', author: 'story_a', sid: 's2', cid: 'c3', text: '   ' });
+    await nope(sa, (m) => m.type === 'status-comment');
+    // подписавшийся позже видит статус вместе с комментарием
+    const sd = await client(port); sd.j({ type: 'hello', id: 'story_d', name: 'SD', token: 'tsd' }); await sd.next((m) => m.type === 'hello-ok');
+    sd.j({ type: 'subscribe', ids: ['story_a'] });
+    await sd.next((m) => m.type === 'status' && m.sid === 's2');
+    assert.strictEqual((await sd.next((m) => m.type === 'status-comment' && m.cid === 'c1')).text, 'Круто!');
+    // удалять может автор комментария и автор статуса, но не посторонний подписчик
+    sd.j({ type: 'status-comment-del', author: 'story_a', sid: 's2', cid: 'c1' });
+    await nope(sa, (m) => m.type === 'status-comment-del');
+    sa.j({ type: 'status-comment-del', author: 'story_a', sid: 's2', cid: 'c1' });
+    assert.strictEqual((await sb.next((m) => m.type === 'status-comment-del')).cid, 'c1');
+    // реакция и просмотр видны только автору; повторный просмотр не дублируется
+    sb.j({ type: 'status-react', author: 'story_a', sid: 's2', emoji: '❤' });
+    const rc = await sa.next((m) => m.type === 'status-react'); assert.strictEqual(rc.from, 'story_b'); assert.strictEqual(rc.emoji, '❤');
+    await nope(sd, (m) => m.type === 'status-react');
+    sd.j({ type: 'status-view', author: 'story_a', sid: 's2' });
+    assert.strictEqual((await sa.next((m) => m.type === 'status-view')).from, 'story_d');
+    sd.j({ type: 'status-view', author: 'story_a', sid: 's2' });
+    sb.j({ type: 'status-view', author: 'story_a', sid: 's2' });
+    await nope(sa, (m) => m.type === 'status-view');
+    sc.j({ type: 'status-react', author: 'story_a', sid: 's2', emoji: '👍' });
+    await nope(sa, (m) => m.type === 'status-react');
+    // автор после повторного входа получает статистику и комментарии своих статусов
+    sb.j({ type: 'status-comment', author: 'story_a', sid: 's2', cid: 'c4', text: 'ещё' });
+    await sa.next((m) => m.type === 'status-comment' && m.cid === 'c4');
+    const sa2 = await client(port); sa2.j({ type: 'hello', id: 'story_a', name: 'SA', token: 'tsa' }); await sa2.next((m) => m.type === 'hello-ok');
+    const stat = await sa2.next((m) => m.type === 'status-stats' && m.sid === 's2');
+    assert.deepStrictEqual(Object.keys(stat.views).sort(), ['story_b', 'story_d']); assert.strictEqual(stat.reacts.story_b, '❤');
+    assert.strictEqual((await sa2.next((m) => m.type === 'status-comment' && m.cid === 'c4')).text, 'ещё');
+    // реакцию можно снять
+    sb.j({ type: 'status-react', author: 'story_a', sid: 's2', emoji: '' });
+    assert.strictEqual((await sa2.next((m) => m.type === 'status-react')).emoji, '');
 
     console.log('OK: все проверки сервера пройдены');
     process.exit(0);
