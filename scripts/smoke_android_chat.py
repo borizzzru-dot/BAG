@@ -328,12 +328,13 @@ def main():
         # MediaStore and select it in Android's photo picker. The server fixture
         # is loopback-only, so no real recipient can receive the test message.
         clip = OUT / "BAG-smoke-video.mp4"
-        subprocess.check_call(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", "color=c=blue:s=160x120:r=15", "-t", "2",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)])
-        assert 0 < clip.stat().st_size < 2_000_000
         shell("mkdir", "-p", "/sdcard/DCIM/Camera")
-        adb("push", str(clip), "/sdcard/DCIM/Camera/BAG-smoke-video.mp4")
+        # Only synthetic chat content is on this disposable emulator.
+        # Android's own screenrecord produces the same MP4 a device would supply.
+        shell("screenrecord", "--size", "160x320", "--bit-rate", "250000", "--time-limit", "2",
+              "/sdcard/DCIM/Camera/BAG-smoke-video.mp4")
+        adb("pull", "/sdcard/DCIM/Camera/BAG-smoke-video.mp4", str(clip))
+        assert 0 < clip.stat().st_size < 2_000_000
         shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
               "-d", "file:///sdcard/DCIM/Camera/BAG-smoke-video.mp4")
         for _ in range(15):
@@ -356,7 +357,7 @@ def main():
             for n in nodes():
                 label = " ".join([n.get("text", ""), n.get("content-desc", "")])
                 # System Picker describes video items via media type/duration.
-                if ("bag-smoke-video" in label.lower() or re.search(r"(?i)video.{0,80}(?:0:02|2 seconds|2 sec)", label)):
+                if ("bag-smoke-video" in label.lower() or re.search(r"(?i)video.{0,140}(?:0:0[123]|[123] seconds|[123] sec)", label)):
                     x1,y1,x2,y2 = map(int,re.findall(r"\d+",n.attrib["bounds"]))
                     if x2-x1 > 24 and y2-y1 > 24:
                         shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
