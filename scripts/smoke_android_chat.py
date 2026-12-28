@@ -368,8 +368,14 @@ def main():
         assert selected_video, "The video item is not selectable in the gallery"
         capture("gallery-selected-video")
         tap("Add (1)")
-        find("BAG-smoke-video.mp4", timeout=25)
+        # The Android privacy-preserving picker may replace DISPLAY_NAME with
+        # its numeric media id. Verify the actual attachment and unchanged bytes.
+        find(".mp4", timeout=25)
         capture("gallery-video-message")
+        stored = [name for name in shell("run-as", PACKAGE, "ls", "files/att").splitlines() if name.endswith(".mp4")]
+        assert len(stored) == 1, f"Expected exactly one queued video, found {stored}"
+        imported = adb("exec-out", "run-as", PACKAGE, "cat", "files/att/" + stored[0])
+        assert imported == clip.read_bytes(), "Gallery video bytes changed or were corrupted"
         if story_error is not None:
             raise story_error
     except Exception:
