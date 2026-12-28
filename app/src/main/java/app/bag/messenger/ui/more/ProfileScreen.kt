@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.ui.common.ActionTile
@@ -72,7 +73,7 @@ fun ProfileScreen(onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit
 
     Scaffold(
         containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background,
-        topBar = { GlassTopAppBar(compact = true, title = { Text("Профиль", fontWeight = FontWeight.SemiBold) }) },
+        topBar = { GlassTopAppBar(compact = true, title = { Text("Профиль", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }) },
     ) { pad ->
         Column(
             Modifier.padding(pad).fillMaxSize().clipToBounds().verticalScroll(rememberScrollState())
