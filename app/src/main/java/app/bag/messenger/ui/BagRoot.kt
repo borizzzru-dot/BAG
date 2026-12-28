@@ -297,18 +297,19 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                 tabs.forEach { t ->
                     val sel = route == t.route
                     val bg by animateColorAsState(
-                        if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        if (sel && glass) MaterialTheme.colorScheme.primary.copy(alpha = .16f)
+                        else if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                         label = "tabBackground",
                     )
                     val fg by animateColorAsState(
-                        if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        if (sel && !glass) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                         label = "tabForeground",
                     )
                     val tile = RoundedCornerShape(24.dp)
                     Column(
                         Modifier.weight(1f).height((60f + 20f * (fontScale - 1f).coerceAtLeast(0f)).dp)
                             .clip(tile).background(bg, tile)
-                            .then(if (glass && sel) Modifier.border(1.dp, Color.White.copy(alpha = .32f), tile) else Modifier)
+                            .then(if (glass && sel) Modifier.border(1.dp, Color.White.copy(alpha = .62f), tile) else Modifier)
                             .semantics {
                                 selected = sel
                                 contentDescription = if (t.route == "chats" && unread > 0)

@@ -82,7 +82,7 @@ fun TileIconAction(icon: ImageVector, label: String, onClick: () -> Unit, modifi
                    tint: Color = MaterialTheme.colorScheme.primary) {
     IconButton(onClick, modifier.size(48.dp)) {
         Box(
-            Modifier.size(40.dp).bagTile(shape = RoundedCornerShape(16.dp)),
+            Modifier.size(40.dp).bagTile(hero = true, shape = RoundedCornerShape(16.dp)),
             contentAlignment = Alignment.Center,
         ) { Icon(icon, label, Modifier.size(22.dp), tint = tint) }
     }
