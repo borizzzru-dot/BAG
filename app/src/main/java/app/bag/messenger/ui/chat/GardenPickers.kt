@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
@@ -28,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -218,6 +221,74 @@ private fun LocalThumb(att: Attachment, modifier: Modifier, order: Int, onClick:
     }
 }
 
+/**
+ * These pickers already open at their final height (there is no partial
+ * expansion). Restrict the sheet drag gesture to the handle: otherwise the
+ * sheet's anchored nested-scroll consumer and its scrolling contents both
+ * settle after a fling, which can move the sheet indefinitely on some devices.
+ * Keep swipe-down, back, tap-outside and the close button available.
+ */
+@Composable
+private fun StablePickerSheet(
+    onDismiss: () -> Unit,
+    heightFraction: Float,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val dismissLatest by rememberUpdatedState(onDismiss)
+    val hide: () -> Unit = {
+        scope.launch {
+            sheetState.hide()
+            if (!sheetState.isVisible) dismissLatest()
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        dragHandle = { PickerDismissHandle(hide) },
+    ) {
+        // ModalBottomSheet applies its own window/IME insets. Do not apply
+        // imePadding again to a fractional-height child and move the anchor.
+        Column(Modifier.fillMaxWidth().fillMaxHeight(heightFraction), content = content)
+    }
+}
+
+@Composable
+private fun PickerDismissHandle(onDismiss: () -> Unit) {
+    val dismissLatest by rememberUpdatedState(onDismiss)
+    val threshold = with(LocalDensity.current) { 56.dp.toPx() }
+    Box(
+        Modifier.fillMaxWidth().height(34.dp)
+            .pointerInput(threshold) {
+                var totalY = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { totalY = 0f },
+                    onDragCancel = { totalY = 0f },
+                    onDragEnd = {
+                        if (totalY >= threshold) dismissLatest()
+                        totalY = 0f
+                    },
+                    onVerticalDrag = { change, dy ->
+                        change.consume()
+                        totalY += dy
+                    },
+                )
+            }
+            .semantics {
+                contentDescription = "Смахните вниз, чтобы закрыть панель"
+                onClick(label = "Закрыть панель") { onDismiss(); true }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.width(36.dp).height(4.dp).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .48f), CircleShape))
+    }
+}
+
 /** Real local content via Android Photo Picker / SAF; no broad storage permission required. */
 @Composable
 internal fun GardenAttachmentSheet(
@@ -246,13 +317,7 @@ internal fun GardenAttachmentSheet(
         else if (chosen.size < 10) chosen = chosen + path
     }
     val selected = chosen.mapNotNull { path -> recent.firstOrNull { it.path == path } }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-    ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.88f).imePadding()) {
+    StablePickerSheet(onDismiss, .88f) {
             val label = attachTabs.first { it.key == tab }.label
             SheetHeading(label, onDismiss) {
                 if (selected.isNotEmpty()) TextButton({ chosen = emptyList() }) { Text("Сбросить") }
@@ -347,7 +412,6 @@ internal fun GardenAttachmentSheet(
                 shape = RoundedCornerShape(26.dp),
             ) { Icon(Icons.Default.Check, null); Spacer(Modifier.width(8.dp)); Text("Отправить · ${selected.size}") }
             PickerTabs(attachTabs, tab) { tab = it }
-        }
     }
 }
 
@@ -489,10 +553,7 @@ internal fun GardenMediaSheet(
     var favorites by remember { mutableStateOf(readList(ctx, "fav")) }
     fun used(key: String) { recent = (listOf(key) + recent.filterNot { it == key }).take(60); writeList(ctx, "recent", recent) }
     fun favorite(key: String) { favorites = if (key in favorites) favorites.filterNot { it == key } else listOf(key) + favorites; writeList(ctx, "fav", favorites) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)) {
-      Column(Modifier.fillMaxWidth().fillMaxHeight(.78f).imePadding()) {
+    StablePickerSheet(onDismiss, .78f) {
         val heading = mediaTabs.first { it.key == tab }.label
         SheetHeading(heading, onDismiss) { if (tab == "emoji") TextButton(onDismiss) { Text("Готово") } }
         PickerSearch(query, { query = it }, if (tab == "emoji") "Поиск категории или эмодзи" else "Поиск по названию")
