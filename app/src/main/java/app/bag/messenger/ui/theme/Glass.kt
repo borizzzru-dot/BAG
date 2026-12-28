@@ -1,6 +1,5 @@
 package app.bag.messenger.ui.theme
 
-import android.os.Build
 import android.view.View
 
 import androidx.compose.animation.core.Spring
@@ -36,7 +35,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -49,9 +47,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.drawPlainBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
 
 /**
  * The sole backdrop is the independent wallpaper/ambient layer. It must never contain
@@ -217,10 +212,9 @@ private fun Modifier.glassTouch(
 }
 
 /**
- * Direct, bounded AGSL refraction of the actual analytic wallpaper on API 33+.
- * No per-card capture or offscreen RenderEffect. The separate texture preview
- * retains a single captured source with Kyant blur/lens; API 31–32 use only
- * sparse chrome blur. Messages and nested badges do not sample any backdrop.
+ * Actual rounded refraction of the shared bounded texture, sampled as pixels
+ * before an ordinary canvas bitmap draw. No dynamic GPU shader or capture.
+ * Nested badges, messages and different windows retain only the shape finish.
  */
 @Composable
 fun Modifier.glassPanel(
@@ -232,37 +226,13 @@ fun Modifier.glassPanel(
 ): Modifier {
     val env = LocalGlass.current ?: return this
     val p = env.profile
-    val bd = env.backdrop
     val sameWindow = env.ambientView == null || LocalView.current.rootView === env.ambientView.rootView
-    val direct = opticalBackdrop && sameWindow && env.ambientViewport != null &&
-        p.mode == GlassRenderMode.REFRACTION && Build.VERSION.SDK_INT >= 33 && shape is CornerBasedShape
-    val captured = opticalBackdrop && sameWindow && liveBackdrop && bd != null && p.mode != GlassRenderMode.FROSTED
+    val optical = opticalBackdrop && sameWindow && env.ambientViewport != null &&
+        p.mode != GlassRenderMode.FROSTED && shape is CornerBasedShape
     val base = Modifier.clip(shape)
-    val refracted = when {
-        direct && shape is CornerBasedShape && Build.VERSION.SDK_INT >= 33 ->
-            base.opticalAmbientLens(env, shape, chrome = liveBackdrop)
-        captured && bd != null -> base.drawPlainBackdrop(
-            backdrop = bd,
-            shape = { shape },
-            effects = {
-                if (size != Size.Unspecified && size.width > 0f && size.height > 0f) {
-                    runCatching { blur(p.blurDp.dp.toPx()) }
-                    if (p.mode == GlassRenderMode.REFRACTION && shape is CornerBasedShape) {
-                        val height = minOf(p.lensHeightDp.dp.toPx(), size.minDimension * .30f)
-                        val amount = minOf(p.lensAmountDp.dp.toPx(), size.minDimension * .46f)
-                        // Captured preview remains a single-sample lens. Avoid
-                        // extra dispersion and transformed RenderNodes on OEM GPUs.
-                        runCatching { lens(height, amount, depthEffect = false, chromaticAberration = false) }
-                    }
-                }
-            },
-        )
-        else -> base
-    }
+    val refracted = if (optical && shape is CornerBasedShape) base.opticalAmbientLens(env, shape, chrome = liveBackdrop)
+        else base
     val renderer = refracted.glassFinish(env, shape, tint, surface = if (liveBackdrop) GlassSurface.CHROME else GlassSurface.CARD)
-    // The direct shaders and captured layers stay geometrically stable during
-    // touch and scroll. The spring animates the light only, not an offscreen
-    // graphics layer, to avoid allocating/transforming buffers on taps.
     return this.glassTouch(env, enabled = touchGlow, renderer = renderer)
 }
 
