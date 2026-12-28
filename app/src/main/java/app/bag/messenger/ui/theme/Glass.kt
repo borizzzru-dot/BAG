@@ -2,10 +2,8 @@ package app.bag.messenger.ui.theme
 
 import android.view.View
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -38,9 +36,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -74,141 +69,101 @@ private fun GlassEnv.frost(tint: Color?, surface: GlassSurface): Color {
     return c.copy(alpha = profile.surfaceAlpha(dark, surface))
 }
 
+/** Directional but quiet, shape-conforming rim using the proven Compose border pipeline. */
+private fun GlassEnv.rim() = Brush.linearGradient(
+    0f to Color.White.copy(alpha = if (dark) .78f else .86f),
+    .24f to Color(0xFFE8F7FF).copy(alpha = if (dark) .35f else .42f),
+    .50f to Color(0xFFD3E5F5).copy(alpha = .10f),
+    .76f to Color(0xFFD8ECFF).copy(alpha = if (dark) .18f else .24f),
+    1f to Color(if (dark) 0xFF9EC5EC else 0xFF5481AB).copy(alpha = if (dark) .44f else .36f),
+)
+
+private fun GlassEnv.innerSheen() = Brush.linearGradient(
+    0f to Color.White.copy(alpha = if (dark) .16f else .30f),
+    .45f to Color.Transparent,
+    .70f to Color.Transparent,
+    1f to Color(0xFFB9E7FF).copy(alpha = if (dark) .14f else .24f),
+)
+
 /**
- * Optical finish confined to the true outline. A broad, inward bevel and
- * direction-dependent glints replace the uniform white card border. The lens
- * runs before this layer; neither text nor icons enter the source.
- *
- * The light position is sampled only in the draw phase, never in composition
- * or the AGSL effect scope: a device tilt changes reflections, not refraction
- * buffers or layout. Soft mode remains entirely static.
+ * Shared glass finish: a restrained smoked contrast layer, broad highlights behind the
+ * content, and a narrow specular rim. Brushes are cached for each measured surface.
+ * No blur, texture allocation or continuous animation here.
  */
 private fun Modifier.glassFinish(
     env: GlassEnv,
     shape: Shape,
     tint: Color?,
     surface: GlassSurface,
-): Modifier = drawWithCache {
-    val base = env.frost(tint, surface)
-    val near = size.minDimension.coerceAtLeast(1f)
-    val outline = shape.createOutline(size, layoutDirection, this)
-    val contour = when (outline) {
-        is Outline.Rectangle -> Path().apply { addRect(outline.rect) }
-        is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
-        is Outline.Generic -> outline.path
-    }
-    val soft = env.profile.quality == GlassQuality.SOFT
-    val realistic = env.profile.quality == GlassQuality.REALISTIC
-    val edgeWidth = when {
-        surface == GlassSurface.MESSAGE -> 1.5.dp.toPx()
-        realistic -> 8.dp.toPx()
-        soft -> 2.dp.toPx()
-        else -> 5.dp.toPx()
-    }.coerceAtMost(near * .18f)
-    val glintWidth = if (realistic && surface != GlassSurface.MESSAGE) 2.3.dp.toPx() else 1.6.dp.toPx()
-    val specular = Brush.radialGradient(
-        listOf(
-            Color.White.copy(alpha = if (env.dark) .025f else .15f),
-            Color.White.copy(alpha = if (env.dark) .012f else .06f),
-            Color.Transparent,
-        ),
-        center = Offset(size.width * .08f, -size.height * .12f),
-        radius = maxOf(near * 1.2f, size.width * .45f),
-    )
-    val colored = Brush.radialGradient(
-        listOf(
-            lerp(env.accent, Color(0xFFB8E7FE), .35f).copy(alpha = if (env.dark) .025f else .055f),
-            Color.Transparent,
-        ),
-        center = Offset(size.width * .92f, size.height * 1.02f),
-        radius = maxOf(near, size.width * .32f),
-    )
-    val edgeTint = if (tint != null) lerp(env.accent, Color(0xFFDCEDFF), .55f) else Color(0xFFD8ECFF)
-    val opposite = if (env.dark) Color(0xFF9EC5EC) else Color(0xFF5481AB)
-    onDrawBehind {
-        drawRect(base)
-        drawRect(specular)
-        drawRect(colored)
-        // Keep the top/left and bottom/right highlights asymmetric; real
-        // reflection shifts when the device tilts. All strokes are clipped by
-        // the outer outline, so even the shadow-colored side stays inside.
-        val tilt = if (soft || surface == GlassSurface.MESSAGE) Offset.Zero else env.lightOffset?.value ?: Offset.Zero
-        val start = Offset(size.width * (.10f + tilt.x * .28f), size.height * (-.14f + tilt.y * .30f))
-        val end = Offset(size.width * (.86f - tilt.x * .18f), size.height * (1.10f - tilt.y * .20f))
-        val bevel = Brush.linearGradient(
-            0f to Color.White.copy(alpha = if (env.dark) .22f else .40f),
-            .22f to Color.White.copy(alpha = if (env.dark) .06f else .10f),
-            .50f to Color.Transparent,
-            .78f to Color.Transparent,
-            1f to opposite.copy(alpha = if (env.dark) .16f else .20f),
-            start = start, end = end,
+): Modifier = this
+    .drawWithCache {
+        val base = env.frost(tint, surface)
+        val near = size.minDimension.coerceAtLeast(1f)
+        val specular = Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (env.dark) 0.025f else 0.18f),
+                Color.White.copy(alpha = if (env.dark) 0.012f else 0.08f),
+                Color.Transparent,
+            ),
+            center = Offset(size.width * 0.10f, -size.height * 0.12f),
+            radius = maxOf(near * 1.45f, size.width * 0.56f),
         )
-        drawPath(contour, bevel, style = Stroke(width = edgeWidth))
-        val rim = Brush.linearGradient(
-            0f to Color.White.copy(alpha = if (env.dark) .78f else .86f),
-            .19f to Color.White.copy(alpha = if (env.dark) .32f else .42f),
-            .43f to edgeTint.copy(alpha = .09f),
-            .63f to edgeTint.copy(alpha = .06f),
-            .82f to edgeTint.copy(alpha = if (env.dark) .20f else .26f),
-            1f to opposite.copy(alpha = if (env.dark) .50f else .46f),
-            start = start, end = end,
+        val colored = Brush.radialGradient(
+            colors = listOf(
+                lerp(env.accent, Color(0xFFB8E7FE), 0.35f).copy(alpha = if (env.dark) 0.025f else 0.055f),
+                Color.Transparent,
+            ),
+            center = Offset(size.width * 0.94f, size.height * 1.02f),
+            radius = maxOf(near * 1.15f, size.width * 0.36f),
         )
-        drawPath(contour, rim, style = Stroke(width = glintWidth))
-    }
-}
-
-/**
- * Observe but do not consume pointer gestures. Only a tapped surface animates,
- * cancelling immediately as a drag begins. The spring changes the glint,
- * never layout, hit targets or an offscreen layer.
- */
-@Composable
-private fun Modifier.glassTouch(
-    env: GlassEnv,
-    enabled: Boolean,
-    renderer: Modifier,
-): Modifier {
-    if (!enabled || !env.touchGlow) return then(renderer)
-    val press = remember { mutableStateOf(false) }
-    val point = remember { mutableStateOf(Offset.Zero) }
-    val intensity = animateFloatAsState(
-        targetValue = if (press.value) 1f else 0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "glassPress",
-    )
-    val observed = this.pointerInput(Unit) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            point.value = down.position
-            press.value = true
-            try {
-                do {
-                    val ev = awaitPointerEvent(PointerEventPass.Final)
-                    val change = ev.changes.firstOrNull { it.id == down.id }
-                    if (change == null || !change.pressed || (change.position - down.position).getDistance() > 12.dp.toPx()) {
-                        press.value = false
-                    }
-                } while (ev.changes.any { it.pressed })
-            } finally {
-                press.value = false
-            }
+        onDrawBehind {
+            drawRect(base)
+            drawRect(specular)
+            drawRect(colored)
         }
     }
-    return observed.then(renderer).drawBehind {
-        val amount = intensity.value.coerceIn(0f, 1f)
-        if (amount <= .001f) return@drawBehind
-        val center = point.value
-        val radius = ((size.minDimension * .7f + amount * size.minDimension * .25f)
-            .coerceIn(22.dp.toPx(), 96.dp.toPx()))
-        val glow = lerp(env.accent, Color.White, if (env.dark) .28f else .50f)
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(glow.copy(alpha = amount * if (env.dark) .06f else .08f), Color.Transparent),
-                center = center, radius = radius,
-            ),
-            radius = radius, center = center,
-        )
-    }
+    .border(if (surface == GlassSurface.CHROME) 3.dp else 2.dp, env.innerSheen(), shape)
+    .border(if (surface == GlassSurface.CHROME) 1.15.dp else 0.8.dp, env.rim(), shape)
+
+/**
+ * Observe, but never consume, taps. The built-in click/ripple/scroll gestures work
+ * unchanged. No repeating animation: only the pressed surface redraws. Disable
+ * the glint as soon as the finger moves (e.g. a scroll).
+ */
+@Composable
+private fun Modifier.glassTouch(env: GlassEnv, enabled: Boolean, renderer: Modifier): Modifier {
+    if (!enabled || !env.touchGlow) return then(renderer)
+    val press = remember { mutableStateOf<Offset?>(null) }
+    return then(renderer)
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                press.value = down.position
+                try {
+                    do {
+                        val ev = awaitPointerEvent(PointerEventPass.Final)
+                        val change = ev.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed || (change.position - down.position).getDistance() > 12.dp.toPx()) {
+                            press.value = null
+                        }
+                    } while (ev.changes.any { it.pressed })
+                } finally {
+                    press.value = null
+                }
+            }
+        }
+        .drawBehind {
+            val point = press.value ?: return@drawBehind
+            val radius = (size.minDimension * 0.95f).coerceIn(22.dp.toPx(), 96.dp.toPx())
+            val glow = lerp(env.accent, Color.White, if (env.dark) 0.28f else 0.5f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(glow.copy(alpha = if (env.dark) 0.06f else 0.08f), Color.Transparent),
+                    center = point, radius = radius,
+                ),
+                radius = radius, center = point,
+            )
+        }
 }
 
 /**
