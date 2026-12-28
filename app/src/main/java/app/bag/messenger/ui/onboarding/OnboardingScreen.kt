@@ -2,7 +2,6 @@
 
 package app.bag.messenger.ui.onboarding
 
-import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,19 +35,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
-import app.bag.messenger.BuildConfig
-import app.bag.messenger.ui.common.LocalActions
+import app.bag.messenger.ui.settings.PermissionsSection
 import app.bag.messenger.ui.common.LocalRepo
 import app.bag.messenger.ui.logo.BagLogo
 import kotlinx.coroutines.launch
 
 private val ID_RE = Regex("^[a-z0-9_]{4,20}$")
 
-/** 3 коротких шага: приветствие → профиль → уведомления. Разрешения — только когда они нужны. */
+/** 3 коротких шага: приветствие → профиль → разрешения. Каждый доступ предоставляется по выбору пользователя. */
 @Composable
 fun OnboardingScreen(onFinished: () -> Unit) {
     val repo = LocalRepo.current
-    val actions = LocalActions.current
     val scope = rememberCoroutineScope()
     var step by remember { mutableIntStateOf(0) }
     var name by remember { mutableStateOf("") }
@@ -168,18 +165,13 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                     else -> {
                         Spacer(Modifier.height(48.dp))
                         BagLogo(size = 120.dp)
-                        Text("Не пропускайте сообщения", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp), textAlign = TextAlign.Center)
-                        Text(
-                            "Разрешите уведомления, чтобы видеть новые сообщения и звонки. Камера и микрофон будут запрошены только в момент звонка.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp),
-                        )
-                        Spacer(Modifier.height(32.dp))
-                        if (Build.VERSION.SDK_INT >= 33) {
-                            Button(onClick = { actions.requestNotifications(); step = 3 }, Modifier.fillMaxWidth().height(52.dp)) { Text("Разрешить") }
-                            OutlinedButton(onClick = { step = 3 }, Modifier.fillMaxWidth().padding(top = 8.dp).height(52.dp)) { Text("Позже") }
-                        } else {
-                            Button(onClick = { step = 3 }, Modifier.fillMaxWidth().height(52.dp)) { Text("Готово") }
-                        }
+                        Text("Разрешения BAG", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp), textAlign = TextAlign.Center)
+                        Text("Выберите, что разрешить сейчас. Все доступы необязательны и их можно изменить в настройках Android.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp, bottom = 16.dp))
+                        PermissionsSection()
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { step = 3 }, Modifier.fillMaxWidth().height(52.dp)) { Text("Продолжить") }
+                        TextButton(onClick = { step = 3 }, Modifier.fillMaxWidth()) { Text("Настрою позже") }
                     }
                 }
             }

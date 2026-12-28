@@ -89,6 +89,7 @@ private val sections = listOf(
     Section("account", "Аккаунт", Icons.Default.Person),
     Section("chats", "Настройка чатов", Icons.AutoMirrored.Filled.Chat),
     Section("privacy", "Конфиденциальность", Icons.Default.Lock),
+    Section("permissions", "Разрешения", Icons.Default.Lock),
     Section("notify", "Уведомления", Icons.Default.Notifications),
     Section("video", "Видео и звук в звонке", Icons.Default.Videocam),
     Section("data", "Данные и память", Icons.Default.Storage),
@@ -151,6 +152,7 @@ fun SettingsSectionScreen(section: String, onBack: () -> Unit, onEditProfile: ()
                 "account" -> AccountSection(onEditProfile)
                 "chats" -> ChatsSection()
                 "privacy" -> PrivacySection()
+                "permissions" -> PermissionsSection(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 "notify" -> NotifySection()
                 "video" -> VideoSection()
                 "data" -> DataSection()
