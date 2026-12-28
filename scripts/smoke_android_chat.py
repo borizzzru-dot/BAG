@@ -45,13 +45,26 @@ def find(label, timeout=25):
         time.sleep(0.8)
     raise AssertionError(f"UI did not show: {label}")
 
+def bounds(label):
+    return tuple(map(int, re.findall(r"\d+", find(label).attrib["bounds"])))
+
 def tap(label):
-    node = find(label)
-    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+    x1, y1, x2, y2 = bounds(label)
     shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+def hold(label, ms):
+    x1, y1, x2, y2 = bounds(label)
+    x, y = str((x1 + x2) // 2), str((y1 + y2) // 2)
+    shell("input", "swipe", x, y, x, y, str(ms))
 
 def back():
     shell("input", "keyevent", "4")
+
+def lock_recording(label):
+    x1, y1, x2, y2 = bounds(label)
+    x, y = (x1 + x2) // 2, (y1 + y2) // 2
+    # Slow upward swipe starts as a hold (250ms), then crosses the lock threshold.
+    shell("input", "swipe", str(x), str(y), str(x), str(max(60, y-300)), "3500")
 
 def tap_tab(label, current):
     try:
@@ -82,7 +95,14 @@ def main():
     now = int(time.time() * 1000)
     fake = {
         "profile": {"name": "Smoke User", "id": "smoke_user", "token": "local-only-not-a-secret"},
-        "contacts": [{"id": "smoke_peer", "name": "Smoke Peer"}],
+        "contacts": [{"id": "smoke_peer", "name": "Smoke Peer"},
+                     {"id": "smoke_alice", "name": "Story Alice"},
+                     {"id": "smoke_bob", "name": "Story Bob"}],
+        "stories": [
+            {"sid": "smoke_story_a1", "a": "smoke_alice", "text": "Alice first story", "c": 0, "t": now-5000},
+            {"sid": "smoke_story_b1", "a": "smoke_bob", "text": "Bob only story", "c": 1, "t": now-4000},
+            {"sid": "smoke_story_a2", "a": "smoke_alice", "text": "Alice second story", "c": 2, "t": now-1000}
+        ],
         "chats": [{"id": "smoke_peer", "t": now}],
         "messages": {"smoke_peer": [
             {"id": "test1", "me": False, "text": "Smoke incoming", "t": now-2000, "st": "DELIVERED"},
@@ -99,6 +119,9 @@ def main():
     actual = adb("exec-out", "run-as", PACKAGE, "cat", "files/bag_state.json")
     assert json.loads(actual) == fake, "synthetic fixture was not persisted"
     shell("am", "force-stop", PACKAGE)
+    # Synthetic camera/audio access on a disposable emulator only.
+    shell("pm", "grant", PACKAGE, "android.permission.CAMERA")
+    shell("pm", "grant", PACKAGE, "android.permission.RECORD_AUDIO")
     shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", "--es", "chat", "smoke_peer")
     try:
         find("Smoke incoming")
@@ -130,22 +153,95 @@ def main():
         find("GIF")
         capture("emoji")
         tap("Стикеры")
+        find("Кот")
         capture("stickers")
         back()
         # The real chat still works after dismissing both panels.
         find("Smoke outgoing")
         capture("chat-after-back")
+        # Real long press traverses the CameraX recorder into a confirmation state.
+        # Never send test media over the network, cancel the recording explicitly.
+        tap("Голосовое сообщение: нажать для смены режима")
+        hold("Видеокружок: нажать для смены режима", 5000)
+        find("Просмотр видеокружка", timeout=30)
+        capture("round-video-review")
+        tap("Отменить")
+        find("Smoke outgoing")
+        capture("round-video-cancelled")
+        lock_recording("Видеокружок: нажать для смены режима")
+        find("Запись закреплена")
+        find("Готово")
+        capture("round-video-locked")
+        tap("Отменить")
+        find("Smoke outgoing")
+        capture("round-video-locked-cancelled")
+        back()
+        tap("Меню")
+        tap("Статусы")
+        tap("Story Alice")
+        find("Alice first story")
+        capture("story-first")
+        find("Alice second story", timeout=20)
+        capture("story-second")
+        find("Bob only story", timeout=20)
+        capture("story-next-author")
+        find("Мой статус", timeout=20)
+        tap("Добавить статус")
+        find("Новая история")
+        find("Предпросмотр")
+        capture("story-editor")
+        back()
+        find("Мой статус")
         back()
         tap("Настройки")
         tap("Разрешения")
         find("Микрофон")
         find("Камера")
         capture("permissions")
+        back()
+        tap("Визуальная текстура")
+        tap("Применить Liquid Glass")
+        find("Реалистичный")
+        capture("glass-texture")
+        tap("Мягкий")
+        find("Мягкий")
+        capture("glass-soft")
+        tap("Реалистичный")
+        find("Реалистичный")
+        back()
+        tap("Чаты")
+        tap("Smoke Peer")
+        # Header, message and composer must all own non-overlapping viewport regions.
+        _, _, _, header_bottom = bounds("Smoke Peer")
+        _, msg_top, _, msg_bottom = bounds("Smoke outgoing")
+        _, composer_top, _, _ = bounds("Прикрепить")
+        assert header_bottom <= msg_top < msg_bottom <= composer_top, "chat overlaps glass chrome"
+        capture("glass-chat")
+        tap("Прикрепить")
+        find("Галерея")
+        capture("glass-attachments")
+        back()
+        back()
+        find("Smoke Peer")
+        capture("glass-chats")
+        tap("Контакты")
+        find("Пригласить друзей")
+        find("Smoke Peer")
+        capture("glass-contacts")
+        tap("Профиль")
+        find("Smoke User")
+        find("Ваши разделы")
+        capture("glass-profile")
+        tap("Звонки")
+        find("Звонков пока не было")
+        find("Пропущенные")
+        capture("glass-calls")
+        back()
     except Exception:
         capture("failure")
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "400"))
         raise
-    print("OK: synthetic chat, attachments, emoji sheets, navigation and permissions screen.")
+    print("OK: chat, attachments, stickers, round video cancellation, sequential stories, story editor, permissions and Liquid Glass geometry.")
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":

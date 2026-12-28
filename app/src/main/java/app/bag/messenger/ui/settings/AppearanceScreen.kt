@@ -12,6 +12,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,6 +45,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -69,6 +73,9 @@ import app.bag.messenger.ui.theme.customWallFile
 import app.bag.messenger.ui.theme.resolveTheme
 import app.bag.messenger.ui.theme.skinFor
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Accents = listOf("theme", "#FF7A45", "#3390EC", "#8B5CF6", "#22A06B", "#E8497A", "#E0A800")
 private const val BASE_SP = 16f
@@ -84,13 +91,29 @@ fun AppearanceSection() {
     val systemDark = isSystemInDarkTheme()
     val (effective, isDark) = resolveTheme(s, systemDark, java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY).let { it >= 21 || it < 7 })
     var wallRev by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) runCatching {
-            ctx.contentResolver.openInputStream(uri)?.use { input -> customWallFile(ctx).outputStream().use { input.copyTo(it) } }
-            wallRev++
-            repo.updateSettings { it.copy(wall = "custom") }
-        }.onFailure { actions.toast("Не удалось загрузить картинку") }
+        if (uri != null) scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                    val sample = app.bag.messenger.data.BoundedImages.sampleSize(bounds.outWidth, bounds.outHeight, 1600)
+                        ?: error("Слишком большое изображение")
+                    val image = ctx.contentResolver.openInputStream(uri)?.use {
+                        android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                    } ?: error("Не удалось прочитать фото")
+                    try {
+                        val output = java.io.ByteArrayOutputStream()
+                        check(image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, output))
+                        app.bag.messenger.crypto.KeyVault.atomicWrite(android.util.AtomicFile(customWallFile(ctx)), output.toByteArray())
+                    } finally { image.recycle() }
+                }
+                wallRev++
+                repo.updateSettings { it.copy(wall = "custom") }
+            }.onFailure { actions.toast("Не удалось загрузить картинку") }
+        }
     }
 
     // ---- размер текста + предпросмотр
@@ -157,8 +180,10 @@ fun AppearanceSection() {
         Skins.forEach { add(ThemeEntry(it.key, it.title, it, null)) }
         Palettes.filter { it.key != "dynamic" }.forEach { add(ThemeEntry(it.key, it.title, null, it.swatch)) }
     }
-    Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        cards.chunked(3).forEach { row ->
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+      val columns = if (maxWidth < 330.dp || LocalDensity.current.fontScale > 1.25f) 2 else 3
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        cards.chunked(columns).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 row.forEach { e ->
                     Box(Modifier.weight(1f)) {
@@ -172,9 +197,10 @@ fun AppearanceSection() {
                         }
                     }
                 }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+      }
     }
     if (skinFor(s.palette) == null) {
         Header("Режим")
@@ -184,10 +210,10 @@ fun AppearanceSection() {
             }
         }
     }
-    if (s.palette == "glass") Text(
-        "Liquid Glass: плавающие панели (нижняя панель, поле ввода в чате) размывают фон под собой, на светящемся градиентном фоне.",
-        Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    if (s.palette == "glass") {
+        Header("Визуальная текстура Liquid Glass")
+        GlassVisualTextureOptions(s) { change -> repo.updateSettings(change) }
+    }
 
     SwitchRow("Смена темы ночью", "С 21:00 до 07:00 включается ночная тема, днём — дневная. Выбранные вами светлая и тёмная темы запоминаются.", s.autoNight) { v ->
         repo.updateSettings { it.copy(autoNight = v) }
@@ -220,7 +246,7 @@ private class ThemeEntry(val key: String, val title: String, val skin: app.bag.m
 @Composable
 private fun TileButton(text: String, modifier: Modifier, onClick: () -> Unit) {
     Box(
-        modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick).padding(vertical = 14.dp),
+        modifier.heightIn(min = 52.dp).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium) }
 }

@@ -98,8 +98,7 @@ fun PermissionsSection(modifier: Modifier = Modifier) {
 
 @Composable
 private fun PermissionCard(title: String, explanation: String, status: String, action: String?, onRequest: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer) {
+    SettingsTile(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(explanation, style = MaterialTheme.typography.bodyMedium)

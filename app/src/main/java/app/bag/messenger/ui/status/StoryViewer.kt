@@ -14,11 +14,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -44,6 +46,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
@@ -54,6 +59,9 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,8 +78,11 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -87,6 +98,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +109,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import app.bag.messenger.data.Story
 import app.bag.messenger.data.StoryComment
 import app.bag.messenger.ui.common.Avatar
@@ -106,9 +127,8 @@ import app.bag.messenger.ui.common.listTime
 internal val StoryEmoji = listOf("❤", "👍", "🔥", "😂", "😮", "😢")
 
 private val HeartRed = Color(0xFFFF4D6D)
+private data class LoadedStoryImage(val bitmap: androidx.compose.ui.graphics.ImageBitmap?, val loading: Boolean)
 
-/** Длительность показа одного статуса: короткий текст — 5 секунд, длинный — дольше. */
-internal fun storyDurationMs(text: String): Int = (4000 + text.length * 45).coerceIn(5000, 12000)
 
 /**
  * Просмотр статусов. Тап справа/слева — дальше/назад, удержание — пауза, свайп вниз — закрыть,
@@ -117,38 +137,88 @@ internal fun storyDurationMs(text: String): Int = (4000 + text.length * 45).coer
  */
 @Composable
 internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: () -> Unit, onOpenChat: (String) -> Unit) {
-    if (groups.isEmpty() || groups.any { it.isEmpty() }) { LaunchedEffect(Unit) { onClose() }; return }
     val repo = LocalRepo.current
     val actions = LocalActions.current
     val ctx = LocalContext.current
     val clip = LocalClipboardManager.current
     val focus = LocalFocusManager.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val state by repo.state.collectAsStateWithLifecycle()
-    var gi by remember { mutableIntStateOf(startGroup.coerceIn(0, groups.lastIndex)) }
-    var index by remember { mutableIntStateOf(0) }
-    var pressed by remember { mutableStateOf(false) }
-    var sheet by remember { mutableStateOf<String?>(null) }   // comments | views | share
-    var menu by remember { mutableStateOf(false) }
-    var emojiMenu by remember { mutableStateOf(false) }
-    var replyFocus by remember { mutableStateOf(false) }
-    var reply by remember { mutableStateOf("") }
-
-    val stories = groups[gi.coerceIn(0, groups.lastIndex)]
-    val st = stories[index.coerceIn(0, stories.lastIndex)]
+    val deck = remember(groups) { StoryDeck(groups.mapNotNull { it.firstOrNull()?.authorId }) }
+    val initial = remember(groups, startGroup) {
+        groups.drop(startGroup.coerceAtLeast(0)).firstOrNull { it.isNotEmpty() }?.firstOrNull()?.cursor()
+    }
+    var cursor by remember(initial) { mutableStateOf(initial) }
+    var closing by remember { mutableStateOf(false) }
+    val close: () -> Unit = { if (!closing) { closing = true; onClose() } }
+    val now by rememberStoryClock()
+    val live = remember(state.stories, state.storyHidden, state.profile?.id, now) {
+        activeStories(state.stories, now).filter { it.authorId == state.profile?.id || it.authorId !in state.storyHidden }
+    }
+    val selection = cursor?.let { deck.resolve(it, live) }
+    LaunchedEffect(selection?.story?.sid, selection?.story?.authorId) {
+        if (selection == null) close() else cursor = selection.story.cursor()
+    }
+    if (closing || selection == null) return
+    val stories = selection.cards
+    val index = selection.index
+    val st = selection.story
     val mine = st.authorId == repo.myId
-    val bmp = remember(st.sid) { decodeStoryImage(st.img) }
-    val progress = remember(gi, index) { Animatable(0f) }
+    val storyKey = st.authorId to st.sid
+    var pressed by remember(storyKey) { mutableStateOf(false) }
+    var paused by remember(storyKey) { mutableStateOf(false) }
+    var sheet by remember(storyKey) { mutableStateOf<String?>(null) }
+    var menu by remember(storyKey) { mutableStateOf(false) }
+    var emojiMenu by remember(storyKey) { mutableStateOf(false) }
+    var replyFocus by remember(storyKey) { mutableStateOf(false) }
+    var reply by remember(storyKey) { mutableStateOf("") }
+    var confirmDelete by remember(storyKey) { mutableStateOf(false) }
+    val image by key(storyKey, st.img) {
+        produceState(LoadedStoryImage(null, st.img != null)) {
+            val loaded = withContext(Dispatchers.IO) { decodeStoryImage(st.img) }
+            value = LoadedStoryImage(loaded, false)
+        }
+    }
+    val bmp = image.bitmap
+    val progress = remember(storyKey) { Animatable(0f) }
     val commentCount = state.storyComments.count { it.sid == st.sid }
     val stat = state.storyStats[st.sid]
     val myReact = state.storyMyReact[st.sid]
-    val hold = pressed || sheet != null || menu || emojiMenu || replyFocus
+    val pendingStory = mine && state.pendingOps.any { it.type == "status" && it.targetId == st.sid }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var foreground by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ -> foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val hold = pressed || paused || !foreground || image.loading || sheet != null || menu || emojiMenu || replyFocus || confirmDelete
+    val latestLive by rememberUpdatedState(live)
     fun nm(id: String): String = if (id == repo.myId) state.profile?.name.orEmpty() else repo.nameOf(id)
+    fun navigate(to: StoryCursor?) {
+        if (to != null) {
+            focus.clearFocus()
+            cursor = to
+        }
+    }
+    fun next() {
+        val next = deck.next(st.cursor(), latestLive)
+        if (next == null) close() else navigate(next)
+    }
+    fun prev() = navigate(deck.previous(st.cursor(), latestLive))
+    fun swipe(direction: Int) {
+        val to = deck.switchAuthor(st.cursor(), direction, latestLive)
+        if (to != null) navigate(to) else if (direction > 0) close()
+    }
+    val latestNext by rememberUpdatedState<() -> Unit>({ next() })
+    val latestPrev by rememberUpdatedState<() -> Unit>({ prev() })
+    val latestSwipe by rememberUpdatedState<(Int) -> Unit>({ swipe(it) })
+    val latestClose by rememberUpdatedState(close)
 
-    fun next() { if (index < stories.lastIndex) index++ else if (gi < groups.lastIndex) { gi++; index = 0 } else onClose() }
-    fun prev() { if (index > 0) index-- else if (gi > 0) { gi--; index = groups[gi].lastIndex } }
-
-    LaunchedEffect(st.sid) { repo.markStorySeen(st) }
-    LaunchedEffect(gi, index, hold) {
+    LaunchedEffect(storyKey, foreground, image.loading) {
+        if (foreground && !image.loading) repo.markStorySeen(st)
+    }
+    LaunchedEffect(storyKey, hold) {
         if (!hold) {
             val total = storyDurationMs(st.text)
             progress.animateTo(1f, tween(((1f - progress.value) * total).toInt().coerceAtLeast(1), easing = LinearEasing))
@@ -156,36 +226,14 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
         }
     }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Column(
             Modifier.fillMaxSize()
-                .background(if (bmp != null) Brush.linearGradient(listOf(Color.Black, Color.Black)) else Brush.linearGradient(StoryColors[st.color.coerceIn(0, StoryColors.lastIndex)].toList()))
-                .pointerInput(gi, index) {
-                    detectTapGestures(
-                        onPress = { pressed = true; tryAwaitRelease(); pressed = false },
-                        onTap = { o -> if (o.x < size.width / 3) prev() else next() },
-                    )
-                }
-                .pointerInput(Unit) {
-                    var dy = 0f
-                    detectVerticalDragGestures(onDragStart = { dy = 0f }, onDragEnd = { if (dy > 200f) onClose() }, onDragCancel = { dy = 0f }, onVerticalDrag = { _, d -> dy += d })
-                }
-                .pointerInput(gi) {
-                    var dx = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { dx = 0f },
-                        onDragEnd = { if (dx < -120f && gi < groups.lastIndex) { gi++; index = 0 } else if (dx > 120f && gi > 0) { gi--; index = 0 } },
-                        onDragCancel = { dx = 0f },
-                        onHorizontalDrag = { _, d -> dx += d },
-                    )
-                },
-            contentAlignment = Alignment.Center,
+                .background(if (st.img != null) Brush.linearGradient(listOf(Color.Black, Color(0xFF18171D))) else Brush.linearGradient(StoryColors[st.color.coerceIn(0, StoryColors.lastIndex)].toList()))
+                .statusBarsPadding().navigationBarsPadding().imePadding()
         ) {
-            if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            else Text(st.text, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.padding(32.dp))
-
             // ---- шапка: полоски прогресса, автор, источник репоста, меню ----
-            Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     stories.forEachIndexed { i, _ ->
                         LinearProgressIndicator(
@@ -205,41 +253,103 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
                                 Icon(Icons.Default.Repeat, null, Modifier.size(15.dp), tint = Color.White.copy(alpha = 0.85f))
                                 Spacer(Modifier.width(4.dp))
                                 Text(nm(src) + " · " + listTime(st.repostTime), color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            } else Text(listTime(st.time), color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+                            } else Text((if (pendingStory) "Ожидает отправки" else listTime(st.time)) + " · ${index + 1}/${stories.size}", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                    IconButton({ paused = !paused }) { Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (paused) "Продолжить просмотр" else "Пауза", tint = Color.White) }
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню", tint = Color.White) }
                         DropdownMenu(menu, { menu = false }) {
+                            if (st.text.isNotBlank()) DropdownMenuItem({ Text("Читать текст полностью") }, { menu = false; sheet = "text" })
                             if (st.text.isNotBlank()) DropdownMenuItem({ Text("Копировать текст") }, { menu = false; clip.setText(AnnotatedString(st.text)); actions.toast("Текст скопирован") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) })
                             if (st.img != null) DropdownMenuItem({ Text("Сохранить фото") }, {
                                 menu = false
-                                val ok = repo.storyPhotoBytes(st)?.let { savePhotoToGallery(ctx, it) } ?: false
-                                actions.toast(if (ok) "Фото сохранено в галерею" else "Не удалось сохранить фото")
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) { repo.storyPhotoBytes(st)?.let { savePhotoToGallery(ctx, it) } ?: false }
+                                    actions.toast(if (ok) "Фото сохранено в галерею" else "Не удалось сохранить фото")
+                                }
                             }, leadingIcon = { Icon(Icons.Default.Download, null) })
                             DropdownMenuItem({ Text("Переслать…") }, { menu = false; sheet = "share" }, leadingIcon = { Icon(Icons.Default.Share, null) })
                             if (!mine) {
-                                DropdownMenuItem({ Text("Опубликовать у себя") }, { menu = false; repo.repostStory(st); actions.toast("Статус опубликован у вас") }, leadingIcon = { Icon(Icons.Default.Repeat, null) })
+                                DropdownMenuItem({ Text("Опубликовать у себя") }, { menu = false; scope.launch { val ok = repo.repostStory(st); actions.toast(if (ok) "Статус добавлен в ваши истории" else "Не удалось опубликовать: проверьте лимит и аудиторию") } }, leadingIcon = { Icon(Icons.Default.Repeat, null) })
                                 DropdownMenuItem({ Text("Открыть чат") }, { menu = false; onOpenChat(st.authorId) }, leadingIcon = { Icon(Icons.Outlined.ChatBubbleOutline, null) })
                                 DropdownMenuItem({ Text("Скрыть статусы контакта") }, {
                                     menu = false; repo.hideStoryAuthor(st.authorId, true)
-                                    actions.toast("Статусы скрыты. Вернуть их можно в разделе «Статусы»"); onClose()
+                                    actions.toast("Статусы скрыты. Вернуть их можно в разделе «Статусы»"); next()
                                 }, leadingIcon = { Icon(Icons.Default.VisibilityOff, null) })
-                            } else DropdownMenuItem({ Text("Удалить статус", color = MaterialTheme.colorScheme.error) }, { menu = false; repo.deleteStory(st.sid); onClose() },
+                            } else DropdownMenuItem({ Text("Удалить статус", color = MaterialTheme.colorScheme.error) }, { menu = false; confirmDelete = true },
                                 leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) })
                         }
+                    }
+                    IconButton(close) { Icon(Icons.Default.Close, "Закрыть истории", tint = Color.White) }
+                }
+            }
+
+            // Gesture surface is separate from the header/reply controls. Hold never triggers
+            // a tap on release; swipes switch authors instead of accidentally skipping a card.
+            BoxWithConstraints(
+                Modifier.weight(1f).fillMaxWidth().semantics {
+                    customActions = listOf(
+                        CustomAccessibilityAction("Предыдущая история") { latestPrev(); true },
+                        CustomAccessibilityAction("Следующая история") { latestNext(); true },
+                        CustomAccessibilityAction("Следующий автор") { latestSwipe(1); true }
+                    )
+                }.pointerInput(storyKey) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = true)
+                        val start = down.position
+                        var last = down.position
+                        var endTime = down.uptimeMillis
+                        var cancelled = false
+                        pressed = true
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.changes.count { it.pressed } > 1) cancelled = true
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null) { cancelled = true; break }
+                                last = change.position
+                                endTime = change.uptimeMillis
+                                if (change.isConsumed) cancelled = true
+                                if (!change.pressed) { change.consume(); break }
+                                if ((last - start).getDistance() > viewConfiguration.touchSlop) change.consume()
+                            }
+                        } finally { pressed = false }
+                        if (!cancelled) {
+                            val dx = last.x - start.x
+                            val dy = last.y - start.y
+                            val horizontal = maxOf(56.dp.toPx(), viewConfiguration.touchSlop * 2)
+                            val vertical = maxOf(80.dp.toPx(), viewConfiguration.touchSlop * 2)
+                            when {
+                                abs(dx) >= horizontal && abs(dx) > abs(dy) -> latestSwipe(if (dx < 0) 1 else -1)
+                                dy >= vertical && abs(dy) > abs(dx) -> latestClose()
+                                (last - start).getDistance() <= viewConfiguration.touchSlop && endTime - down.uptimeMillis < 350 ->
+                                    if (start.x < size.width / 3f) latestPrev() else latestNext()
+                            }
+                        }
+                    }
+                },
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    image.loading -> CircularProgressIndicator(color = Color.White)
+                    bmp != null -> Image(bmp, "Фото истории", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    else -> {
+                        val font = storyTextSize(st.text.length, maxHeight.value, maxWidth.value)
+                        Text(st.text.ifBlank { "Не удалось загрузить фото" }, color = Color.White, fontSize = font.sp,
+                            fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp))
                     }
                 }
             }
 
             // ---- низ: подпись, источник репоста, комментарии, ответ / просмотры ----
             Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (bmp != null && st.text.isNotBlank()) Text(
-                    st.text, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(12.dp)).padding(12.dp, 8.dp),
+                if (st.img != null && st.text.isNotBlank()) Text(
+                    st.text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(12.dp)).clickable { sheet = "text" }.padding(12.dp, 8.dp),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     st.repostFrom?.let { src ->
@@ -314,7 +424,15 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
         }
     }
 
+    if (confirmDelete) app.bag.messenger.ui.common.ConfirmDialog(
+        "Удалить историю?", "Она исчезнет из вашей ленты и лент пользователей после синхронизации.",
+        "Удалить", { repo.deleteStory(st.sid) }, { confirmDelete = false }
+    )
+
     when (sheet) {
+        "text" -> AlertDialog(onDismissRequest = { sheet = null }, title = { Text("Текст истории") },
+            text = { Text(st.text, Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton({ sheet = null }) { Text("Закрыть") } })
         "comments" -> CommentsSheet(st) { sheet = null }
         "views" -> ViewsSheet(st) { sheet = null }
         "share" -> ShareSheet(st, { sheet = null }) { sheet = null; actions.toast("Статус отправлен") }
@@ -415,7 +533,7 @@ private fun ViewsSheet(st: Story, onDismiss: () -> Unit) {
 private fun ShareSheet(st: Story, onDismiss: () -> Unit, onSent: () -> Unit) {
     val repo = LocalRepo.current
     val state by repo.state.collectAsStateWithLifecycle()
-    val targets = (state.chats.map { it.id } + state.contacts.map { it.id }).distinct()
+    val targets = (state.chats.map { it.id } + state.contacts.map { it.id }).distinct().filterNot { it in state.departedGroups }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Text("Переслать в…", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         LazyColumn(Modifier.heightIn(max = 440.dp).navigationBarsPadding()) {
@@ -435,8 +553,19 @@ internal fun savePhotoToGallery(ctx: Context, bytes: ByteArray): Boolean = runCa
     val v = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, "BAG_status_${System.currentTimeMillis()}.jpg")
         put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-        if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BAG")
+        if (Build.VERSION.SDK_INT >= 29) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BAG")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
     }
     val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return@runCatching false
-    ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+    var success = false
+    try {
+        ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return@runCatching false
+        if (Build.VERSION.SDK_INT >= 29) ctx.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+        success = true
+        true
+    } finally {
+        if (!success) runCatching { ctx.contentResolver.delete(uri, null, null) }
+    }
 }.getOrDefault(false)

@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package app.bag.messenger.ui.chat
 
@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,6 +79,9 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -269,18 +274,37 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     // ---- запись голоса и видеокружков (по удержанию кнопки) ----
     val calls = LocalCalls.current
     val groupCalls = app.bag.messenger.ui.common.LocalGroupCalls.current
-    val voiceRec = remember { VoiceRecorder(ctx) }
-    var recMode by remember { mutableStateOf<String?>(null) }
+    val voiceRec = remember(peerId) { VoiceRecorder(ctx) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val activeCall by calls.session.collectAsStateWithLifecycle()
+    val activeGroupCall by groupCalls.session.collectAsStateWithLifecycle()
+    var recMode by remember(peerId) { mutableStateOf<String?>(null) }
     var recSec by remember { mutableIntStateOf(0) }
     var recordingPaused by remember { mutableStateOf(false) }
     var dragDx by remember { mutableFloatStateOf(0f) }
-    var vctl by remember { mutableStateOf<VideoNoteController?>(null) }
+    var vctl by remember(peerId) { mutableStateOf<VideoNoteController?>(null) }
     val cancelPx = with(LocalDensity.current) { 90.dp.toPx() }
     val permLauncher = rememberLauncherForActivityResult(RequestMultiplePermissions()) { granted ->
         actions.toast(if (granted.values.all { it }) "Доступ разрешён — повторите действие для записи" else "Без разрешения запись невозможна")
     }
     fun has(p: String) = ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED
-    DisposableEffect(Unit) { onDispose { voiceRec.stop(true); vctl?.stop(true) } }
+    DisposableEffect(peerId) {
+        onDispose { voiceRec.stop(true); vctl?.cancel() }
+    }
+    DisposableEffect(lifecycleOwner, peerId) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                // Backgrounding or leaving the screen cancels unfinished capture.
+                if (recMode != null) {
+                    voiceRec.stop(true)
+                    vctl?.cancel()
+                    vctl = null; recMode = null; recordingPaused = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(recMode) {
         if (recMode == null || recMode == "video") recSec = 0
         while (recMode == "voice" || recMode == "voiceLocked") {
@@ -293,13 +317,78 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         }
     }
     val sendRecorded: (java.io.File, String) -> Unit = { f, kind ->
-        sendAsync { repo.sendRecorded(peerId, f, kind) }
+        val job = scope.launch {
+            val ok = withContext(Dispatchers.IO) { repo.sendRecorded(peerId, f, kind) }
+            if (!ok) actions.toast("Не удалось отправить запись: проверьте размер и доступность файла")
+        }
+        // Also removes a draft if the screen is disposed before IO starts.
+        job.invokeOnCompletion { if (f.exists()) f.delete() }
     }
     fun finishVoice(cancel: Boolean) {
         val result = voiceRec.stop(cancel)
         recMode = null; recordingPaused = false; dragDx = 0f
         if (result != null) sendRecorded(result.first, "voice")
         else if (!cancel) actions.toast("Запись слишком короткая или недоступна")
+    }
+    fun cancelRoundVideo() {
+        val c = vctl
+        recMode = null; vctl = null; dragDx = 0f
+        c?.cancel()
+    }
+    fun reviewRoundVideo() {
+        val c = vctl ?: return
+        if (c.phase == RoundVideoPhase.CAPTURING) {
+            recMode = "videoStopping"
+            c.review()
+        }
+    }
+    fun sendRoundVideo() {
+        val c = vctl ?: return
+        val file = c.takeForSend()
+        if (file == null) { actions.toast("Видеокружок ещё не готов"); return }
+        recMode = null; vctl = null; dragDx = 0f
+        sendRecorded(file, "vnote")
+    }
+    fun startRoundVideo(locked: Boolean): Boolean {
+        if (recMode != null || vctl != null) return false
+        if (calls.session.value != null || groupCalls.session.value != null) {
+            actions.toast("Нельзя записывать во время звонка")
+            return false
+        }
+        if (!has(Manifest.permission.RECORD_AUDIO) || !has(Manifest.permission.CAMERA)) {
+            permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA))
+            return false
+        }
+        keyboard?.hide(); focusManager.clearFocus()
+        dragDx = 0f
+        recordVideo = true
+        vctl = VideoNoteController(ctx)
+        recMode = if (locked) "videoLocked" else "video"
+        return true
+    }
+    val round = vctl
+    LaunchedEffect(round, round?.phase) {
+        val c = round ?: return@LaunchedEffect
+        if (vctl !== c) return@LaunchedEffect
+        when (c.phase) {
+            RoundVideoPhase.CAPTURING -> Unit
+            RoundVideoPhase.FINISHING -> recMode = "videoStopping"
+            RoundVideoPhase.READY -> recMode = "videoReview"
+            RoundVideoPhase.CANCELLED -> {
+                c.error?.let { actions.toast(it) }
+                vctl = null; recMode = null; dragDx = 0f
+            }
+            RoundVideoPhase.SENT -> Unit
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = recMode != null) {
+        if (vctl != null) cancelRoundVideo() else finishVoice(true)
+    }
+    LaunchedEffect(activeCall != null, activeGroupCall != null) {
+        if (recMode != null && (activeCall != null || activeGroupCall != null)) {
+            if (vctl != null) cancelRoundVideo() else finishVoice(true)
+            actions.toast("Запись отменена: начался звонок")
+        }
     }
     fun startLockedVoice() {
         when {
@@ -320,15 +409,25 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             }.onFailure { actions.toast("Не удалось прочитать контакт") }
         }
     }
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) { attach = false; sendAsync { repo.sendPhoto(peerId, uri) } }
+    fun sendPicked(uris: List<android.net.Uri>, kind: String) {
+        if (uris.isEmpty()) return
+        attach = false
+        scope.launch {
+            var sent = 0
+            val chosen = uris.distinct().take(10)
+            for (uri in chosen) {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { if (kind == "photo") repo.sendPhoto(peerId, uri) else repo.sendFile(peerId, uri, kind) }.getOrDefault(false)
+                }
+                if (ok) sent++
+            }
+            if (sent != chosen.size) actions.toast("Отправлено $sent из ${chosen.size}: проверьте доступность и размер файлов")
+            if (uris.size > 10) actions.toast("За один раз отправляются не более 10 файлов")
+        }
     }
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { attach = false; sendAsync { repo.sendFile(peerId, uri, "file") } }
-    }
-    val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { attach = false; sendAsync { repo.sendFile(peerId, uri, "music") } }
-    }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris -> sendPicked(uris, "photo") }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendPicked(uris, "file") }
+    val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendPicked(uris, "music") }
     val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { mediaPicker = false; sendAsync { repo.sendFile(peerId, uri, "file") } }
     }
@@ -372,9 +471,10 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 },
             ) else GardenChatHeader(
                 garden = garden,
-                navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+                actionsVisible = recMode == null,
+                navigationIcon = { IconButton({ if (vctl != null) cancelRoundVideo() else if (recMode != null) finishVoice(true) else onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                 title = {
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !self) { if (isGroup) groupInfo = true else onOpenProfile(peerId) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !self && recMode == null) { if (isGroup) groupInfo = true else onOpenProfile(peerId) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Avatar(name, peerId, if (garden) 36.dp else 40.dp)
                         Column {
                             Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
@@ -382,43 +482,39 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                 val tp = peerId in typing
                                 Text(
                                     if (tp) "${repo.typingWho[peerId] ?: "Кто-то"} печатает…" else "${chat?.members?.size ?: 0} участн.",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     color = if (tp) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             else if (!self) Text(
                                 when { peerId in typing -> "печатает…"; peerId in online -> "в сети"; else -> "не в сети" },
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 color = if (peerId in typing || peerId in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
                 },
                 actions = {
-                    if (self && !garden) {
-                        IconButton({ searching = true }) { Icon(Icons.Default.Search, "Поиск") }
-                        IconButton({ savedPanel = true }) { Icon(Icons.Outlined.ViewSidebar, "Разделы избранного") }
-                    }
-                    if (!self && !isGroup && webrtc) {
+                    if (!self && !isGroup && webrtc && recMode == null) {
                         IconButton({ actions.startCall(peerId, false) }) { Icon(Icons.Default.Call, "Звонок") }
-                        if (!garden) IconButton({ actions.startCall(peerId, true) }) { Icon(Icons.Default.Videocam, "Видеозвонок") }
+                        // Video call remains available in the overflow menu, leaving room for the contact name.
                     }
-                    if (isGroup && !departed && webrtc) {
+                    if (isGroup && !departed && webrtc && recMode == null) {
                         val others = chat?.members.orEmpty().filter { it != repo.myId }
                         if (others.isNotEmpty()) {
                             IconButton({ if (others.size < GROUP_MAX) actions.startGroupCall(others, false) else gcPick = false }) { Icon(Icons.Default.Call, "Групповой звонок") }
-                            if (!garden) IconButton({ if (others.size < GROUP_MAX) actions.startGroupCall(others, true) else gcPick = true }) { Icon(Icons.Default.Videocam, "Групповой видеозвонок") }
+                            // Group video call is in the overflow menu.
                         }
                     }
-                    Box {
+                    if (recMode == null) Box {
                         IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
                         DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                            if (garden && !self && !isGroup && webrtc) DropdownMenuItem({ Text("Видеозвонок") }, { menu = false; actions.startCall(peerId, true) }, leadingIcon = { Icon(Icons.Default.Videocam, null) })
-                            if (garden && isGroup && !departed && webrtc) {
+                            if (!self && !isGroup && webrtc) DropdownMenuItem({ Text("Видеозвонок") }, { menu = false; actions.startCall(peerId, true) }, leadingIcon = { Icon(Icons.Default.Videocam, null) })
+                            if (isGroup && !departed && webrtc) {
                                 val others = chat?.members.orEmpty().filter { it != repo.myId }
                                 if (others.isNotEmpty()) DropdownMenuItem({ Text("Групповой видеозвонок") }, { menu = false; if (others.size < GROUP_MAX) actions.startGroupCall(others, true) else gcPick = true }, leadingIcon = { Icon(Icons.Default.Videocam, null) })
                             }
-                            if (garden && self) DropdownMenuItem({ Text("Разделы избранного") }, { menu = false; savedPanel = true })
+                            if (self) DropdownMenuItem({ Text("Разделы избранного") }, { menu = false; savedPanel = true })
                             DropdownMenuItem(
                                 { Text("Уведомления") },
                                 { menu = false; dialog = "notify" },
@@ -443,11 +539,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 Text("Вы покинули группу. История доступна для чтения.", Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else Column(
                 Modifier.imePadding().navigationBarsPadding().then(
-                    when {
-                        glassOn -> Modifier.padding(horizontal = 8.dp, vertical = 4.dp).glassPanel(RoundedCornerShape(30.dp))
-                        garden -> Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
-                        else -> Modifier.background(MaterialTheme.colorScheme.surface)
-                    }
+                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             ) {
                 editing?.let { e ->
@@ -481,7 +573,50 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         TextButton({ repo.acceptNewKey(c.id) }) { Text("Принять") }
                     }
                 }
-                if (recMode == "voiceLocked") Surface(
+                if (recordVideo && recMode == null && text.isBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Videocam, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
+                            Text("Видеокружок", Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            TextButton({ startRoundVideo(true) }) {
+                                Icon(Icons.Default.Lock, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Записать без удержания", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+                if (vctl != null && recMode != "video") {
+                    val c = vctl
+                    val phase = c?.phase
+                    Surface(shape = RoundedCornerShape(30.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shadowElevation = if (garden) 3.dp else 1.dp, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Videocam, null, tint = if (phase == RoundVideoPhase.CAPTURING) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                                Text(durationText(c?.seconds?.intValue ?: 0), Modifier.padding(start = 8.dp), fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.weight(1f))
+                                if (phase == RoundVideoPhase.CAPTURING) Icon(Icons.Default.Lock, "Запись закреплена", modifier = Modifier.padding(end = 5.dp).size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(when (phase) {
+                                    RoundVideoPhase.READY -> "Просмотр видеокружка"
+                                    RoundVideoPhase.FINISHING -> "Сохраняю запись…"
+                                    else -> "Запись закреплена"
+                                }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                TextButton(::cancelRoundVideo) { Icon(Icons.Default.Close, null, Modifier.size(20.dp)); Spacer(Modifier.width(5.dp)); Text("Отменить", color = MaterialTheme.colorScheme.error) }
+                                when (phase) {
+                                    RoundVideoPhase.READY -> Button(::sendRoundVideo) { Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(19.dp)); Spacer(Modifier.width(7.dp)); Text("Отправить") }
+                                    RoundVideoPhase.CAPTURING -> Button(::reviewRoundVideo) { Text("Готово") }
+                                    else -> CircularProgressIndicator(Modifier.size(26.dp).padding(2.dp), strokeWidth = 2.dp)
+                                }
+                            }
+                        }
+                    }
+                } else if (recMode == "voiceLocked") Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.surface, shadowElevation = if (garden) 2.dp else 0.dp,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
@@ -505,17 +640,17 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         }
                     }
                 } else Row(
-                    Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = if (garden) 0.dp else 8.dp, vertical = 5.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(vertical = 4.dp),
                     verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(32.dp),
-                        color = if (garden) MaterialTheme.colorScheme.surface.copy(alpha = .96f) else MaterialTheme.colorScheme.surfaceVariant,
-                        shadowElevation = if (garden) 2.dp else 0.dp,
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(34.dp),
+                        color = if (glassOn) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .98f),
+                        shadowElevation = if (glassOn) 0.dp else 4.dp,
+                        modifier = Modifier.weight(1f).then(if (glassOn) Modifier.glassPanel(RoundedCornerShape(34.dp)) else Modifier),
                     ) {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (recMode == null) IconButton(::showMedia, Modifier.size(44.dp)) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (recMode == null) IconButton(::showMedia, Modifier.size(48.dp)) {
                                 Icon(Icons.Outlined.SentimentSatisfied, "Эмодзи", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (recMode != null) {
@@ -525,8 +660,12 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                     Text(durationText(if (recMode == "video") (vctl?.seconds?.intValue ?: 0) else recSec),
                                         Modifier.padding(start = 8.dp), fontWeight = FontWeight.Medium)
                                     Spacer(Modifier.weight(1f))
-                                    Text(if (cancelling) "Отпустите для отмены" else if (recMode == "voice") "↑ закрепить · ← отмена" else "← влево — отмена",
-                                        style = MaterialTheme.typography.bodySmall, color = if (cancelling) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Column(Modifier.weight(3f)) {
+                                        Text(if (recMode == "video") "Видеокружок" else "Голосовое", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                                        Text(if (cancelling) "Отмена" else "↑ закрепить · ← отмена",
+                                            style = MaterialTheme.typography.labelSmall, color = if (cancelling) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (recMode == "video") IconButton(::cancelRoundVideo, Modifier.size(44.dp)) { Icon(Icons.Default.Close, "Отменить видеокружок", tint = MaterialTheme.colorScheme.error) }
                                 }
                             } else {
                                 Box(Modifier.weight(1f).padding(vertical = 12.dp, horizontal = 4.dp)) {
@@ -539,13 +678,13 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                         keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
                                     )
                                 }
-                                IconButton(::showAttachments, Modifier.size(44.dp)) { Icon(Icons.Outlined.AttachFile, "Прикрепить", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                IconButton(::showAttachments, Modifier.size(48.dp)) { Icon(Icons.Outlined.AttachFile, "Прикрепить", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                     }
                     if (text.isNotBlank() && recMode == null) {
                         Box(
-                            Modifier.size(54.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
+                            Modifier.size(58.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
                                 .combinedClickable(
                                     onClick = {
                                         val e = editing
@@ -559,10 +698,10 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     } else {
                         val isVideoMode = recMode == "video" || (recMode == null && recordVideo)
                         Box(
-                            Modifier.size(54.dp).clip(CircleShape).background(if (recMode != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                            Modifier.size(58.dp).clip(CircleShape).background(if (recMode != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                                 .pressToRecord(
                                     cancelPx,
-                                    onToggle = { recordVideo = !recordVideo },
+                                    onToggle = { if (recMode == null) { recordVideo = !recordVideo; if (recordVideo) { keyboard?.hide(); focusManager.clearFocus() } } },
                                     onStart = {
                                         when {
                                             recMode != null -> false
@@ -573,12 +712,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                             !recordVideo && !has(Manifest.permission.RECORD_AUDIO) -> {
                                                 permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); false
                                             }
-                                            recordVideo -> {
-                                                dragDx = 0f
-                                                val c = VideoNoteController(ctx)
-                                                c.onResult = { f -> recMode = null; vctl = null; if (f != null) sendRecorded(f, "vnote") }
-                                                vctl = c; recMode = "video"; true
-                                            }
+                                            recordVideo -> startRoundVideo(false)
                                             voiceRec.start() -> { recordingPaused = false; dragDx = 0f; recMode = "voice"; true }
                                             else -> { actions.toast("Не удалось начать запись"); false }
                                         }
@@ -586,11 +720,17 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                     onDrag = { dragDx = it },
                                     onEnd = { cancel ->
                                         when (recMode) {
-                                            "video" -> vctl?.stop(cancel)
+                                            "video" -> if (cancel) cancelRoundVideo() else reviewRoundVideo()
                                             "voice" -> finishVoice(cancel)
                                         }
                                     },
-                                    onLock = { if (recMode == "voice") { recMode = "voiceLocked"; dragDx = 0f; true } else false },
+                                    onLock = {
+                                        when (recMode) {
+                                            "voice" -> { recMode = "voiceLocked"; dragDx = 0f; true }
+                                            "video" -> { recMode = "videoLocked"; dragDx = 0f; true }
+                                            else -> false
+                                        }
+                                    },
                                 ), contentAlignment = Alignment.Center,
                         ) { Icon(if (isVideoMode) Icons.Default.Videocam else Icons.Default.Mic, if (isVideoMode) "Видеокружок: нажать для смены режима, удерживать для записи" else "Голосовое сообщение: нажать для смены режима, удерживать для записи", tint = MaterialTheme.colorScheme.onPrimary) }
                     }
@@ -598,95 +738,99 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             }
         },
     ) { pad ->
-      val glassUnder = garden || app.bag.messenger.ui.theme.LocalGlass.current != null
-      Box((if (glassUnder) Modifier else Modifier.padding(pad)).fillMaxSize().glassSource()) {
-        androidx.compose.runtime.key(wallRev) { app.bag.messenger.ui.theme.ChatWallpaper(state.settings.wall) }
-        if (msgs.isEmpty()) EmptyState("Напишите первое сообщение", if (self) "Сохраняйте здесь заметки и ссылки" else "Здесь появится ваша переписка с $name")
-        else if (self && favList && !searching) SavedList(
-            msgs,
-            if (glassUnder) androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = pad.calculateTopPadding() + 8.dp, bottom = pad.calculateBottomPadding() + 8.dp)
-            else androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-        ) { favFilter = it; favList = false }
-        else LazyColumn(Modifier.fillMaxSize(), state = listState, reverseLayout = true, contentPadding = if (glassUnder) androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = pad.calculateTopPadding() + 8.dp, bottom = pad.calculateBottomPadding() + 8.dp) else androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
-            itemsIndexed(rev, key = { _, m -> m.id }) { i, m ->
-                val older = rev.getOrNull(i + 1)
-                val newer = rev.getOrNull(i - 1)
-                Column(Modifier.fillMaxWidth()) {
-                    if (older == null || dayOf(older.time) != dayOf(m.time)) {
-                        Surface(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp), shape = RoundedCornerShape(18.dp),
-                            color = if (garden) Color(0x6682AC77) else Color.Transparent) {
-                            Text(dayLabel(m.time), Modifier.padding(horizontal = 12.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    Spacer(Modifier.height(if (older != null && older.fromMe != m.fromMe) 8.dp else 2.dp))
-                    Bubble(m, scale, state.contacts.any { it.id == peerId || it.id == contactIdOf(m) }, onReply = { reply = m }, onRetry = { repo.retry(m) }, onDelete = { repo.deleteMessage(peerId, m.id) },
-                        myId = repo.myId.orEmpty(), onReact = { e -> repo.react(peerId, m.id, e) },
-                        onEdit = { editing = m; reply = null; text = m.text }, onDeleteAll = { repo.deleteForEveryone(peerId, m.id) },
-                        pinned = chat?.pinMsg == m.id, onPin = { repo.pinMessage(peerId, m.id, chat?.pinMsg != m.id) }, onForward = { forwarding = m }, onRemind = { remindMsg = m; dialog = "remind" },
-                        onVote = { opt -> repo.vote(peerId, m.id, opt) }, onRsvp = { a -> repo.rsvp(peerId, m.id, a) }, tag = chat?.tags?.get(m.from).orEmpty(), onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") })
-                }
-            }
-        }
-        val showDown by remember { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220 } }
-        if (showDown && !favList) Surface(
-            onClick = { scope.launch { listState.animateScrollToItem(0) } },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = if (glassUnder) pad.calculateBottomPadding() + 12.dp else 12.dp).size(46.dp),
-            shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp,
-        ) { Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.KeyboardArrowDown, "К последнему сообщению", Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary) } }
-        // закреплённое сообщение: плашка под верхней панелью, касание прокручивает к нему
-        val pinnedMsg = chat?.pinMsg?.takeIf { it.isNotEmpty() }?.let { id -> msgs.find { it.id == id } }
-        if (pinnedMsg != null && !searching && !favList) {
+      val glassUnder = app.bag.messenger.ui.theme.LocalGlass.current != null
+      Box(Modifier.fillMaxSize().glassSource()) {
+        if (state.settings.wall != "custom") androidx.compose.runtime.key(wallRev) { app.bag.messenger.ui.theme.ChatWallpaper(state.settings.wall) }
+        Column(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).clipToBounds()) {
+          val pinnedMsg = chat?.pinMsg?.takeIf { it.isNotEmpty() }?.let { id -> msgs.find { it.id == id } }
+          if (pinnedMsg != null && !searching && !favList && vctl == null) {
             Row(
-                Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding() + 6.dp, start = 16.dp, end = 16.dp).fillMaxWidth()
-                    .then(if (glassUnder) Modifier.glassPanel(RoundedCornerShape(20.dp)) else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(20.dp)))
+                Modifier.padding(horizontal = 12.dp, vertical = 5.dp).fillMaxWidth()
+                    .then(if (glassUnder) Modifier.glassPanel(RoundedCornerShape(22.dp)) else Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(22.dp)))
                     .clickable {
                         val idx = rev.indexOfFirst { it.id == pinnedMsg.id }
                         if (idx >= 0) scope.launch { listState.animateScrollToItem(idx) }
-                    }
-                    .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+                    }.padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Default.PushPin, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Default.PushPin, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                    Text("Закреплённое сообщение", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text("Закреплённое сообщение", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                     Text(pinnedMsg.text.ifBlank { pinnedMsg.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
-                IconButton({ repo.pinMessage(peerId, pinnedMsg.id, false) }, Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Открепить", Modifier.size(18.dp)) }
+                IconButton({ repo.pinMessage(peerId, pinnedMsg.id, false) }, Modifier.size(42.dp)) { Icon(Icons.Default.Close, "Открепить", Modifier.size(20.dp)) }
             }
-        }
-        if (self && !favList && !searching && (favFilter != "all" || favAsChats)) Row(
-            Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding() + (if (pinnedMsg != null) 62.dp else 6.dp))
-                .then(if (glassUnder) Modifier.glassPanel(RoundedCornerShape(20.dp)) else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(20.dp)))
-                .clickable { favFilter = "all"; favList = favAsChats }.padding(start = 14.dp, top = 4.dp, bottom = 4.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Показано: " + savedTitle(favFilter), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
-            Icon(Icons.Default.Close, "Показать всё", Modifier.padding(start = 6.dp).size(18.dp))
-        }
-        if (savedPanel) SavedPanel(
-            msgs, favFilter, favAsChats,
-            onSelect = { favFilter = it; favList = false },
-            onAsChats = { favAsChats = !favAsChats; favFilter = "all"; favList = favAsChats },
-            onWallpaper = { wallPicker.launch("image/*") },
-            onShortcut = { pinShortcut() },
-            onClear = { savedPanel = false; confirm = "clear" },
-            onDismiss = { savedPanel = false },
-        )
-        if (searching) androidx.compose.foundation.lazy.LazyRow(
-            Modifier.align(Alignment.TopCenter).padding(top = pad.calculateTopPadding() + 6.dp, start = 12.dp, end = 12.dp).fillMaxWidth(),
-        ) {
-            val kinds = listOf("all" to "Всё", "photo" to "Фото", "file" to "Файлы", "music" to "Музыка", "voice" to "Голосовые", "link" to "Ссылки")
-            items(kinds.size) { i ->
-                androidx.compose.material3.FilterChip(
-                    selected = kind == kinds[i].first, onClick = { kind = kinds[i].first }, label = { Text(kinds[i].second) },
-                    modifier = Modifier.padding(end = 8.dp),
-                    colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
-                )
+          }
+          if (self && !favList && !searching && (favFilter != "all" || favAsChats) && vctl == null) Row(
+              Modifier.align(Alignment.CenterHorizontally).padding(vertical = 5.dp)
+                  .then(if (glassUnder) Modifier.glassPanel(RoundedCornerShape(20.dp)) else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(20.dp)))
+                  .clickable { favFilter = "all"; favList = favAsChats }.padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+          ) {
+              Text("Показано: " + savedTitle(favFilter), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
+              Icon(Icons.Default.Close, "Показать всё", Modifier.padding(start = 6.dp).size(18.dp))
+          }
+          if (searching && vctl == null) androidx.compose.foundation.lazy.LazyRow(
+              Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth(),
+          ) {
+              val kinds = listOf("all" to "Всё", "photo" to "Фото", "file" to "Файлы", "music" to "Музыка", "voice" to "Голосовые", "link" to "Ссылки")
+              items(kinds.size) { i ->
+                  androidx.compose.material3.FilterChip(
+                      selected = kind == kinds[i].first, onClick = { kind = kinds[i].first }, label = { Text(kinds[i].second) },
+                      modifier = Modifier.padding(end = 8.dp),
+                      colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                  )
+              }
+          }
+          Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+            if (state.settings.wall == "custom") androidx.compose.runtime.key(wallRev) { app.bag.messenger.ui.theme.ChatWallpaper(state.settings.wall) }
+            if (msgs.isEmpty()) EmptyState("Напишите первое сообщение", if (self) "Сохраняйте здесь заметки и ссылки" else "Здесь появится ваша переписка с $name")
+            else if (self && favList && !searching) SavedList(
+                msgs, PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) { favFilter = it; favList = false }
+            else LazyColumn(
+                Modifier.fillMaxSize(), state = listState, reverseLayout = true,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                userScrollEnabled = vctl == null,
+            ) {
+                itemsIndexed(rev, key = { _, m -> m.id }) { i, m ->
+                    val older = rev.getOrNull(i + 1)
+                    val newer = rev.getOrNull(i - 1)
+                    Column(Modifier.fillMaxWidth()) {
+                        if (older == null || dayOf(older.time) != dayOf(m.time)) {
+                            Surface(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 10.dp), shape = RoundedCornerShape(20.dp),
+                                color = if (garden) Color(0xB381A978) else MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                Text(dayLabel(m.time), Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium,
+                                    color = if (garden) Color(0xFF173A26) else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        Spacer(Modifier.height(if (older != null && older.fromMe != m.fromMe) 9.dp else 3.dp))
+                        Bubble(m, scale, state.contacts.any { it.id == peerId || it.id == contactIdOf(m) }, onReply = { reply = m }, onRetry = { repo.retry(m) }, onDelete = { repo.deleteMessage(peerId, m.id) },
+                            myId = repo.myId.orEmpty(), onReact = { e -> repo.react(peerId, m.id, e) },
+                            onEdit = { editing = m; reply = null; text = m.text }, onDeleteAll = { repo.deleteForEveryone(peerId, m.id) },
+                            pinned = chat?.pinMsg == m.id, onPin = { repo.pinMessage(peerId, m.id, chat?.pinMsg != m.id) }, onForward = { forwarding = m }, onRemind = { remindMsg = m; dialog = "remind" },
+                            onVote = { opt -> repo.vote(peerId, m.id, opt) }, onRsvp = { a -> repo.rsvp(peerId, m.id, a) }, tag = chat?.tags?.get(m.from).orEmpty(), onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") })
+                    }
+                }
             }
-        }
-        vctl?.let { c ->
-            val owner = ctx as? LifecycleOwner
-            if (owner != null && recMode == "video") VideoNotePreview(c, owner, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+            val showDown by remember { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220 } }
+            if (showDown && !favList && vctl == null) Surface(
+                onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).size(50.dp),
+                shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 4.dp,
+            ) { Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.KeyboardArrowDown, "К последнему сообщению", Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary) } }
+            if (savedPanel && vctl == null) SavedPanel(
+                msgs, favFilter, favAsChats,
+                onSelect = { favFilter = it; favList = false },
+                onAsChats = { favAsChats = !favAsChats; favFilter = "all"; favList = favAsChats },
+                onWallpaper = { wallPicker.launch("image/*") },
+                onShortcut = { pinShortcut() },
+                onClear = { savedPanel = false; confirm = "clear" },
+                onDismiss = { savedPanel = false },
+            )
+            vctl?.let { c -> RoundVideoOverlay(c, lifecycleOwner, holding = recMode == "video",
+                onLock = { if (vctl === c && recMode == "video") { recMode = "videoLocked"; dragDx = 0f } }, modifier = Modifier.matchParentSize()) }
+          }
         }
       }
     }
@@ -716,10 +860,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         onFile = { attach = false; filePicker.launch(arrayOf("*/*")) },
         onMusic = { attach = false; musicPicker.launch(arrayOf("audio/*")) },
         onPhone = { attach = false; phonePicker.launch(Intent(Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) },
-        onRecent = { sendRecent(it) }, onContact = { repo.sendContact(peerId, it); attach = false },
+        onRecent = { selected -> selected.take(10).forEach { sendRecent(it) } }, onContact = { repo.sendContact(peerId, it); attach = false },
         onText = { repo.sendMessage(peerId, it); attach = false },
         onPoll = { attach = false; dialog = "poll" }, onEvent = { attach = false; dialog = "event" },
         onVoice = { attach = false; startLockedVoice() },
+        onVideo = { attach = false; startRoundVideo(true) },
     )
     if (mediaPicker && !departed) GardenMediaSheet(
         recentAttachments.filter { it.mime.equals("image/gif", true) },
@@ -946,7 +1091,7 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
                 Text("📅 $title", fontWeight = FontWeight.SemiBold)
                 Text(whenText(at), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 2.dp))
                 if (place.isNotBlank()) Text("📍 $place", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("yes" to "Приду", "maybe" to "Возможно", "no" to "Не смогу").forEach { (k, label) ->
                         val n = answers.values.count { it == k }
                         androidx.compose.material3.FilterChip(
@@ -1024,13 +1169,15 @@ private fun Bubble(
     val bg = cc?.let { if (mine) it.outBubble else it.inBubble } ?: if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
     val glassOn = app.bag.messenger.ui.theme.LocalGlass.current != null
     val garden = LocalGardenChat.current
-    val r = (cc?.radius ?: 18.dp).let { if (glassOn) maxOf(it, 22.dp) else it }
+    val r = (cc?.radius ?: 18.dp).let { if (glassOn) maxOf(it, 22.dp) else maxOf(it, 15.dp) }
     val tail = minOf(4.dp, r / 3)
     val shape = RoundedCornerShape(r, r, if (mine) tail else r, if (mine) r else tail)
     // кружок без подписи показывается без пузыря: время и галочки лежат прямо на кружке
     val bare = m.att?.kind == "vnote" && m.text.isBlank() && m.status != MsgStatus.FAILED
 
-    Row(Modifier.fillMaxWidth().padding(horizontal = if (garden) 5.dp else 0.dp), horizontalArrangement = if (mine) androidx.compose.foundation.layout.Arrangement.End else androidx.compose.foundation.layout.Arrangement.Start) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val cap = minOf((maxWidth - 10.dp).coerceAtLeast(0.dp) * (if (bare) .80f else .84f), if (bare) 320.dp else 430.dp)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), horizontalArrangement = if (mine) androidx.compose.foundation.layout.Arrangement.End else androidx.compose.foundation.layout.Arrangement.Start) {
         Box(
             Modifier.padding(bottom = if (m.reacts.isNotEmpty()) 14.dp else 0.dp).offset { IntOffset(dx.roundToInt(), 0) }
                 .pointerInput(m.id) {
@@ -1041,7 +1188,7 @@ private fun Bubble(
                 }
         ) {
             Column(
-                Modifier.widthIn(max = if (bare) 320.dp else 300.dp).then(
+                Modifier.widthIn(max = cap).then(
                     if (bare) Modifier
                     else if (m.status == MsgStatus.FAILED) Modifier.background(MaterialTheme.colorScheme.errorContainer, shape)
                     else if (garden) Modifier.drawBehind {
@@ -1067,7 +1214,7 @@ private fun Bubble(
                         },
                         onLongClick = { menu = true },
                     )
-                    .then(if (bare) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+                    .then(if (bare) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
             ) {
                 if (!mine && m.from.isNotBlank()) Text(
                     LocalRepo.current.nameOf(m.from) + if (tag.isNotBlank()) " · $tag" else "", color = MaterialTheme.colorScheme.primary,
@@ -1150,6 +1297,7 @@ private fun Bubble(
             }
         }
     }
+}
 }
 
 

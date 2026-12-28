@@ -1,193 +1,342 @@
-@file:OptIn(ExperimentalHazeMaterialsApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package app.bag.messenger.ui.theme
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
-import dev.chrisbanes.haze.hazeSource
-import androidx.compose.foundation.shape.CornerBasedShape
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeEffect
-import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
-import dev.chrisbanes.haze.materials.HazeMaterials
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.drawPlainBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
 
-/** Окружение темы Liquid Glass: источник размытия (фон) и признак тёмной темы. null — обычная тема. */
+/**
+ * The sole backdrop is the independent wallpaper/ambient layer. It must never contain
+ * text, dialogs or other glass panels: sampling one's own subtree produces recursion
+ * and ghosted/doubled lettering.
+ */
 class GlassEnv(
-    val state: HazeState, val dark: Boolean,
-    /** Только Android 13+: слой фона для настоящего преломления (линза). На старых версиях null — работает размытие Haze. */
-    val aurora: LayerBackdrop? = null, val content: LayerBackdrop? = null, val combined: Backdrop? = null,
+    val dark: Boolean,
+    val profile: GlassProfile,
+    val touchGlow: Boolean,
+    val accent: Color,
+    val backdrop: Backdrop? = null,
 )
 
 val LocalGlass = compositionLocalOf<GlassEnv?> { null }
 
-/** «Жидкое стекло»: размытие того, что лежит под элементом, подсветка и светлая граница. В обычных темах ничего не меняет. */
-@Composable
-fun Modifier.glassPanel(shape: Shape = RoundedCornerShape(28.dp)): Modifier {
-    val env = LocalGlass.current ?: return this
-    val dark = env.dark
-    val border = Color.White.copy(alpha = if (dark) 0.20f else 0.55f)
-    val bd = env.combined
-    if (bd != null && shape is CornerBasedShape) {
-        // Настоящее жидкое стекло: то, что под панелью, размывается, насыщается и преломляется по краям, как через линзу
-        return this
-            .outerGlow(shape, Color(0xFF1B2F66).copy(alpha = if (dark) 0.50f else 0.20f), spread = if (dark) 16.dp else 14.dp, dy = 5.dp)
-            .drawBackdrop(
-                backdrop = bd,
-                shape = { shape },
-                effects = {
-                    vibrancy()
-                    blur(8.dp.toPx())
-                    lens(12.dp.toPx(), 24.dp.toPx())
-                },
-                onDrawSurface = {
-                    drawRect(Color.White.copy(alpha = if (dark) 0.07f else 0.30f))
-                },
-            )
-            .border(1.dp, Brush.verticalGradient(listOf(border, border.copy(alpha = 0.05f))), shape)
-    }
-    return this
-        .outerGlow(shape, Color(0xFF1B2F66).copy(alpha = if (dark) 0.50f else 0.20f), spread = if (dark) 16.dp else 14.dp, dy = 5.dp)
-        .clip(shape)
-        .hazeEffect(env.state, HazeMaterials.thin(containerColor = Color.White.copy(alpha = if (dark) 0.08f else 0.50f)))
-        .background(
-            Brush.verticalGradient(listOf(Color.White.copy(alpha = if (dark) 0.12f else 0.40f), Color.White.copy(alpha = if (dark) 0.03f else 0.18f))),
-            shape,
+private fun GlassEnv.frost(tint: Color?, surface: GlassSurface): Color {
+    val neutral = Color(if (dark) GlassDarkFrost else GlassLightFrost)
+    // Accent colour influences the glass, but can never replace the contrast scrim.
+    val mix = if (surface == GlassSurface.MESSAGE) 0.07f else 0.035f
+    val c = if (tint != null) lerp(neutral, tint.copy(alpha = 1f), mix) else neutral
+    return c.copy(alpha = profile.surfaceAlpha(dark, surface))
+}
+
+private fun GlassEnv.rim() = Brush.linearGradient(
+    0f to Color.White.copy(alpha = if (dark) 0.74f else 0.96f),
+    0.22f to Color(0xFFC2E1FF).copy(alpha = if (dark) 0.38f else 0.84f),
+    0.50f to Color(0xFF7296C1).copy(alpha = if (dark) 0.16f else 0.38f),
+    0.77f to Color.White.copy(alpha = if (dark) 0.23f else 0.57f),
+    1f to Color(0xFFA8DBF3).copy(alpha = if (dark) 0.53f else 0.82f),
+)
+
+/**
+ * Shared glass finish: a restrained smoked contrast layer, broad highlights behind the
+ * content, and a narrow specular rim. Brushes are cached for each measured surface.
+ * No blur, texture allocation or continuous animation here.
+ */
+private fun Modifier.glassFinish(
+    env: GlassEnv,
+    shape: Shape,
+    tint: Color?,
+    surface: GlassSurface,
+): Modifier = this
+    .clip(shape)
+    .drawWithCache {
+        val base = env.frost(tint, surface)
+        val near = size.minDimension.coerceAtLeast(1f)
+        val specular = Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (env.dark) 0.048f else 0.24f),
+                Color.White.copy(alpha = if (env.dark) 0.025f else 0.10f),
+                Color.Transparent,
+            ),
+            center = Offset(size.width * 0.10f, -size.height * 0.12f),
+            radius = maxOf(near * 1.45f, size.width * 0.56f),
         )
-        .border(1.dp, Brush.verticalGradient(listOf(border, border.copy(alpha = 0.05f))), shape)
+        val colored = Brush.radialGradient(
+            colors = listOf(
+                lerp(env.accent, Color(0xFFB8E7FE), 0.35f).copy(alpha = if (env.dark) 0.040f else 0.075f),
+                Color.Transparent,
+            ),
+            center = Offset(size.width * 0.94f, size.height * 1.02f),
+            radius = maxOf(near * 1.15f, size.width * 0.36f),
+        )
+        val lowerShade = Brush.verticalGradient(
+            0f to Color.Transparent,
+            0.72f to Color.Transparent,
+            1f to Color(0xFF020A19).copy(alpha = if (env.dark) 0.065f else 0.027f),
+        )
+        onDrawBehind {
+            drawRect(base)
+            drawRect(specular)
+            drawRect(colored)
+            drawRect(lowerShade)
+        }
+    }
+    .border(if (surface == GlassSurface.CHROME) 1.25.dp else 0.95.dp, env.rim(), shape)
+
+/**
+ * Observe, but never consume, taps. The built-in click/ripple/scroll gestures work
+ * unchanged. No repeating animation: only the pressed surface redraws. Disable
+ * the glint as soon as the finger moves (e.g. a scroll).
+ */
+@Composable
+private fun Modifier.glassTouch(env: GlassEnv, enabled: Boolean): Modifier {
+    if (!enabled || !env.touchGlow) return this
+    val press = remember { mutableStateOf<Offset?>(null) }
+    return this
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                press.value = down.position
+                try {
+                    do {
+                        val ev = awaitPointerEvent(PointerEventPass.Final)
+                        val change = ev.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed || (change.position - down.position).getDistance() > 12.dp.toPx()) {
+                            press.value = null
+                        }
+                    } while (ev.changes.any { it.pressed })
+                } finally {
+                    press.value = null
+                }
+            }
+        }
+        .drawBehind {
+            val point = press.value ?: return@drawBehind
+            val radius = (size.minDimension * 0.95f).coerceIn(22.dp.toPx(), 96.dp.toPx())
+            val glow = lerp(env.accent, Color.White, if (env.dark) 0.28f else 0.5f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(glow.copy(alpha = if (env.dark) 0.09f else 0.10f), Color.Transparent),
+                    center = point, radius = radius,
+                ),
+                radius = radius, center = point,
+            )
+        }
 }
 
 /**
- * Пузырь сообщения в теме Liquid Glass: полупрозрачная заливка с градиентом, мягкая тень и светлый блик по верхней кромке.
- * Вне темы Liquid Glass возвращает [fallback] — прежнюю сплошную заливку.
+ * Real liquid glass for sparse, isolated chrome. On Android 13+ the lens refracts
+ * only the true background; API 31–32 use real blur; low-power/older Android and
+ * repeated list items use the inexpensive, still-transparent frosted finish.
+ *
+ * Set [liveBackdrop] to false for repeated elements. Never place these surfaces
+ * inside a layer which records the same content.
+ */
+@Composable
+fun Modifier.glassPanel(
+    shape: Shape = RoundedCornerShape(28.dp),
+    liveBackdrop: Boolean = true,
+    tint: Color? = null,
+    touchGlow: Boolean = true,
+): Modifier {
+    val env = LocalGlass.current ?: return this
+    val p = env.profile
+    val bd = env.backdrop
+    val real = liveBackdrop && bd != null && p.mode != GlassRenderMode.FROSTED
+    val base = this.clipToBounds().outerGlow(
+        shape, Color(0xFF06101F).copy(alpha = if (env.dark) 0.34f else 0.21f),
+        spread = 5.dp, dy = 1.5.dp, layers = 3,
+    )
+    val refracted = if (real && bd != null) base.drawPlainBackdrop(
+        backdrop = bd,
+        shape = { shape },
+        effects = {
+            // The library calls this before its first measure too. Guard the
+            // unspecified size, and gracefully keep just the scrim if an OEM
+            // GPU cannot construct its RenderEffect or RuntimeShader.
+            if (size != Size.Unspecified && size.width > 0f && size.height > 0f) {
+                runCatching { blur(p.blurDp.dp.toPx()) }
+                if (p.mode == GlassRenderMode.REFRACTION && shape is CornerBasedShape) {
+                    val height = minOf(p.lensHeightDp.dp.toPx(), size.minDimension * 0.28f)
+                    val amount = minOf(p.lensAmountDp.dp.toPx(), size.minDimension * 0.55f)
+                    // Expensive dispersion only on modest chrome, never large
+                    // scroll surfaces or a long list of message bubbles.
+                    val smallSurface = size.width * size.height < 560.dp.toPx() * 180.dp.toPx()
+                    runCatching {
+                        lens(height, amount, depthEffect = p.dispersion,
+                            chromaticAberration = p.dispersion && smallSurface)
+                    }
+                }
+            }
+        },
+    ) else base
+    return refracted.glassFinish(env, shape, tint, surface = if (liveBackdrop) GlassSurface.CHROME else GlassSurface.CARD)
+        .glassTouch(env, enabled = touchGlow)
+}
+
+/**
+ * Message bubbles and list cards deliberately do not allocate a render-effect
+ * layer each. Their translucent material reveals the actual wallpaper and
+ * shares the same contrast, finish and touch style as refractive chrome.
  */
 @Composable
 fun Modifier.glassBubble(shape: Shape, tint: Color, mine: Boolean, fallback: Color): Modifier {
     val env = LocalGlass.current ?: return this.background(fallback, shape)
-    val dark = env.dark
-    val top = if (mine) tint.copy(alpha = if (dark) 0.62f else 0.55f) else Color.White.copy(alpha = if (dark) 0.16f else 0.78f)
-    val bottom = if (mine) tint.copy(alpha = if (dark) 0.38f else 0.30f) else Color.White.copy(alpha = if (dark) 0.07f else 0.46f)
-    val edge = Color.White.copy(alpha = if (dark) 0.30f else 0.85f)
-    return this
-        .outerGlow(shape, (if (mine) tint else Color(0xFF1B2F66)).copy(alpha = if (dark) 0.40f else 0.24f), spread = 9.dp, dy = 3.dp, layers = 4)
-        .background(Brush.verticalGradient(listOf(top, bottom)), shape)
-        .border(1.dp, Brush.verticalGradient(listOf(edge, edge.copy(alpha = 0.06f))), shape)
+    val accent = if (mine) (if (tint == GlassAccent) env.accent else tint) else null
+    return this.clipToBounds()
+        .outerGlow(shape, Color(0xFF071220).copy(alpha = if (env.dark) 0.22f else 0.12f),
+            spread = 3.dp, dy = 1.dp, layers = 2)
+        .glassFinish(env, shape, accent, surface = GlassSurface.MESSAGE)
+        .glassTouch(env, enabled = true)
 }
 
 /**
- * Верхняя панель. В теме Liquid Glass — парящая стеклянная «капсула» с отступами от краёв,
- * в остальных темах — обычный TopAppBar.
+ * Measured floating app bar; content is never drawn underneath the title or
+ * actions. A compact bar can grow with accessibility/font settings.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlassTopAppBar(
     title: @Composable () -> Unit,
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
-    /** Тонкая панель: ниже и с более мелким заголовком (главный экран). */
     compact: Boolean = false,
 ) {
     if (compact) {
         val glass = LocalGlass.current != null
         val row: @Composable () -> Unit = {
-            androidx.compose.foundation.layout.Row(
-                Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 navigationIcon()
-                androidx.compose.foundation.layout.Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                    androidx.compose.material3.ProvideTextStyle(androidx.compose.material3.MaterialTheme.typography.titleMedium) { title() }
+                Box(Modifier.weight(1f).padding(horizontal = 8.dp).clipToBounds()) {
+                    ProvideTextStyle(MaterialTheme.typography.titleMedium) { title() }
                 }
                 actions()
             }
         }
-        if (glass) Box(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 2.dp).glassPanel(RoundedCornerShape(24.dp))) { row() }
-        else Box(Modifier.fillMaxWidth().background(androidx.compose.material3.MaterialTheme.colorScheme.surface).statusBarsPadding()) { row() }
+        if (glass) {
+            Box(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp)
+                .glassPanel(RoundedCornerShape(24.dp))) { row() }
+        } else {
+            Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding()) { row() }
+        }
         return
     }
     if (LocalGlass.current == null) {
         TopAppBar(title = title, navigationIcon = navigationIcon, actions = actions)
         return
     }
-    Box(Modifier.statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp).glassPanel(RoundedCornerShape(30.dp))) {
+    Box(Modifier.statusBarsPadding().padding(horizontal = 10.dp, vertical = 4.dp)
+        .glassPanel(RoundedCornerShape(28.dp))) {
         TopAppBar(
             title = title, navigationIcon = navigationIcon, actions = actions,
             windowInsets = WindowInsets(0, 0, 0, 0),
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent,
+                navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                titleContentColor = MaterialTheme.colorScheme.onSurface,
+                actionIconContentColor = MaterialTheme.colorScheme.onSurface,
+            ),
         )
     }
 }
 
 /**
- * Мягкая тень строго СНАРУЖИ фигуры. Системная тень (Modifier.shadow) просвечивает сквозь полупрозрачное стекло
- * и даёт грязные тёмные пятна внутри, поэтому рисуем свою и вырезаем из неё область самой фигуры.
+ * A restrained corner shadow. Clip to the measured rectangle as well as the
+ * outside of the rounded outline, so adjacent windows never get overpainted.
+ * Callers own actual spacing between surfaces.
  */
-fun Modifier.outerGlow(shape: Shape, color: Color, spread: Dp = 12.dp, dy: Dp = 4.dp, layers: Int = 5): Modifier = drawBehind {
+fun Modifier.outerGlow(
+    shape: Shape, color: Color,
+    spread: Dp = 5.dp, dy: Dp = 2.dp, layers: Int = 3,
+): Modifier = drawBehind {
+    if (size.width <= 0f || size.height <= 0f || layers <= 0) return@drawBehind
     val outline = shape.createOutline(size, layoutDirection, this)
     val hole = Path().apply { addOutline(outline) }
     val r = (outline as? Outline.Rounded)?.roundRect?.topLeftCornerRadius?.x ?: 0f
-    val sp = spread.toPx(); val off = dy.toPx()
-    clipPath(hole, ClipOp.Difference) {
-        for (i in 1..layers) {
-            val f = i / layers.toFloat()
-            val grow = sp * f
-            drawRoundRect(
-                color.copy(alpha = color.alpha * (1f - f) * 0.55f),
-                topLeft = Offset(-grow, -grow + off),
-                size = Size(size.width + 2 * grow, size.height + 2 * grow),
-                cornerRadius = CornerRadius(r + grow),
-            )
+    val sp = spread.toPx().coerceIn(0f, 6.dp.toPx())
+    val off = dy.toPx().coerceIn(0f, 3.dp.toPx())
+    clipRect {
+        clipPath(hole, ClipOp.Difference) {
+            for (i in layers downTo 1) {
+                val f = i / layers.toFloat()
+                val grow = sp * f
+                drawRoundRect(
+                    color.copy(alpha = color.alpha * (1.15f - f) * 0.35f),
+                    topLeft = Offset(-grow, -grow + off),
+                    size = Size(size.width + 2 * grow, size.height + 2 * grow),
+                    cornerRadius = CornerRadius(r + grow),
+                )
+            }
         }
     }
 }
 
-/** Помечает содержимое экрана источником для размытия: панели темы Liquid Glass размывают то, что прокручивается под ними. */
+/**
+ * Legacy modifier retained for source compatibility. Only BagTheme's independent
+ * wallpaper is a backdrop source now; a list subtree can contain its own panels.
+ */
 @Composable
-fun Modifier.glassSource(): Modifier {
-    val env = LocalGlass.current ?: return this
-    val c = env.content
-    return this.hazeSource(env.state).let { if (c != null) it.layerBackdrop(c) else it }
-}
+fun Modifier.glassSource(): Modifier = this
 
-/** Карточка в списке (строка чата) в теме Liquid Glass: стеклянная плашка. Вне темы — обычный фон. */
+/** A dense glass list row retains the original external spacing and remains cheap. */
 @Composable
 fun Modifier.glassCard(shape: Shape, selected: Boolean, fallback: Color): Modifier {
-    if (LocalGlass.current == null) return this.background(fallback)
-    return this.padding(horizontal = 10.dp, vertical = 3.dp).glassBubble(shape, GlassAccent, selected, fallback)
+    val env = LocalGlass.current ?: return this.background(fallback)
+    return this.padding(horizontal = 10.dp, vertical = 3.dp)
+        .clipToBounds()
+        .outerGlow(shape, Color(0xFF071220).copy(alpha = if (env.dark) 0.22f else 0.12f),
+            spread = 3.dp, dy = 1.dp, layers = 2)
+        .glassFinish(env, shape, if (selected) env.accent else null, surface = GlassSurface.CARD)
+        .glassTouch(env, enabled = true)
 }
 
-/** Высота нижней панели навигации, под которую уходит список (только в теме Liquid Glass на вкладке «Чаты»). */
-val LocalBottomInset = androidx.compose.runtime.compositionLocalOf { 0.dp }
+/** Bottom inset is supplied by the root layout, never guessed by the renderer. */
+val LocalBottomInset = compositionLocalOf { 0.dp }
