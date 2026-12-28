@@ -189,7 +189,15 @@ private fun PickerSection(title: String, subtitle: String? = null) {
 @Composable
 private fun LocalThumb(att: Attachment, modifier: Modifier, order: Int, onClick: () -> Unit) {
     val thumb by produceState<ImageBitmap?>(null, att.path) {
-        value = withContext(Dispatchers.IO) { att.path?.let { BoundedImages.decodeFile(it, 320)?.asImageBitmap() } }
+        value = withContext(Dispatchers.IO) { att.path?.let { path ->
+            if (isVideoMime(att.mime)) {
+                if (android.os.Build.VERSION.SDK_INT >= 27) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try { retriever.setDataSource(path); retriever.getScaledFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)?.asImageBitmap() }
+                    catch (_: Exception) { null } finally { runCatching { retriever.release() } }
+                } else null
+            } else BoundedImages.decodeFile(path, 320)?.asImageBitmap()
+        } }
     }
     val shape = RoundedCornerShape(18.dp)
     Box(modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -198,7 +206,8 @@ private fun LocalThumb(att: Attachment, modifier: Modifier, order: Int, onClick:
         .clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         val bitmap = thumb
         if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Icon(Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
+        else Icon(if (isVideoMime(att.mime)) Icons.Outlined.Videocam else Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
+        if (bitmap != null && isVideoMime(att.mime)) Icon(Icons.Outlined.Videocam, "Видео", Modifier.align(Alignment.BottomStart).padding(8.dp).size(26.dp).background(Color.Black.copy(alpha = .45f), CircleShape), tint = Color.White)
         Surface(Modifier.align(Alignment.TopEnd).padding(7.dp).size(28.dp), shape = CircleShape,
             color = if (order > 0) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = .40f),
             border = androidx.compose.foundation.BorderStroke(1.5.dp, Color.White)) {
@@ -224,7 +233,7 @@ internal fun GardenAttachmentSheet(
     var chosen by remember(tab) { mutableStateOf<List<String>>(emptyList()) }
     val visible = recent.filter { a ->
         val matches = when (tab) {
-            "gallery" -> a.kind == "photo"
+            "gallery" -> a.kind == "photo" || (a.kind == "file" && isVideoMime(a.mime))
             "music" -> a.kind == "music" || a.mime.startsWith("audio/")
             "file" -> a.kind == "file" && !a.mime.startsWith("audio/")
             else -> false
@@ -250,7 +259,7 @@ internal fun GardenAttachmentSheet(
             }
             if (tab !in setOf("location", "article")) PickerSearch(query, { query = it }, when (tab) {
                 "contact" -> "Поиск контактов"
-                "gallery" -> "Поиск недавних фото"
+                "gallery" -> "Поиск недавних фото и видео"
                 "music" -> "Поиск музыки"
                 else -> "Поиск недавних файлов"
             })
@@ -267,7 +276,7 @@ internal fun GardenAttachmentSheet(
                                         Icon(Icons.Outlined.Image, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
                                         Spacer(Modifier.height(7.dp))
                                         Text("Открыть галерею", textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
-                                        Text("До 10 фото", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("До 10 фото и видео", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                                 Surface(onClick = onOriginalImage, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -275,12 +284,12 @@ internal fun GardenAttachmentSheet(
                                         Icon(Icons.Outlined.Description, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
                                         Spacer(Modifier.height(7.dp))
                                         Text("Галерея без сжатия", textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
-                                        Text("Исходные файлы", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("Фото и видео до 2 МБ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             }
-                            PickerSection("Недавние фото из BAG", "Касание отмечает фото; можно выбрать до десяти")
-                            if (visible.isEmpty()) Text(if (query.isBlank()) "Здесь появятся ранее отправленные и полученные фото." else "Ничего не найдено.",
+                            PickerSection("Недавние фото и видео из BAG", "Касание отмечает файл; можно выбрать до десяти. Видео до 2 МБ.")
+                            if (visible.isEmpty()) Text(if (query.isBlank()) "Здесь появятся ранее отправленные и полученные фото и видео." else "Ничего не найдено.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
                             val columns = (LocalConfiguration.current.screenWidthDp / 112).coerceIn(2, 5)
                             visible.chunked(columns).forEach { row ->
@@ -295,7 +304,7 @@ internal fun GardenAttachmentSheet(
                             PickerSection(if (music) "Аудиофайлы" else "Места хранения")
                             PickerRow(if (music) Icons.Outlined.MusicNote else Icons.Outlined.Folder, if (music) "Выбрать музыку" else "Внутреннее хранилище",
                                 "Файлы на устройстве и в подключённых хранилищах", if (music) onMusic else onFile)
-                            if (!music) PickerRow(Icons.Outlined.Image, "Галерея без сжатия", "Оригинальные изображения до 2 МБ", onOriginalImage)
+                            if (!music) PickerRow(Icons.Outlined.Image, "Галерея без сжатия", "Оригинальные фото и видео до 2 МБ", onOriginalImage)
                             PickerSection(if (music) "Недавние аудиофайлы BAG" else "Недавние файлы BAG")
                             if (visible.isEmpty()) Text("Нет подходящих недавних файлов.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
                             visible.forEach { a ->

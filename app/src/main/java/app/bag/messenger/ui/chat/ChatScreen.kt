@@ -415,18 +415,26 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         attach = false
         scope.launch {
             var sent = 0
+            var rejectedMedia = 0
             val chosen = uris.distinct().take(10)
             for (uri in chosen) {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching { if (kind == "photo") repo.sendPhoto(peerId, uri) else repo.sendFile(peerId, uri, kind) }.getOrDefault(false)
+                val (ok, mediaFile) = withContext(Dispatchers.IO) {
+                    val mime = runCatching { ctx.contentResolver.getType(uri) }.getOrNull()
+                    val selectedKind = if (kind == "gallery") galleryAttachmentKind(mime) else kind
+                    val success = runCatching {
+                        if (selectedKind == "photo") repo.sendPhoto(peerId, uri)
+                        else repo.sendFile(peerId, uri, selectedKind)
+                    }.getOrDefault(false)
+                    success to (kind == "gallery" && selectedKind == "file")
                 }
-                if (ok) sent++
+                if (ok) sent++ else if (mediaFile) rejectedMedia++
             }
-            if (sent != chosen.size) actions.toast("Отправлено $sent из ${chosen.size}: проверьте доступность и размер файлов")
+            if (rejectedMedia > 0) actions.toast("Отправлено $sent из ${chosen.size}. Видео отправляются в исходном виде: до 2 МБ на файл; проверьте размер и доступность.")
+            else if (sent != chosen.size) actions.toast("Отправлено $sent из ${chosen.size}: проверьте доступность и размер файлов")
             if (uris.size > 10) actions.toast("За один раз отправляются не более 10 файлов")
         }
     }
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris -> sendPicked(uris, "photo") }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris -> sendPicked(uris, "gallery") }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendPicked(uris, "file") }
     val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendPicked(uris, "music") }
     val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -856,8 +864,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     }
     if (attach && !departed) GardenAttachmentSheet(
         recentAttachments, state.contacts.filter { it.id != peerId }, onDismiss = { attach = false },
-        onGallery = { attach = false; photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-        onOriginalImage = { attach = false; filePicker.launch(arrayOf("image/*")) },
+        onGallery = { attach = false; photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+        onOriginalImage = { attach = false; filePicker.launch(arrayOf("image/*", "video/*")) },
         onFile = { attach = false; filePicker.launch(arrayOf("*/*")) },
         onMusic = { attach = false; musicPicker.launch(arrayOf("audio/*")) },
         onPhone = { attach = false; phonePicker.launch(Intent(Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) },
@@ -1040,7 +1048,7 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
             InlineBagMedia(a) { openAttachment(ctx, a, actions.toast) }
         } else Row(Modifier.clickable { openAttachment(ctx, a, actions.toast) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(if (a.kind == "music") Icons.Outlined.MusicNote else Icons.Outlined.Description, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                Icon(if (a.kind == "music") Icons.Outlined.MusicNote else if (isVideoMime(a.mime)) Icons.Default.Videocam else Icons.Outlined.Description, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onPrimary)
             }
             Column(Modifier.padding(start = 10.dp).widthIn(max = 200.dp)) {
                 Text(a.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)

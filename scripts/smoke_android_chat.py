@@ -324,6 +324,51 @@ def main():
         find("Пропущенные")
         capture("glass-calls")
         back()
+        # Gallery regression: seed a real tiny synthetic MP4 in the emulator's
+        # MediaStore and select it in Android's photo picker. The server fixture
+        # is loopback-only, so no real recipient can receive the test message.
+        clip = OUT / "BAG-smoke-video.mp4"
+        subprocess.check_call(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=blue:s=160x120:r=15", "-t", "2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)])
+        assert 0 < clip.stat().st_size < 2_000_000
+        shell("mkdir", "-p", "/sdcard/DCIM/Camera")
+        adb("push", str(clip), "/sdcard/DCIM/Camera/BAG-smoke-video.mp4")
+        shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+              "-d", "file:///sdcard/DCIM/Camera/BAG-smoke-video.mp4")
+        for _ in range(15):
+            media = shell("content", "query", "--uri", "content://media/external/video/media", "--projection", "_display_name:duration")
+            if "BAG-smoke-video.mp4" in media:
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError("Synthetic video was not indexed by MediaStore")
+        tap("Чаты")
+        tap("Smoke Peer")
+        tap("Прикрепить")
+        find("До 10 фото и видео")
+        tap("Открыть галерею")
+        time.sleep(1)
+        capture("gallery-system-picker")
+        deadline = time.monotonic() + 20
+        selected_video = False
+        while time.monotonic() < deadline and not selected_video:
+            for n in nodes():
+                label = " ".join([n.get("text", ""), n.get("content-desc", "")])
+                # System Picker describes video items via media type/duration.
+                if ("bag-smoke-video" in label.lower() or re.search(r"(?i)video.{0,80}(?:0:02|2 seconds|2 sec)", label)):
+                    x1,y1,x2,y2 = map(int,re.findall(r"\d+",n.attrib["bounds"]))
+                    if x2-x1 > 24 and y2-y1 > 24:
+                        shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
+                        selected_video = True
+                        break
+            if not selected_video:
+                time.sleep(.5)
+        assert selected_video, "The video item is not selectable in the gallery"
+        capture("gallery-selected-video")
+        tap("Add (1)")
+        find("BAG-smoke-video.mp4", timeout=25)
+        capture("gallery-video-message")
         if story_error is not None:
             raise story_error
     except Exception:
