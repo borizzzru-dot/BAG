@@ -16,8 +16,10 @@ android {
         applicationId = "app.bag.messenger"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.9.3"
+        // Retain supported phones and emulators; exclude obsolete JNA architectures.
+        ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86") }
+        versionCode = 23
+        versionName = "0.9.4"
         // Встроенный сервер BAG. Менять адрес можно в Настройки → Сервер (для опытных)
         buildConfigField("String", "DEFAULT_SERVER", "\"wss://bag.al29bag.site:8443\"")
         // Публичный STUN нужен только для обнаружения внешнего адреса; медиа идёт напрямую между устройствами
@@ -42,6 +44,8 @@ android {
             if (ksPath != null) signingConfig = signingConfigs.getByName("bag")
         }
         release {
+            if (ksPath != null) signingConfig = signingConfigs.getByName("bag")
+            isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -68,6 +72,8 @@ dependencies {
     implementation(libs.code.scanner)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
+    // Activity Result requires Fragment >= 1.3; older transitives still pulled 1.1.
+    implementation("androidx.fragment:fragment:1.8.9")
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.navigation.compose)
@@ -77,8 +83,8 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
     implementation(libs.okhttp)
-    implementation("net.java.dev.jna:jna:5.13.0@aar")
-    implementation("com.alphacephei:vosk-android:0.3.47")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation("com.alphacephei:vosk-android:0.3.75")
     implementation(libs.webrtc)
     implementation(libs.haze)
     implementation(libs.backdrop)

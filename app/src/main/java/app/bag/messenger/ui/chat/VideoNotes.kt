@@ -19,6 +19,10 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Row
@@ -81,20 +85,29 @@ fun VideoNoteBubble(
     val thumb by produceState<ImageBitmap?>(null, a.path) {
         value = withContext(Dispatchers.IO) {
             val r = MediaMetadataRetriever()
-            try { r.setDataSource(f.path); r.getFrameAtTime(0)?.asImageBitmap() } catch (_: Exception) { null } finally { runCatching { r.release() } }
+            try {
+                r.setDataSource(f.path)
+                val frame = if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
+                else {
+                    val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    if (w in 1..1920 && h in 1..1920) r.getFrameAtTime(0) else null
+                }
+                frame?.asImageBitmap()
+            } catch (_: Exception) { null } finally { runCatching { r.release() } }
         }
     }
     val dur by produceState(0, a.path) { value = mediaDurationMs(f.path) }
-    Row(verticalAlignment = Alignment.Bottom) {
-        if (fwd != null && mine) ForwardChip(fwd, Modifier.padding(end = 8.dp, bottom = 8.dp))
-        Box(Modifier.size(236.dp)) {
+    Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+        if (fwd != null) ForwardChip(fwd, Modifier.padding(bottom = 6.dp))
+        Box(Modifier.widthIn(max = 236.dp).fillMaxWidth().aspectRatio(1f)) {
             Box(
                 Modifier.fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
                     .combinedClickable(onClick = { Played.mark(ctx, a.path); open = true }, onLongClick = onLong),
                 contentAlignment = Alignment.Center,
             ) {
                 thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                Icon(Icons.Default.PlayArrow, null, Modifier.size(44.dp), tint = Color.White)
+                Icon(Icons.Default.PlayArrow, "Воспроизвести видеосообщение", Modifier.size(44.dp), tint = Color.White)
             }
             NoteChip(Modifier.align(Alignment.BottomStart).padding(start = 4.dp)) {
                 Text(clock(dur / 1000), color = Color.White, fontSize = 12.sp)
@@ -102,7 +115,6 @@ fun VideoNoteBubble(
             }
             if (footer != null) Box(Modifier.align(Alignment.BottomEnd).padding(end = 4.dp)) { footer() }
         }
-        if (fwd != null && !mine) ForwardChip(fwd, Modifier.padding(start = 8.dp, bottom = 8.dp))
     }
     if (open) VideoNoteViewer(f.path) { open = false }
 }
@@ -131,14 +143,15 @@ fun VideoNoteViewer(path: String, onDismiss: () -> Unit) {
             pos = t
         }
         val ring = Color.White
-        Box(
+        BoxWithConstraints(
             Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.78f))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
             contentAlignment = Alignment.Center,
         ) {
+            val diameter = minOf(320.dp, (maxWidth - 24.dp).coerceAtLeast(80.dp), (maxHeight - 80.dp).coerceAtLeast(80.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
-                    Modifier.size(320.dp)
+                    Modifier.size(diameter)
                         .pointerInput(Unit) {
                             detectTapGestures(onTap = {
                                 if (playing) { runCatching { mp.pause() }; playing = false }
@@ -163,7 +176,8 @@ fun VideoNoteViewer(path: String, onDismiss: () -> Unit) {
                                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                                         val tv = this@apply
                                         runCatching {
-                                            mp.setSurface(Surface(st))
+                                            val surface = Surface(st)
+                                            try { mp.setSurface(surface) } finally { surface.release() }
                                             mp.setDataSource(path)
                                             mp.setOnVideoSizeChangedListener { _, vw, vh -> fitCrop(tv, vw, vh) }
                                             mp.setOnPreparedListener { total = it.duration; it.start(); playing = true }
@@ -177,7 +191,7 @@ fun VideoNoteViewer(path: String, onDismiss: () -> Unit) {
                                 }
                             }
                         },
-                        modifier = Modifier.size(296.dp),
+                        modifier = Modifier.size((diameter - 24.dp).coerceAtLeast(56.dp)),
                     )
                     Canvas(Modifier.fillMaxSize()) {
                         val sw = 5.dp.toPx()

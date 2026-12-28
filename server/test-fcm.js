@@ -5,7 +5,9 @@ const key = { client_email: 'x@p.iam.gserviceaccount.com', project_id: 'proj', p
 const jwt = makeJwt(key, 1000), [h, b, s] = jwt.split('.');
 assert(crypto.createVerify('RSA-SHA256').update(h + '.' + b).verify(publicKey, Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64')));
 assert.strictEqual(JSON.parse(Buffer.from(b, 'base64')).exp, 4600);
-const f = path.join(os.tmpdir(), 'fcm-test.json'); fs.writeFileSync(f, JSON.stringify(key));
+const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-fcm-test-'));
+const f = path.join(testDir, 'fcm-test.json'); fs.writeFileSync(f, JSON.stringify(key));
+process.on('exit', () => fs.rmSync(testDir, { recursive: true, force: true }));
 const calls = [];
 const fake = async (url, o) => { calls.push([url, o]); if (url.includes('oauth2')) return { json: async () => ({ access_token: 'AT', expires_in: 3600 }) };
   return { ok: !o.body.includes('dead'), status: 404, text: async () => 'UNREGISTERED' }; };

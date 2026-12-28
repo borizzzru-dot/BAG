@@ -165,7 +165,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
             }
             if (s.phase == Phase.ACTIVE && s.enc.isNotEmpty()) {
                 Text(
-                    if (s.enc == "on") "Кадры зашифрованы (AES-GCM)" else "Шифрование кадров отключено: расшифровать не удалось, связь защищена только SRTP",
+                    if (s.enc == "on") "Дополнительное шифрование кадров подтверждено (AES-GCM)" else "Проверяем дополнительное шифрование кадров (AES-GCM)",
                     color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, start = 24.dp, end = 24.dp),
                 )

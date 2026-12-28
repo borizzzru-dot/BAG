@@ -9,6 +9,9 @@ import app.bag.messenger.crypto.Crypto
 import app.bag.messenger.crypto.KeyVault
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import android.util.AtomicFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,6 +53,11 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private val asks = java.util.concurrent.CopyOnWriteArrayList<Pair<(JSONObject) -> Boolean, CompletableDeferred<JSONObject>>>()
 
     private val file = File(ctx.filesDir, "bag_state.json")
+    private val atomicState = AtomicFile(file)
+    private val pendingRegistration = AtomicFile(File(ctx.filesDir, "bag_pending_registration.bin"))
+    private val _persistenceError = MutableStateFlow<String?>(null)
+    val persistenceError: StateFlow<String?> = _persistenceError.asStateFlow()
+    @Volatile private var storageBlocked = false
     private val _state = MutableStateFlow(load())
     val state: StateFlow<AppState> = _state.asStateFlow()
 
@@ -70,15 +78,59 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     @Volatile var appInForeground: Boolean = false
 
     private var saveJob: Job? = null
-    private val lookups = HashMap<String, CompletableDeferred<LookupResult>>()
+    private val lookups = ConcurrentHashMap<String, CompletableDeferred<LookupResult>>()
+    private val incoming = Channel<JSONObject>(512)
+    private val callIncoming = Channel<JSONObject>(256)
+    private val callOutgoing = Channel<JSONObject>(256)
+    private val lastSend = mutableMapOf<String, Long>()
+    private var drainingOps = false
     private var helloWaiter: CompletableDeferred<String?>? = null
     private val typingJobs = HashMap<String, Job>()
     private var lastTypingSent = 0L
 
     val myId: String? get() = _state.value.profile?.id
+    val myDeviceId: String? get() = devices.value.firstOrNull { it.current }?.id
 
     init {
-        scope.launch { signaling.events.collect { handle(it) } }
+        scope.launch {
+            signaling.events.collect {
+                try { handle(it) } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* malformed individual envelope is isolated */ }
+            }
+        }
+        scope.launch {
+            for (packet in incoming) {
+                try { processDurable(packet) } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* do not acknowledge a failed durable write */ }
+            }
+        }
+        scope.launch {
+            for (packet in callIncoming) {
+                try {
+                    val from = packet.optString("from")
+                    if (keyFor(from) == null) ensurePeerKey(from)
+                    decryptCall(packet)?.let { _callSignals.emit(it) }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+        }
+        scope.launch {
+            for (packet in callOutgoing) {
+                try { transmitCall(packet) } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { reportCallFailure(packet) }
+            }
+        }
+        scope.launch {
+            while (true) {
+                delay(10_000)
+                if (signaling.state.value == ConnState.ONLINE) {
+                    _state.value.messages.values.flatten().filter { it.fromMe && it.status == MsgStatus.SENDING }.forEach { resend(it) }
+                    drainOps()
+                    if (_state.value.pendingAudienceUpdate || _state.value.pendingContactsUpdate) sendPrivacy()
+                }
+            }
+        }
+        // Convert old plaintext state atomically after successful load, before sending.
+        if (!storageBlocked && file.exists()) scope.launch(Dispatchers.IO) { writeState() }
         // отложенные сообщения и напоминания: проверка раз в 15 секунд, пока жив процесс; в остальное время будит AlarmManager
         scope.launch { while (true) { delay(15_000); processDue() } }
         scope.launch { delay(2_000); processDue(); rearmAlarm() }
@@ -117,8 +169,9 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val dueS = st.scheduled.filter { it.at <= now }
         val dueR = st.reminders.filter { it.at <= now }
         if (dueS.isEmpty() && dueR.isEmpty()) return
+        // Use the scheduled ID as the stable message ID, atomically move it to the outbox.
+        dueS.forEach { d -> sendMessage(d.chatId, d.text, id = d.id) }
         mutate { it.copy(scheduled = it.scheduled.filterNot { s -> dueS.any { d -> d.id == s.id } }, reminders = it.reminders.filterNot { r -> dueR.any { d -> d.id == r.id } }) }
-        dueS.forEach { sendMessage(it.chatId, it.text) }
         dueR.forEach { r -> app.bag.messenger.Notifier.reminder(ctx, r.chatId, nameOf(r.chatId), r.text, r.id) }
         rearmAlarm()
     }
@@ -136,19 +189,44 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     // ---------------- хранение ----------------
     private fun load(): AppState {
         val def = BuildConfig.DEFAULT_SERVER
-        return runCatching { appStateFromJson(JSONObject(file.readText()), def) }
-            .getOrElse { AppState(settings = Settings(serverUrl = def)) }
+        val legacyTmp = File(file.path + ".tmp")
+        if (!atomicState.baseFile.exists() && !File(file.path + ".bak").exists() && !legacyTmp.exists()) return AppState(settings = Settings(serverUrl = def))
+        fun decode(raw: ByteArray): AppState {
+            val plain = if (vault.isEncrypted(raw)) vault.decryptLocal(raw, "state") else raw
+            return appStateFromJson(JSONObject(plain.toString(Charsets.UTF_8)), def)
+        }
+        return runCatching { decode(atomicState.readFully()) }.recoverCatching {
+            // The old release used a .tmp file; only recover it if it is complete, never replace unreadable encrypted state.
+            check(!atomicState.baseFile.exists()) { "Основное хранилище недоступно" }
+            decode(legacyTmp.readBytes())
+        }.getOrElse {
+            storageBlocked = true
+            _persistenceError.value = "Не удалось прочитать хранилище BAG. Исходные данные сохранены; повторите запуск, не удаляйте приложение."
+            AppState(settings = Settings(serverUrl = def))
+        }
     }
 
     private val saveLock = Any()
+    private var lastPrune = 0L
 
-    private fun writeState() {
-        // запись через временный файл: если процесс убьют посреди записи, останется целая прежняя копия
+    private fun writeState(): Boolean {
         synchronized(saveLock) {
-            runCatching {
-                val tmp = File(file.path + ".tmp")
-                tmp.writeText(_state.value.toJson().toString())
-                if (!tmp.renameTo(file)) { file.writeText(tmp.readText()); tmp.delete() }
+            if (storageBlocked) return false
+            return try {
+                val snapshot = _state.value
+                val bytes = vault.encryptLocal(snapshot.toJson().toString().toByteArray(Charsets.UTF_8), "state")
+                KeyVault.atomicWrite(atomicState, bytes)
+                File(file.path + ".tmp").delete()
+                if (System.currentTimeMillis() - lastPrune >= 60 * 60_000L) {
+                    lastPrune = System.currentTimeMillis()
+                    val used = snapshot.messages.values.flatten().mapNotNull { it.att?.path }.toSet()
+                    attachments.pruneUnused(used)
+                }
+                _persistenceError.value = null
+                true
+            } catch (_: Exception) {
+                _persistenceError.value = "Не удалось записать данные. Проверьте свободное место и доступность защищённого хранилища."
+                false
             }
         }
     }
@@ -156,6 +234,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private fun mutate(f: (AppState) -> AppState) = mutateNow(false, f)
 
     private fun mutateNow(now: Boolean, f: (AppState) -> AppState) {
+        if (storageBlocked) return
         _state.update(f)
         saveJob?.cancel()
         saveJob = scope.launch(Dispatchers.IO) {
@@ -175,23 +254,35 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val s = _state.value
         val p = s.profile ?: return
         if (signaling.state.value != ConnState.OFFLINE || s.settings.serverUrl.isBlank()) return
-        startSignaling(s.settings.serverUrl, ensureAccountKeys(p) ?: p)
+        ensureAccountKeys(p)?.let { startSignaling(s.settings.serverUrl, it) }
     }
 
     private fun deviceName(): String = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
         .filter { !it.isNullOrBlank() }.joinToString(" ").take(40).ifBlank { "Android" }
 
-    private fun startSignaling(url: String, p: Profile) = signaling.start(url, p.id, p.name, p.token, deviceName(), p.pub, app.bag.messenger.push.Push.token(ctx))
+    private fun startSignaling(url: String, p: Profile) {
+        val accountServer = _state.value.accountServer
+        if (_state.value.profile != null && accountServer.isNotBlank() && !sameServer(accountServer, url)) {
+            _persistenceError.value = "Адрес сервера не совпадает с сервером аккаунта."
+            return
+        }
+        signaling.start(url, p.id, p.name, p.token, deviceName(), p.pub, app.bag.messenger.push.Push.token(ctx), _state.value.settings.hideOnline, _state.value.settings.storyViews, _state.value.settings.storyAudience, _state.value.contacts.map { it.id })
+    }
 
     /** Аккаунты, созданные до появления шифрования, получают ключ при первом подключении. */
     private fun ensureAccountKeys(p: Profile): Profile? {
-        if (p.pub.isNotBlank()) return p
+        if (p.pub.isNotBlank()) {
+            if (privB64 != null && Crypto.isValidPublicKey(p.pub)) return p
+            _persistenceError.value = "Ключ аккаунта недоступен. Не удаляйте BAG; восстановите доступ с другого устройства."
+            return null
+        }
         if (privB64 != null) return null
         val kp = Crypto.generateKeyPair()
-        vault.save(kp.priv); privB64 = kp.priv
+        if (runCatching { vault.save(kp.priv) }.isFailure) { _persistenceError.value = "Не удалось сохранить ключ аккаунта"; return null }
+        privB64 = kp.priv
         val np = p.copy(pub = kp.pub)
         mutate { it.copy(profile = np) }
-        return np
+        return np.takeIf { writeState() }
     }
 
     fun sendPushToken(t: String) { signaling.send(JSONObject().put("type", "push-token").put("token", t)) }
@@ -202,15 +293,28 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val s = _state.value
         val p = s.profile ?: return
         if (s.settings.serverUrl.isBlank()) return
-        startSignaling(s.settings.serverUrl, ensureAccountKeys(p) ?: p)
+        ensureAccountKeys(p)?.let { startSignaling(s.settings.serverUrl, it) }
     }
 
     /** Регистрация: создаёт профиль и ждёт подтверждения от сервера. */
     suspend fun register(name: String, id: String, bio: String, serverUrl: String): Result<Unit> {
         val url = normalizeServerUrl(serverUrl)
         if (url.isEmpty()) return Result.failure(IllegalStateException("no-url"))
-        val kp = Crypto.generateKeyPair()
-        val profile = Profile(name.trim(), id.trim().lowercase(), bio.trim(), UUID.randomUUID().toString(), kp.pub)
+        if (storageBlocked || myId != null) return Result.failure(IllegalStateException("storage-locked"))
+        val pid = id.trim().lowercase()
+        if (!validAccountId(pid)) return Result.failure(IllegalStateException("bad-id"))
+        val journal = runCatching { JSONObject(vault.decryptLocal(pendingRegistration.readFully(), "registration").toString(Charsets.UTF_8)) }.getOrNull()
+        if (pendingRegistration.baseFile.exists() && journal == null) return Result.failure(IllegalStateException("storage-error"))
+        if (journal != null && (journal.optString("id") != pid || !sameServer(journal.optString("server"), url))) {
+            return Result.failure(IllegalStateException("pending-registration"))
+        }
+        val kp = journal?.let { Crypto.KeyPairB64(it.getString("pub"), it.getString("priv")) } ?: Crypto.generateKeyPair()
+        val profile = Profile(name.trim(), pid, bio.trim(), journal?.getString("token") ?: UUID.randomUUID().toString(), kp.pub)
+        try {
+            val p = JSONObject().put("id", pid).put("server", url).put("token", profile.token).put("pub", kp.pub).put("priv", kp.priv)
+            KeyVault.atomicWrite(pendingRegistration, vault.encryptLocal(p.toString().toByteArray(), "registration"))
+            vault.save(kp.priv); privB64 = kp.priv
+        } catch (e: Exception) { return Result.failure(IllegalStateException("storage-error", e)) }
         helloWaiter = CompletableDeferred()
         startSignaling(url, profile)
         val code = withTimeoutOrNull(12_000) { helloWaiter?.await() } ?: "timeout"
@@ -218,16 +322,20 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (code != "ok") {
             val reason = signaling.lastError
             signaling.stop()
+            // Explicit definitive rejection can be retried with a new ID; timeouts keep the journal.
+            if (code in setOf("id-taken", "bad-id", "bad-name", "bad-token", "bad-key")) pendingRegistration.delete()
             return Result.failure(IllegalStateException(if (code == "network" && reason != null) "network:$reason" else code))
         }
-        vault.save(kp.priv); privB64 = kp.priv; keyCache.clear()
-        mutate { it.copy(profile = profile, settings = it.settings.copy(serverUrl = url)) }
+        keyCache.clear()
+        mutate { it.copy(profile = profile, accountServer = url, settings = it.settings.copy(serverUrl = url)) }
+        if (!writeState()) return Result.failure(IllegalStateException("storage-error"))
+        pendingRegistration.delete()
         return Result.success(Unit)
     }
 
     // ---------------- ключи и шифрование ----------------
     private fun learnPub(id: String, pub: String?) {
-        if (pub.isNullOrBlank() || id == myId) return
+        if (pub.isNullOrBlank() || id == myId || !Crypto.isValidPublicKey(pub)) return
         val c = _state.value.contacts.find { it.id == id }
         if (c == null) { strangerPubs.putIfAbsent(id, pub); return }
         if (c.pub.isBlank()) {
@@ -270,25 +378,38 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun safetyNumber(id: String): String? {
         val mine = _state.value.profile?.pub?.ifBlank { null } ?: return null
         val theirs = pubOf(id) ?: return null
-        return Crypto.safetyNumber(mine, theirs)
+        return runCatching { Crypto.safetyNumber(mine, theirs) }.getOrNull()
     }
 
     private fun aad(kind: String, from: String, to: String, id: String) = "$kind|$from|$to|$id"
 
-    /** Сигналы звонка: тип остаётся открытым (для маршрутизации), содержимое шифруется. */
+    /** Signals remain ordered while asynchronous peer-key lookup is in progress. */
     fun sendCall(o: JSONObject): Boolean {
-        val me = myId ?: return false
-        if (signaling.state.value != ConnState.ONLINE) return false
-        val to = o.getString("to"); val type = o.getString("type")
-        fun go(k: ByteArray): Boolean {
-            val body = JSONObject(o.toString()).apply { remove("type"); remove("to"); put("t", System.currentTimeMillis()) }
-            val enc = Crypto.sealText(k, aad("call-$type", me, to, ""), body.toString())
-            return signaling.send(JSONObject().put("type", type).put("to", to).put("enc", enc))
+        if (myId == null || signaling.state.value != ConnState.ONLINE ||
+            !validAccountId(o.optString("to")) || o.optString("type").isBlank()) return false
+        return callOutgoing.trySend(JSONObject(o.toString()).put("_queuedAt", System.currentTimeMillis())).isSuccess
+    }
+
+    private suspend fun reportCallFailure(o: JSONObject) {
+        _callSignals.emit(JSONObject().put("type", "undelivered").put("kind", o.optString("type")).put("to", o.optString("to")).apply {
+            for (field in listOf("cid", "gid", "toDevice", "peer")) o.optString(field).takeIf { it.isNotBlank() }?.let { put(field, it) }
+        })
+    }
+
+    private suspend fun transmitCall(o: JSONObject) {
+        val me = myId ?: return
+        val to = o.optString("to"); val type = o.optString("type")
+        val k = ensurePeerKey(to)
+        if (k == null || myId != me || signaling.state.value != ConnState.ONLINE ||
+            System.currentTimeMillis() - o.optLong("_queuedAt") > 30_000) {
+            reportCallFailure(o)
+            return
         }
-        val k = keyFor(to)
-        if (k != null) return go(k)
-        scope.launch { ensurePeerKey(to)?.let { go(it) } }
-        return true
+        val body = JSONObject(o.toString()).apply { remove("type"); remove("to"); remove("_queuedAt"); put("t", System.currentTimeMillis()) }
+        val enc = Crypto.sealText(k, aad("call-$type", me, to, ""), body.toString())
+        if (!signaling.send(JSONObject().put("type", type).put("to", to).put("enc", enc).apply {
+                for (field in listOf("cid", "gid", "toDevice", "peer")) o.optString(field).takeIf { it.isNotBlank() }?.let { put(field, it) }
+            })) reportCallFailure(o)
     }
 
     private fun decryptCall(m: JSONObject): JSONObject? {
@@ -297,17 +418,19 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val k = keyFor(from) ?: return null
         val plain = Crypto.openText(k, aad("call-$type", from, me, ""), m.optString("enc")) ?: return null
         val body = runCatching { JSONObject(plain) }.getOrNull() ?: return null
-        if (Math.abs(System.currentTimeMillis() - body.optLong("t")) > 3 * 60_000L && type == "call-offer") return null
+        val now = System.currentTimeMillis()
+        if ((type == "call-offer" || body.optString("cid").isNotBlank()) && body.optLong("t") !in (now - 3 * 60_000L)..(now + 3 * 60_000L)) return null
+        for (field in listOf("cid", "gid", "toDevice", "peer")) {
+            val outer = m.optString(field)
+            if (outer.isNotBlank() && outer != body.optString(field)) return null
+        }
+        val fromDevice = m.optString("fromDevice")
+        if (fromDevice.isNotBlank()) body.put("fromDevice", fromDevice)
         return body.put("type", type).put("from", from).put("to", me)
     }
 
     private fun onCallSignal(m: JSONObject) {
-        val d = decryptCall(m)
-        if (d != null) { _callSignals.tryEmit(d); return }
-        if (keyFor(m.optString("from")) == null) scope.launch {
-            ensurePeerKey(m.optString("from"))
-            decryptCall(m)?.let { _callSignals.tryEmit(it) }
-        }
+        if (callIncoming.trySend(m).isFailure) reconnect()
     }
 
     // ---------------- несколько устройств ----------------
@@ -371,6 +494,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     /** Новое устройство: подключается к существующему аккаунту по коду. */
     suspend fun linkDevice(serverUrl: String, code: String): Result<Unit> {
+        if (storageBlocked || myId != null || pendingRegistration.baseFile.exists()) return Result.failure(IllegalStateException("storage-locked"))
         val url = normalizeServerUrl(serverUrl)
         if (url.isEmpty()) return Result.failure(IllegalStateException("no-url"))
         if (!Crypto.isValidCode(code)) return Result.failure(IllegalStateException("bad-code"))
@@ -389,13 +513,15 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             ?: return Result.failure(IllegalStateException("bad-code"))
         val b = runCatching { JSONObject(plain) }.getOrNull() ?: return Result.failure(IllegalStateException("bad-code"))
         val pub = b.optString("pub"); val priv = b.optString("priv")
-        if (pub.isBlank() || priv.isBlank() || (r.optString("pub").isNotBlank() && r.optString("pub") != pub)) {
+        if (!Crypto.isValidPublicKey(pub) || !Crypto.isValidPrivateKey(priv) || (r.optString("pub").isNotBlank() && r.optString("pub") != pub)) {
             return Result.failure(IllegalStateException("bad-code"))
         }
         val contacts = b.optJSONArray("contacts")?.mapObjectsSafe { Contact(it.getString("id"), it.getString("name"), it.optBoolean("fav"), it.optString("pub")) }.orEmpty()
-        vault.save(priv); privB64 = priv; keyCache.clear()
+        if (runCatching { vault.save(priv) }.isFailure) return Result.failure(IllegalStateException("storage-error"))
+        privB64 = priv; keyCache.clear()
         val profile = Profile(b.optString("name"), r.getString("id"), b.optString("bio"), token, pub)
-        mutate { s -> s.copy(profile = profile, contacts = contacts, chats = contacts.map { Chat(it.id) }, settings = s.settings.copy(serverUrl = url)) }
+        mutate { s -> s.copy(profile = profile, contacts = contacts, chats = contacts.map { Chat(it.id) }, settings = s.settings.copy(serverUrl = url), accountServer = url) }
+        if (!writeState()) return Result.failure(IllegalStateException("storage-error"))
         return Result.success(Unit)
     }
 
@@ -424,10 +550,40 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         return ok
     }
 
-    fun updateSettings(f: (Settings) -> Settings) = mutate { it.copy(settings = f(it.settings)) }
+    fun updateSettings(f: (Settings) -> Settings) = mutate {
+        val next = f(it.settings)
+        if (it.profile != null && !sameServer(it.accountServer.ifBlank { it.settings.serverUrl }, next.serverUrl)) it
+        else it.copy(settings = next)
+    }
 
     /** То же, но без задержки записи: для переключателей, которые нельзя потерять (отзеркаливание в звонке). */
-    fun updateSettingsNow(f: (Settings) -> Settings) = mutateNow(true) { it.copy(settings = f(it.settings)) }
+    fun updateSettingsNow(f: (Settings) -> Settings) = mutateNow(true) {
+        val next = f(it.settings)
+        if (it.profile != null && !sameServer(it.accountServer.ifBlank { it.settings.serverUrl }, next.serverUrl)) it else it.copy(settings = next)
+    }
+
+    private fun sendPrivacy() {
+        val s = _state.value
+        signaling.send(JSONObject().put("type", "privacy").put("hideOnline", s.settings.hideOnline)
+            .put("storyViews", s.settings.storyViews)
+            .apply {
+                if (s.pendingAudienceUpdate || s.pendingContactsUpdate) {
+                    put("storyAudience", s.settings.storyAudience)
+                    put("storyContacts", JSONArray(s.contacts.map { it.id }))
+                    put("storyAudienceUpdate", s.pendingAudienceUpdate)
+                    put("storyContactsUpdate", s.pendingContactsUpdate)
+                }
+            })
+    }
+    fun setStoryAudience(value: String) {
+        if (value !in setOf("public", "contacts")) return
+        mutate { it.copy(settings = it.settings.copy(storyAudience = value), pendingAudienceUpdate = true) }
+        sendPrivacy()
+    }
+    fun setStoryViews(value: Boolean) {
+        updateSettings { it.copy(storyViews = value) }
+        sendPrivacy()
+    }
 
     private fun subscribeAll() {
         val ids = _state.value.contacts.map { it.id }
@@ -438,16 +594,88 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     /** Временные данные TURN-сервера, выданные сигнальным сервером (null — TURN не настроен). */
     @Volatile var turn: JSONObject? = null
 
+    private fun enqueueIncoming(m: JSONObject) {
+        if (incoming.trySend(m).isFailure) reconnect()
+    }
+
+    private suspend fun processDurable(m: JSONObject) {
+        val deliveryId = m.optString("deliveryId")
+        if (deliveryId.isNotBlank() && deliveryId in _state.value.deliveredOps) {
+            if (withContext(Dispatchers.IO) { writeState() }) signaling.send(JSONObject().put("type", "delivery-ack").put("deliveryId", deliveryId))
+            return
+        }
+        val done = when (m.optString("type")) {
+            "msg" -> onIncomingMessage(m)
+            "vote" -> onVote(m)
+            "sync" -> onSync(m)
+            "ack" -> { onReceipt(m); true }
+            else -> false
+        }
+        if (!done) return
+        if (deliveryId.isNotBlank()) {
+            mutate { s -> s.copy(deliveredOps = s.deliveredOps + deliveryId) }
+            if (withContext(Dispatchers.IO) { writeState() }) {
+                signaling.send(JSONObject().put("type", "delivery-ack").put("deliveryId", deliveryId))
+            }
+        }
+    }
+
+    private fun onReceipt(m: JSONObject) {
+        val aid = m.optString("id").takeIf { it.isNotBlank() } ?: return
+        val af = m.optString("from").takeIf { it.isNotBlank() } ?: return
+        val s = _state.value
+        val chat = s.chats.find { it.isGroup && af in it.members && s.messages[it.id].orEmpty().any { x -> x.fromMe && x.id == aid } }
+        if (chat != null) {
+            updateMessage(chat.id, aid) { msg ->
+                val by = msg.deliveredBy + af
+                msg.copy(deliveredBy = by, status = if (chat.members.filter { it != myId }.all { it in by }) MsgStatus.DELIVERED else msg.status)
+            }
+        } else if (s.messages[af].orEmpty().any { it.id == aid && it.fromMe }) setStatus(af, aid, MsgStatus.DELIVERED)
+    }
+
+    private fun acceptOutgoing(m: JSONObject) {
+        val id = m.optString("id")
+        val to = m.optString("to")
+        val opId = m.optString("opId")
+        if (opId.isNotBlank()) {
+            mutate { s ->
+                val accepted = s.pendingOps.find { it.id == opId }
+                val remaining = s.pendingOps.filterNot { it.id == opId }
+                val messages = if (accepted?.type == "msg" && remaining.none { it.type == "msg" && it.targetId == accepted.targetId })
+                    s.messages.mapValues { (_, list) -> list.map { msg -> if (msg.id == accepted.targetId && msg.fromMe && msg.status == MsgStatus.SENDING) msg.copy(status = MsgStatus.SENT) else msg } }
+                else s.messages
+                s.copy(pendingOps = remaining, messages = messages)
+            }
+            lastSend.remove(opId)
+        }
+        if (m.optString("kind") != "msg") return
+        val s = _state.value
+        val group = s.chats.find { it.isGroup && to in it.members && s.messages[it.id].orEmpty().any { x -> x.id == id && x.fromMe } }
+        if (group != null) {
+            updateMessage(group.id, id) { msg ->
+                val by = msg.acceptedBy + to
+                msg.copy(acceptedBy = by, status = if (msg.status != MsgStatus.DELIVERED && group.members.filter { it != myId }.all { it in by }) MsgStatus.SENT else msg.status)
+            }
+        } else if (s.messages[to].orEmpty().any { it.id == id && it.fromMe }) setStatus(to, id, MsgStatus.SENT, MsgStatus.SENDING)
+    }
+
     private fun handle(m: JSONObject) {
         for (a in asks) if (a.first(m)) { a.second.complete(m); return }
         when (m.optString("type")) {
             "hello-ok" -> {
                 turn = m.optJSONObject("turn")
+                val audience = m.optString("storyAudience")
+                if (audience in setOf("public", "contacts")) mutate { state ->
+                    if (state.pendingAudienceUpdate) state
+                    else state.copy(settings = state.settings.copy(storyAudience = audience))
+                }
                 refreshDevices()
                 helloWaiter?.complete("ok")
                 subscribeAll()
                 sendMyAvatar()
-                if (_state.value.settings.hideOnline) signaling.send(JSONObject().put("type", "privacy").put("hideOnline", true))
+                sendPrivacy()
+                lastSend.clear()
+                drainOps()
                 // повторная отправка неотправленных
                 _state.value.messages.values.flatten().filter { it.fromMe && it.status == MsgStatus.SENDING }
                     .forEach { resend(it) }
@@ -477,32 +705,53 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 DeviceInfo(it.getString("d"), it.optString("name"), it.optLong("added"), it.optLong("seen"), it.optBoolean("online"), it.optBoolean("current"))
             }
             "devices-changed" -> refreshDevices()
-            "revoked" -> logout()
-            "avatar" -> avatars.saveBase64(m.getString("id"), m.getString("data"))
-            "msg" -> scope.launch { onIncomingMessage(m) }
-            "vote" -> scope.launch { onVote(m) }
-            "sync" -> scope.launch { onSync(m) }
-            "queued" -> {}
-            "ack" -> {
-                val aid = m.getString("id"); val af = m.getString("from")
-                val chatKey = if (_state.value.messages[af].orEmpty().any { it.id == aid }) af
-                    else _state.value.chats.firstOrNull { it.isGroup && _state.value.messages[it.id].orEmpty().any { x -> x.id == aid } }?.id ?: af
-                setStatus(chatKey, aid, MsgStatus.DELIVERED)
+            "revoked" -> logout(force = true)
+            "avatar" -> scope.launch(Dispatchers.IO) { runCatching { avatars.saveBase64(m.getString("id"), m.getString("data")) } }
+            "msg", "vote", "sync", "ack" -> enqueueIncoming(m)
+            "accepted" -> acceptOutgoing(m)
+            "privacy-ok" -> {
+                val audience = m.optString("storyAudience")
+                mutate { state -> state.copy(
+                    pendingAudienceUpdate = state.pendingAudienceUpdate && !(m.optBoolean("storyAudienceUpdate") && audience == state.settings.storyAudience),
+                    pendingContactsUpdate = state.pendingContactsUpdate && !m.optBoolean("storyContactsUpdate")
+                ) }
             }
+            "queued" -> {}
             "typing" -> onTyping(m.getString("from"))
             "status" -> onStatus(m)
             "status-del" -> onStatusDel(m)
             "status-comment" -> onStatusComment(m)
             "status-comment-del" -> onStatusCommentDel(m)
             "status-comments" -> onStatusComments(m)
+            "statuses-snapshot" -> {
+                val author = m.optString("from")
+                val ids = m.optJSONArray("ids") ?: return
+                val live = (0 until ids.length()).map { ids.optString(it) }.toSet()
+                mutate { state ->
+                    val pending = state.pendingOps.filter { it.type == "status" }.map { it.targetId }.toSet()
+                    state.copy(stories = state.stories.filter { it.authorId != author || it.sid in live || (author == myId && it.sid in pending) }).tidyStories()
+                }
+            }
             "status-react" -> onStatusReact(m)
             "status-view" -> onStatusView(m)
             "status-stats" -> onStatusStats(m)
             "undelivered" -> {
                 val kind = m.optString("kind")
-                if (kind == "msg") setStatus(m.getString("to"), m.optString("id"), MsgStatus.FAILED)
+                m.optString("opId").takeIf { it.isNotBlank() }?.let { operation ->
+                    lastSend.remove(operation)
+                    if (kind.startsWith("status") && m.optString("reason") in setOf("status-unavailable", "forbidden", "bad-frame")) {
+                        mutate { state -> state.copy(pendingOps = state.pendingOps.filterNot { it.id == operation }) }
+                        subscribeAll() // reconcile from server
+                    }
+                }
+                if (kind == "msg") {
+                    val target = m.optString("to")
+                    val mid = m.optString("id")
+                    val chat = _state.value.chats.firstOrNull { it.isGroup && target in it.members && _state.value.messages[it.id].orEmpty().any { x -> x.id == mid && x.fromMe } }
+                    setStatus(chat?.id ?: target, mid, MsgStatus.FAILED)
+                }
                 else if (kind == "ack" || kind == "vote") {}
-                else if (kind.startsWith("call") || kind == "ice") _callSignals.tryEmit(m)
+                else if (kind.startsWith("call") || kind == "ice") scope.launch { _callSignals.emit(m) }
             }
             "call-offer", "call-sdp", "call-answer", "ice", "call-end", "call-reject", "call-taken" -> onCallSignal(m)
         }
@@ -518,70 +767,157 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
     }
 
-    private suspend fun onIncomingMessage(m: JSONObject) {
-        val me0 = myId ?: return
-        val from = m.getString("from").lowercase()
-        val id = m.getString("id")
-        val key = ensurePeerKey(from) ?: return
-        val plain = Crypto.openText(key, aad("msg", from, me0, id), m.optString("enc")) ?: return
-        val p = runCatching { JSONObject(plain) }.getOrNull() ?: return
-        val me = from
-        val att = parseAtt(id, p.optJSONObject("att"))
+    private fun validMessageId(id: String) = id.matches(Regex("[A-Za-z0-9_-]{1,128}"))
+    private fun validAccountId(id: String) = id.matches(Regex("[a-z0-9_]{4,20}"))
+    private fun membersOf(p: JSONObject): List<String> = p.optJSONArray("gm")?.let { a ->
+        (0 until a.length()).map { i -> a.optString(i).lowercase() }.filter { validAccountId(it) }.distinct()
+    }.orEmpty()
+
+    private suspend fun onIncomingMessage(m: JSONObject): Boolean {
+        val me = myId ?: return false
+        val from = m.optString("from").lowercase()
+        val id = m.optString("id")
+        if (!validAccountId(from) || !validMessageId(id)) return true
+        val key = keyFor(from) ?: run {
+            lookup(from) ?: return false // transient transport failure: allow server replay
+            keyFor(from) ?: return true // no usable key in a successful lookup: permanently invalid envelope
+        }
+        val p = withContext(Dispatchers.Default) {
+            runCatching { JSONObject(Crypto.openText(key, aad("msg", from, me, id), m.optString("enc")) ?: return@runCatching null) }.getOrNull()
+        } ?: return true
         val gid = p.optString("gid")
         val group = gid.startsWith("g-")
+        if (gid.isNotBlank() && (!group || !validMessageId(gid))) return true
         val chatId = if (group) gid else from
-        val msg = Message(
-            id = id, chatId = chatId, fromMe = false, text = p.optString("text"),
-            time = m.optLong("ts", 0L).takeIf { it > 0 } ?: System.currentTimeMillis(), status = MsgStatus.DELIVERED,
-            replyText = p.optString("reply").ifBlank { null }, att = att, from = if (group) from else "",
-        )
-        ensureContact(from, p.optString("name").ifBlank { from })
-        val gMembers = if (group) p.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i).lowercase() } }.orEmpty() else emptyList()
-        if (group && me0 !in gMembers) {   // меня исключили (или группа не моя): убираем чат
-            if (_state.value.chats.any { it.id == gid }) mutate { s -> s.copy(messages = s.messages - gid, chats = s.chats.filterNot { it.id == gid }) }
-            return
-        }
-        val reading = openChatId == chatId && appInForeground
-        var added = false
-        mutate { s ->
-            if (s.messages[chatId].orEmpty().any { it.id == msg.id }) return@mutate s
-            added = true
-            val chat = (s.chats.find { it.id == chatId } ?: Chat(chatId)).let {
-                if (group) it.copy(title = p.optString("gt").ifBlank { it.title.ifBlank { "Группа" } }, members = gMembers) else it
+        val existing = _state.value.chats.find { it.id == chatId }
+        val gMembers = if (group) membersOf(p) else emptyList()
+        val newOwner = p.optString("go")
+        val revision = p.optLong("gr")
+        val action = p.optString("ga")
+        if (group) {
+            if (gMembers.size > 100 || gMembers.size < 1) return true
+            if (existing == null) {
+                // New invitation must include both local user and the authenticated inviting party.
+                if (me !in gMembers || from !in gMembers || gid in _state.value.departedGroups) return true
+                if (newOwner.isNotBlank() && newOwner != from) return true
+            } else {
+                if (from !in existing.members || gid in _state.value.departedGroups) return true
+                val old = existing.members.toSet()
+                val proposed = gMembers.toSet()
+                val titleChanged = p.optString("gt").isNotBlank() && p.optString("gt") != existing.title
+                if (old != proposed || titleChanged) {
+                    val leaving = action == "leave" && proposed == old - from && !titleChanged
+                    val ownerChange = existing.groupOwner.isNotBlank() && from == existing.groupOwner &&
+                        action in setOf("update", "leave") && revision > existing.groupRevision
+                    // Legacy groups have no owner. Only existing members may issue legacy notices.
+                    val legacyChange = existing.groupOwner.isBlank() && (action == "update" || action.isBlank())
+                    if (!leaving && !ownerChange && !legacyChange) {
+                        // An ordinary/delayed group message cannot rewrite membership.
+                        if (from !in old) return true
+                    } else if (me !in proposed) {
+                        mutate { state ->
+                            state.copy(departedGroups = state.departedGroups + gid,
+                                chats = state.chats.map { if (it.id == gid) it.copy(archived = true, members = gMembers, groupRevision = maxOf(it.groupRevision, revision)) else it })
+                        }
+                        return true
+                    }
+                }
             }
-            s.copy(
-                messages = s.messages + (chatId to (s.messages[chatId].orEmpty() + msg).sortedBy { it.time }),
-                chats = upsertChat(s.chats, chat.copy(unread = if (reading) 0 else chat.unread + 1, lastTime = maxOf(chat.lastTime, msg.time))),
-            )
         }
-        if (_state.value.settings.sendReceipts) signaling.send(JSONObject().put("type", "ack").put("to", from).put("id", msg.id))
+        val duplicate = _state.value.messages[chatId].orEmpty().any { it.id == id }
+        if (!duplicate) {
+            val att = withContext(Dispatchers.IO) { parseAtt("$from:$chatId:$id", p.optJSONObject("att")) }
+            val msg = Message(id, chatId, false, p.optString("text"),
+                m.optLong("ts", 0L).takeIf { it > 0 } ?: System.currentTimeMillis(), MsgStatus.DELIVERED,
+                p.optString("reply").ifBlank { null }, att, from = if (group) from else "")
+            ensureContact(from, p.optString("name").ifBlank { from })
+            val reading = openChatId == chatId && appInForeground
+            mutate { s ->
+                if (s.messages[chatId].orEmpty().any { it.id == id }) return@mutate s
+                val chat = s.chats.find { it.id == chatId } ?: Chat(chatId)
+                val updateAllowed = group && (existing == null ||
+                    (action == "leave" && gMembers.toSet() == chat.members.toSet() - from) ||
+                    (chat.groupOwner == from && action == "update" && revision > chat.groupRevision) ||
+                    (chat.groupOwner.isBlank() && from in chat.members && action in setOf("", "update")))
+                val c = if (updateAllowed) chat.copy(
+                    title = p.optString("gt").ifBlank { chat.title.ifBlank { "Группа" } },
+                    members = gMembers,
+                    groupOwner = if (existing == null) newOwner.takeIf { it in gMembers }.orEmpty()
+                        else if (chat.groupOwner == from && action == "leave") gMembers.sorted().firstOrNull().orEmpty() else chat.groupOwner,
+                    groupRevision = maxOf(chat.groupRevision, revision)
+                ) else chat
+                s.copy(messages = s.messages + (chatId to (s.messages[chatId].orEmpty() + msg).sortedBy { it.time }),
+                    chats = upsertChat(s.chats, c.copy(unread = if (reading) 0 else c.unread + 1, lastTime = maxOf(c.lastTime, msg.time))))
+            }
+            applyDeferred(chatId, id)
+            val state = _state.value
+            val chat = state.chats.find { it.id == chatId }
+            if (!reading && !appInForeground && state.settings.notifyMessages && !isMuted(chat)) {
+                val text = if (state.settings.notifyPreview) (if (group) nameOf(from) + ": " else "") + msg.preview() else "Новое сообщение"
+                Notifier.message(ctx, chatId, nameOf(chatId), text, silent = chat?.silent == true)
+            }
+        }
+        if (!withContext(Dispatchers.IO) { writeState() }) return false
+        if (_state.value.settings.sendReceipts) signaling.send(JSONObject().put("type", "ack").put("to", from).put("id", id))
         _typing.update { it - from }
-        val st = _state.value
-        val chat = st.chats.find { it.id == chatId }
-        if (added && !reading && !appInForeground && st.settings.notifyMessages && !isMuted(chat)) {
-            val text = if (st.settings.notifyPreview) (if (group) nameOf(from) + ": " else "") + msg.preview() else "Новое сообщение"
-            Notifier.message(ctx, chatId, nameOf(chatId), text, silent = chat?.silent == true)
-        }
+        return true
     }
 
-    private suspend fun onVote(m: JSONObject) {
-        val me = myId ?: return
+    private suspend fun onVote(m: JSONObject): Boolean {
+        val me = myId ?: return false
         val from = m.getString("from").lowercase()
         val id = m.getString("id")
-        val key = ensurePeerKey(from) ?: return
-        val plain = Crypto.openText(key, aad("vote", from, me, id), m.optString("enc")) ?: return
-        val body = runCatching { JSONObject(plain) }.getOrNull() ?: return
+        val key = keyFor(from) ?: run {
+            lookup(from) ?: return false // transient transport failure: allow server replay
+            keyFor(from) ?: return true // no usable key in a successful lookup: permanently invalid envelope
+        }
+        val plain = Crypto.openText(key, aad("vote", from, me, id), m.optString("enc")) ?: return true
+        val body = runCatching { JSONObject(plain) }.getOrNull() ?: return true
         // «x» — расширенные действия поверх канала голосов (старые версии их просто игнорируют)
         val gidB = body.optString("gid").takeIf { it.startsWith("g-") }
         // действия принимаем только от участников группы
-        if (gidB != null && _state.value.chats.find { it.id == gidB }?.members?.contains(from) != true) return
-        if (body.optString("x") == "typing") { if (gidB != null) onGroupTyping(gidB, from); return }
-        if (body.has("x")) { applyAction(gidB ?: from, from, id, body); return }
-        updateMessage(gidB ?: from, id) { msg -> applyVote(msg, from, body.optInt("opt", -1)) }
+        if (gidB != null && (gidB in _state.value.departedGroups || _state.value.chats.find { it.id == gidB }?.members?.contains(from) != true)) return true
+        if (body.optString("x") == "typing") { if (gidB != null) onGroupTyping(gidB, from); return true }
+        applyOrDefer(gidB ?: from, from, id, body)
+        return true
+    }
+
+    private fun applyOrDefer(chat: String, who: String, mid: String, b: JSONObject) {
+        val action = b.optString("x")
+        if (action in setOf("tag", "typing")) {
+            if (action == "tag") applyAction(chat, who, mid, b)
+            return
+        }
+        if (!validMessageId(mid)) return
+        if (_state.value.messages[chat].orEmpty().none { it.id == mid }) {
+            val entry = DeferredAction(chat, who, mid, b.toString())
+            mutate { s ->
+                if (entry in s.deferredActions || s.deferredActions.size >= 5000 || s.deferredActions.count { it.who == who } >= 500) s
+                else s.copy(deferredActions = s.deferredActions + entry)
+            }
+            return
+        }
+        if (b.has("x")) applyAction(chat, who, mid, b)
+        else updateMessage(chat, mid) { msg -> applyVote(msg, who, b.optInt("opt", -1)) }
+    }
+
+    private fun applyDeferred(chat: String, mid: String) {
+        val entries = _state.value.deferredActions.filter { it.chat == chat && it.mid == mid }
+        if (entries.isEmpty()) return
+        for (entry in entries) runCatching {
+            val body = JSONObject(entry.body)
+            if (body.has("x")) applyAction(chat, entry.who, mid, body)
+            else updateMessage(chat, mid) { msg -> applyVote(msg, entry.who, body.optInt("opt", -1)) }
+        }
+        mutate { s -> s.copy(deferredActions = s.deferredActions.filterNot { it.chat == chat && it.mid == mid }) }
     }
 
     /** Реакция, правка или удаление. [who] — кто совершил действие, [chat] — в каком чате лежит сообщение. */
+    private fun isAuthor(m: Message, who: String): Boolean =
+        if (m.fromMe) who == myId else if (m.chatId.startsWith("g-")) m.from == who else m.chatId == who
+
     private fun applyAction(chat: String, who: String, mid: String, b: JSONObject) {
+        if (chat in _state.value.departedGroups) return
         when (b.optString("x")) {
             "react" -> updateMessage(chat, mid) { m ->
                 val e = b.optString("e")
@@ -589,7 +925,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }
             "edit" -> updateMessage(chat, mid) { m ->
                 // править можно только своё: у получателя сообщение чужое, у отправителя — своё
-                if (m.fromMe != (who == myId)) m else m.copy(text = b.optString("text"), edited = true)
+                if (!isAuthor(m, who)) m else m.copy(text = b.optString("text"), edited = true)
             }
             "pin" -> mutate { s ->
                 val on = b.optBoolean("on", true)
@@ -606,35 +942,74 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }
             "del" -> mutate { s ->
                 val m = s.messages[chat].orEmpty().find { it.id == mid }
-                if (m == null || m.fromMe != (who == myId)) s
+                if (m == null || !isAuthor(m, who)) s
                 else s.copy(messages = s.messages + (chat to s.messages[chat].orEmpty().filterNot { it.id == mid }))
             }
         }
     }
 
+    private fun persistOps(ops: List<PendingOp>) {
+        if (ops.isEmpty()) return
+        mutate { it.copy(pendingOps = it.pendingOps + ops) }
+        drainOps()
+    }
+
+    private fun op(type: String, to: String, mid: String, body: JSONObject) =
+        PendingOp(UUID.randomUUID().toString(), type, to, mid, body.toString())
+
+    /** Durable actions are sent only after their local outbox has been written. */
+    private fun drainOps() {
+        if (drainingOps || signaling.state.value != ConnState.ONLINE || myId == null) return
+        drainingOps = true
+        scope.launch {
+            try {
+                if (!withContext(Dispatchers.IO) { writeState() }) return@launch
+                val me = myId ?: return@launch
+                for (operation in _state.value.pendingOps) {
+                    if (myId != me || signaling.state.value != ConnState.ONLINE) break
+                    if (System.currentTimeMillis() - (lastSend[operation.id] ?: 0L) < 10_000L) continue
+                    val body = JSONObject(operation.body)
+                    if (operation.type == "vote" || (operation.type == "sync" && body.optString("k") in setOf("act", "vote"))) {
+                        val mid = if (operation.type == "sync") body.optString("mid") else operation.targetId
+                        val chat = if (operation.type == "sync") body.optString("peer") else body.optString("gid", operation.to)
+                        if (_state.value.messages[chat].orEmpty().any { it.id == mid && it.fromMe && it.status == MsgStatus.SENDING }) continue
+                    }
+                    val packet = if (operation.type.startsWith("status")) {
+                        JSONObject(operation.body).put("type", operation.type).put("opId", operation.id)
+                    } else {
+                        val key = ensurePeerKey(operation.to) ?: continue
+                        JSONObject().put("type", operation.type).put("to", operation.to).put("id", operation.targetId)
+                            .put("opId", operation.id)
+                            .put("enc", Crypto.sealText(key, aad(operation.type, me, operation.to, operation.targetId), operation.body))
+                    }
+                    if (!signaling.send(packet)) break
+                    if (signaling.durableAck) lastSend[operation.id] = System.currentTimeMillis()
+                    else mutate { state ->
+                        val remaining = state.pendingOps.filterNot { it.id == operation.id }
+                        val messages = if (operation.type == "msg" && remaining.none { it.type == "msg" && it.targetId == operation.targetId })
+                            state.messages.mapValues { (_, list) -> list.map { msg -> if (msg.id == operation.targetId && msg.fromMe && msg.status == MsgStatus.SENDING) msg.copy(status = MsgStatus.SENT) else msg } }
+                        else state.messages
+                        state.copy(pendingOps = remaining, messages = messages)
+                    }
+                }
+            } finally { drainingOps = false }
+        }
+    }
+
     /** Отправляет действие собеседнику и копию на мои другие устройства. */
     private fun sendAction(chat: String, mid: String, body: JSONObject) {
+        if (chat in _state.value.departedGroups) return
         val me = myId ?: return
-        keyFor(me)?.let { own ->
-            val sid = UUID.randomUUID().toString()
-            val sb = JSONObject(body.toString()).put("k", "act").put("peer", chat).put("mid", mid)
-            signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid).put("enc", Crypto.sealText(own, aad("sync", me, me, sid), sb.toString())))
+        val ops = mutableListOf<PendingOp>()
+        val sid = UUID.randomUUID().toString()
+        val sb = JSONObject(body.toString()).put("k", "act").put("peer", chat).put("mid", mid)
+        ops += op("sync", me, sid, sb)
+        val members = if (chat.startsWith("g-")) groupMembersExceptMe(chat) else listOf(chat).filter { it != me }
+        members.forEach { to ->
+            val gb = JSONObject(body.toString()).apply { if (chat.startsWith("g-")) put("gid", chat) }
+            ops += op("vote", to, mid, gb)
         }
-        if (chat.startsWith("g-")) {
-            val members = _state.value.chats.find { it.id == chat }?.members.orEmpty().filter { it != me }
-            val gb = JSONObject(body.toString()).put("gid", chat)
-            members.forEach { to -> scope.launch {
-                val key = ensurePeerKey(to) ?: return@launch
-                signaling.send(JSONObject().put("type", "vote").put("to", to).put("id", mid)
-                    .put("enc", Crypto.sealText(key, aad("vote", me, to, mid), gb.toString())))
-            } }
-            return
-        }
-        if (chat != me && !chat.startsWith("g-")) scope.launch {
-            val key = ensurePeerKey(chat) ?: return@launch
-            signaling.send(JSONObject().put("type", "vote").put("to", chat).put("id", mid)
-                .put("enc", Crypto.sealText(key, aad("vote", me, chat, mid), body.toString())))
-        }
+        persistOps(ops)
     }
 
     fun react(chat: String, mid: String, emoji: String) {
@@ -650,6 +1025,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val me = myId ?: return
         val t = text.trim()
         if (t.isEmpty()) return
+        if (_state.value.messages[chat].orEmpty().none { it.id == mid && it.fromMe }) return
         val body = JSONObject().put("x", "edit").put("text", t)
         applyAction(chat, me, mid, body)
         sendAction(chat, mid, body)
@@ -685,25 +1061,26 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     /** Удалить сообщение и у собеседника тоже (только своё). */
     fun deleteForEveryone(chat: String, mid: String) {
         val me = myId ?: return
+        if (_state.value.messages[chat].orEmpty().none { it.id == mid && it.fromMe }) return
         val body = JSONObject().put("x", "del")
         applyAction(chat, me, mid, body)
         sendAction(chat, mid, body)
     }
 
     /** Копия, пришедшая с другого моего устройства: отправленное сообщение или голос. */
-    private fun onSync(m: JSONObject) {
-        val me = myId ?: return
-        if (m.optString("from").lowercase() != me) return
-        val key = keyFor(me) ?: return
+    private suspend fun onSync(m: JSONObject): Boolean {
+        val me = myId ?: return false
+        if (m.optString("from").lowercase() != me) return true
+        val key = keyFor(me) ?: return false
         val sid = m.optString("id")
-        val p = runCatching { JSONObject(Crypto.openText(key, aad("sync", me, me, sid), m.optString("enc")) ?: return) }.getOrNull() ?: return
-        val peer = p.optString("peer").lowercase().ifBlank { return }
+        val p = runCatching { JSONObject(Crypto.openText(key, aad("sync", me, me, sid), m.optString("enc")) ?: return true) }.getOrNull() ?: return true
+        val peer = p.optString("peer").lowercase().ifBlank { return true }
         val mid = p.optString("mid")
         when (p.optString("k")) {
-            "act" -> applyAction(peer, me, mid, p)
-            "vote" -> updateMessage(peer, mid) { applyVote(it, me, p.optInt("opt", -1)) }
+            "act", "vote" -> applyOrDefer(peer, me, mid, p)
             "msg" -> {
-                val att = parseAtt(mid, p.optJSONObject("att"))
+                if (!validMessageId(mid) || peer in _state.value.departedGroups || _state.value.messages[peer].orEmpty().any { it.id == mid }) return true
+                val att = withContext(Dispatchers.IO) { parseAtt("$me:$peer:$mid", p.optJSONObject("att")) }
                 val msg = Message(
                     mid, peer, true, p.optString("text"), p.optLong("ts", System.currentTimeMillis()),
                     if (peer == me) MsgStatus.DELIVERED else MsgStatus.SENT, p.optString("reply").ifBlank { null }, att,
@@ -711,21 +1088,23 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 if (peer != me && !peer.startsWith("g-")) ensureContact(peer, nameOf(peer))
                 val gMembers = p.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i).lowercase() } }.orEmpty()
                 if (peer.startsWith("g-") && gMembers.isNotEmpty() && me !in gMembers) {   // я вышел из группы на другом устройстве
-                    mutate { s -> s.copy(messages = s.messages - peer, chats = s.chats.filterNot { it.id == peer }) }
-                    return
+                    mutate { s -> s.copy(departedGroups = s.departedGroups + peer, chats = s.chats.map { if (it.id == peer) it.copy(archived = true, members = gMembers) else it }) }
+                    return true
                 }
                 mutate { s ->
                     if (s.messages[peer].orEmpty().any { it.id == mid }) return@mutate s
                     val chat = (s.chats.find { it.id == peer } ?: Chat(peer)).let {
-                        if (peer.startsWith("g-") && gMembers.isNotEmpty()) it.copy(title = p.optString("gt").ifBlank { it.title }, members = gMembers) else it
+                        if (peer.startsWith("g-") && gMembers.isNotEmpty() && (it.members.isEmpty() || p.optLong("gr") >= it.groupRevision)) it.copy(title = p.optString("gt").ifBlank { it.title }, members = gMembers, groupOwner = p.optString("go", it.groupOwner), groupRevision = maxOf(it.groupRevision, p.optLong("gr"))) else it
                     }
                     s.copy(
                         messages = s.messages + (peer to (s.messages[peer].orEmpty() + msg).sortedBy { it.time }),
                         chats = upsertChat(s.chats, chat.copy(lastTime = maxOf(chat.lastTime, msg.time))),
                     )
                 }
+                applyDeferred(peer, mid)
             }
         }
+        return true
     }
 
     private fun applyRsvp(msg: Message, who: String, answer: String): Message {
@@ -774,7 +1153,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     private fun onStatus(m: JSONObject) {
         val from = m.getString("from")
-        if (_state.value.contacts.none { it.id == from }) return
+        if (from != myId && _state.value.contacts.none { it.id == from }) return
         val time = m.optLong("time", 0L).takeIf { it > 0 } ?: System.currentTimeMillis()
         val story = Story(m.optString("sid", UUID.randomUUID().toString()), from, m.optString("text"), m.optInt("color"), time, m.optString("img").ifBlank { null },
             m.optString("rf").ifBlank { null }, m.optLong("rt"))
@@ -808,7 +1187,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     /** Чужая реакция или просмотр моего статуса (приходит только автору). */
     private fun onStatusReact(m: JSONObject) = updateStat(m.optString("sid"), m.optString("from")) { st, who ->
         val emoji = m.optString("emoji")
-        st.copy(views = if (who in st.views) st.views else st.views + (who to m.optLong("time", System.currentTimeMillis())),
+        st.copy(views = if (who in st.views || m.optLong("time", 0L) <= 0L) st.views else st.views + (who to m.optLong("time")),
             reacts = if (emoji.isBlank()) st.reacts - who else st.reacts + (who to emoji))
     }
 
@@ -856,9 +1235,12 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     suspend fun lookup(id: String): LookupResult? {
         val key = id.trim().lowercase()
         val d = CompletableDeferred<LookupResult>()
-        lookups[key] = d
-        if (!signaling.send(JSONObject().put("type", "lookup").put("id", key))) { lookups.remove(key); return null }
-        return withTimeoutOrNull(6000) { d.await() }.also { lookups.remove(key) }
+        val existing = lookups.putIfAbsent(key, d)
+        if (existing != null) return withTimeoutOrNull(6000) { existing.await() }
+        try {
+            if (!signaling.send(JSONObject().put("type", "lookup").put("id", key))) return null
+            return withTimeoutOrNull(6000) { d.await() }
+        } finally { lookups.remove(key, d) }
     }
 
     /** Что известно о звонящем: подсказка на экране входящего звонка от не-контакта. */
@@ -878,11 +1260,16 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     private fun ensureContact(id: String, name: String) {
         if (id == myId || _state.value.contacts.any { it.id == id }) return
-        mutate { it.copy(contacts = it.contacts + Contact(id, name, pub = strangerPubs[id].orEmpty())) }
+        mutate { it.copy(contacts = it.contacts + Contact(id, name, pub = strangerPubs[id].orEmpty()), pendingContactsUpdate = it.settings.storyAudience == "contacts" || it.pendingContactsUpdate) }
         signaling.send(JSONObject().put("type", "subscribe").put("ids", JSONArray(listOf(id))))
+        sendPrivacy()
     }
 
-    fun removeContact(id: String) = mutate { it.copy(contacts = it.contacts.filterNot { c -> c.id == id }) }
+    fun removeContact(id: String) {
+        mutate { it.copy(contacts = it.contacts.filterNot { c -> c.id == id }, pendingContactsUpdate = it.settings.storyAudience == "contacts" || it.pendingContactsUpdate) }
+        signaling.send(JSONObject().put("type", "unsubscribe").put("ids", JSONArray(listOf(id))))
+        sendPrivacy()
+    }
     fun toggleFavorite(id: String) = mutate { s ->
         s.copy(contacts = s.contacts.map { if (it.id == id) it.copy(favorite = !it.favorite) else it })
     }
@@ -901,6 +1288,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun sendMessage(peer: String, text: String, replyText: String? = null, att: Attachment? = null, id: String = UUID.randomUUID().toString()) {
         val t = text.trim()
         if (t.isEmpty() && att == null) return
+        if (myId == null || !validMessageId(id) || peer in _state.value.departedGroups) return
+        if (_state.value.messages[peer].orEmpty().any { it.id == id }) return
         val msg = Message(
             id, peer, true, t, System.currentTimeMillis(),
             MsgStatus.SENDING, replyText, att,
@@ -982,78 +1371,66 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     fun vote(chat: String, msgId: String, opt: Int) {
+        if (chat in _state.value.departedGroups) return
         val me = myId ?: return
         updateMessage(chat, msgId) { applyVote(it, me, opt) }
-        val own = keyFor(me)
-        if (own != null) {
-            val sid = UUID.randomUUID().toString()
-            val body = JSONObject().put("k", "vote").put("peer", chat).put("mid", msgId).put("opt", opt)
-            signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid).put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
+        val ops = mutableListOf(op("sync", me, UUID.randomUUID().toString(),
+            JSONObject().put("k", "vote").put("peer", chat).put("mid", msgId).put("opt", opt)))
+        val members = if (chat.startsWith("g-")) groupMembersExceptMe(chat) else listOf(chat).filter { it != me }
+        members.forEach { to ->
+            ops += op("vote", to, msgId, JSONObject().put("opt", opt).apply { if (chat.startsWith("g-")) put("gid", chat) })
         }
-        if (chat.startsWith("g-")) {
-            val body = JSONObject().put("opt", opt).put("gid", chat).toString()
-            groupMembersExceptMe(chat).forEach { to -> scope.launch {
-                val key = ensurePeerKey(to) ?: return@launch
-                signaling.send(JSONObject().put("type", "vote").put("to", to).put("id", msgId)
-                    .put("enc", Crypto.sealText(key, aad("vote", me, to, msgId), body)))
-            } }
-        } else if (chat != me) scope.launch {
-            val key = ensurePeerKey(chat) ?: return@launch
-            val enc = Crypto.sealText(key, aad("vote", me, chat, msgId), JSONObject().put("opt", opt).toString())
-            signaling.send(JSONObject().put("type", "vote").put("to", chat).put("id", msgId).put("enc", enc))
-        }
+        persistOps(ops)
     }
 
     /** Создаёт группу: у каждого участника сообщения приходят отдельным зашифрованным сообщением. */
     fun createGroup(title: String, members: List<String>): String? {
         val me = myId ?: return null
         val all = (members.map { it.lowercase() } + me).distinct()
-        if (all.size < 2 || title.isBlank()) return null
-        val gid = "g-" + UUID.randomUUID().toString().replace("-", "").take(10)
-        mutate { s -> s.copy(chats = upsertChat(s.chats, Chat(gid, lastTime = System.currentTimeMillis(), title = title.trim().take(40), members = all))) }
-        sendMessage(gid, "Группа «${title.trim().take(40)}» создана")
+        if (all.size !in 2..100 || title.isBlank() || all.any { !validAccountId(it) }) return null
+        val gid = "g-" + UUID.randomUUID().toString().replace("-", "")
+        mutate { s -> s.copy(chats = upsertChat(s.chats, Chat(gid, lastTime = System.currentTimeMillis(), title = title.trim().take(40), members = all, groupOwner = me, groupRevision = 1))) }
+        sendGroupNotice(gid, title.trim().take(40), all, all, "Группа «${title.trim().take(40)}» создана", action = "create")
         return gid
     }
 
-    /** Служебное сообщение группы (состав/название изменились): уходит [recipients] с новым составом [members]. */
-    private fun sendGroupNotice(gid: String, title: String, members: List<String>, recipients: List<String>, text: String, localToo: Boolean = true) {
+    /** Group membership changes are authenticated by the enclosing E2E envelope. */
+    private fun sendGroupNotice(gid: String, title: String, members: List<String>, recipients: List<String>, text: String, localToo: Boolean = true, action: String = "update") {
         val me = myId ?: return
+        val chat = _state.value.chats.find { it.id == gid } ?: return
         val id = UUID.randomUUID().toString()
         val time = System.currentTimeMillis()
+        val revision = if (action == "create") chat.groupRevision else chat.groupRevision + 1
+        val owner = if (action == "leave" && chat.groupOwner == me) members.sorted().firstOrNull().orEmpty() else chat.groupOwner
         val payload = JSONObject().put("text", text).put("reply", "").put("name", _state.value.profile?.name.orEmpty())
-            .put("gid", gid).put("gt", title).put("gm", JSONArray(members))
-        if (localToo) {
-            val msg = Message(id, gid, true, text, time, MsgStatus.SENT)
-            mutate { s ->
-                val chat = s.chats.find { it.id == gid } ?: return@mutate s
-                s.copy(messages = s.messages + (gid to (s.messages[gid].orEmpty() + msg)), chats = upsertChat(s.chats, chat.copy(title = title, members = members, lastTime = time)))
-            }
+            .put("gid", gid).put("gt", title).put("gm", JSONArray(members)).put("ga", action).put("go", owner).put("gr", revision)
+        val ops = recipients.filter { it != me }.distinct().map { to -> op("msg", to, id, payload) }.toMutableList()
+        val sid = "s-$id"
+        val body = JSONObject(payload.toString()).put("k", "msg").put("peer", gid).put("mid", id).put("ts", time)
+        ops += op("sync", me, sid, body)
+        mutate { state ->
+            val updated = chat.copy(title = title, members = members, lastTime = time, groupOwner = owner, groupRevision = revision, archived = !localToo)
+            val messages = if (localToo) state.messages + (gid to (state.messages[gid].orEmpty() + Message(id, gid, true, text, time, MsgStatus.SENDING))) else state.messages
+            state.copy(messages = messages, chats = upsertChat(state.chats, updated),
+                pendingOps = state.pendingOps + ops, departedGroups = if (localToo) state.departedGroups else state.departedGroups + gid)
         }
-        recipients.filter { it != me }.distinct().forEach { to -> scope.launch {
-            val key = ensurePeerKey(to) ?: return@launch
-            signaling.send(JSONObject().put("type", "msg").put("to", to).put("id", id)
-                .put("enc", Crypto.sealText(key, aad("msg", me, to, id), payload.toString())))
-        } }
-        keyFor(me)?.let { own ->
-            val sid = "s-$id"
-            val body = JSONObject(payload.toString()).put("k", "msg").put("peer", gid).put("mid", id).put("ts", time)
-            signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid)
-                .put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
-        }
+        drainOps()
     }
 
     private fun myName() = _state.value.profile?.name.orEmpty()
 
     fun addGroupMembers(gid: String, ids: List<String>) {
         val chat = _state.value.chats.find { it.id == gid } ?: return
+        if (myId !in chat.members || (chat.groupOwner.isNotBlank() && chat.groupOwner != myId)) return
         val add = ids.map { it.lowercase() }.filter { it !in chat.members }
-        if (add.isEmpty()) return
+        if (add.isEmpty() || add.any { !validAccountId(it) } || chat.members.size + add.size > 100) return
         val members = chat.members + add
         sendGroupNotice(gid, chat.title, members, members, "${myName()} добавил(а): " + add.joinToString { nameOf(it) })
     }
 
     fun removeGroupMember(gid: String, id: String) {
         val chat = _state.value.chats.find { it.id == gid } ?: return
+        if (myId !in chat.members || (chat.groupOwner.isNotBlank() && chat.groupOwner != myId)) return
         if (id !in chat.members || id == myId) return
         // исключённый тоже получает уведомление: увидев, что его нет в составе, он удалит чат
         sendGroupNotice(gid, chat.title, chat.members - id, chat.members, "${myName()} исключил(а): ${nameOf(id)}")
@@ -1061,6 +1438,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun renameGroup(gid: String, title: String) {
         val chat = _state.value.chats.find { it.id == gid } ?: return
+        if (myId !in chat.members || (chat.groupOwner.isNotBlank() && chat.groupOwner != myId)) return
         val t = title.trim().take(40)
         if (t.isEmpty() || t == chat.title) return
         sendGroupNotice(gid, t, chat.members, chat.members, "${myName()} переименовал(а) группу в «$t»")
@@ -1069,15 +1447,15 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun leaveGroup(gid: String) {
         val me = myId ?: return
         val chat = _state.value.chats.find { it.id == gid } ?: return
-        sendGroupNotice(gid, chat.title, chat.members - me, chat.members - me, "${myName()} вышел(а) из группы", localToo = false)
-        mutate { s -> s.copy(messages = s.messages - gid, chats = s.chats.filterNot { it.id == gid }) }
+        sendGroupNotice(gid, chat.title, chat.members - me, chat.members - me, "${myName()} вышел(а) из группы", localToo = false, action = "leave")
     }
 
     /** Отправка в группу: каждому участнику отдельно (ключи попарные), плюс копия на мои устройства. */
     private fun resendGroup(m: Message) {
         val me = myId ?: return
         val chat = _state.value.chats.find { it.id == m.chatId } ?: return
-        val others = chat.members.filter { it != me }
+        if (me !in chat.members || m.chatId in _state.value.departedGroups) return
+        val others = chat.members.filter { it != me && it !in m.acceptedBy }
         if (others.any { keyFor(it) == null }) {
             if (signaling.state.value != ConnState.ONLINE) return
             scope.launch {
@@ -1087,7 +1465,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
         val payload = JSONObject().put("text", m.text).put("reply", m.replyText.orEmpty())
             .put("name", _state.value.profile?.name.orEmpty())
-            .put("gid", chat.id).put("gt", chat.title).put("gm", JSONArray(chat.members))
+            .put("gid", chat.id).put("gt", chat.title).put("gm", JSONArray(chat.members)).put("go", chat.groupOwner).put("gr", chat.groupRevision)
         m.att?.let { a ->
             val ao = JSONObject().put("kind", a.kind)
             when (a.kind) {
@@ -1112,11 +1490,22 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             ok = signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid)
                 .put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
         }
-        if (ok) setStatus(m.chatId, m.id, MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
+        if (ok && !signaling.durableAck) setStatus(m.chatId, m.id, MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
         else if (m.status != MsgStatus.SENDING) setStatus(m.chatId, m.id, MsgStatus.SENDING)
     }
 
     private fun resend(m: Message) {
+        // Group notices use the persistent encrypted operation queue, not regular message replay.
+        if (_state.value.pendingOps.any { it.type == "msg" && it.targetId == m.id }) return
+        scope.launch {
+            if (withContext(Dispatchers.IO) { writeState() }) {
+                _state.value.messages[m.chatId].orEmpty().find { it.id == m.id && it.status == MsgStatus.SENDING }?.let { resendNow(it) }
+            }
+        }
+    }
+
+    private fun resendNow(m: Message) {
+        if (signaling.state.value != ConnState.ONLINE) return
         val me = myId ?: return
         if (m.chatId.startsWith("g-")) { resendGroup(m); return }
         val self = m.chatId == me
@@ -1155,7 +1544,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     .put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
             }
         }
-        if (ok) setStatus(m.chatId, m.id, if (self) MsgStatus.DELIVERED else MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
+        if (ok && (self || !signaling.durableAck)) setStatus(m.chatId, m.id, if (self) MsgStatus.DELIVERED else MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
         else if (m.status != MsgStatus.SENDING) setStatus(m.chatId, m.id, MsgStatus.SENDING)
     }
 
@@ -1185,7 +1574,9 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun setDraft(chat: String, text: String) = mutate { s ->
         val c = s.chats.find { it.id == chat }
-        if (c == null || c.draft == text) s else s.copy(chats = s.chats.map { if (it.id == chat) it.copy(draft = text) else it })
+        if (c?.draft == text || (c == null && text.isBlank())) s
+        else if (c == null && validAccountId(chat)) s.copy(chats = s.chats + Chat(chat, draft = text))
+        else if (c == null) s else s.copy(chats = s.chats.map { if (it.id == chat) it.copy(draft = text) else it })
     }
 
     fun markUnread(chat: String) = mutate { s -> s.copy(chats = s.chats.map { if (it.id == chat) it.copy(unread = maxOf(1, it.unread)) else it }) }
@@ -1237,21 +1628,31 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun setHideOnline(v: Boolean) {
         updateSettings { it.copy(hideOnline = v) }
-        signaling.send(JSONObject().put("type", "privacy").put("hideOnline", v))
+        sendPrivacy()
     }
 
     fun storageBytes(): Long = (if (file.exists()) file.length() else 0L) + attachments.sizeBytes() + avatars.sizeBytes()
 
     fun clearAttachments() = attachments.clear()
 
+    /** Last-device logout cannot be recovered without another authorized device. */
+    fun canLogout(): Boolean = _devices.value.any { !it.current && it.online }
     /** Выход из аккаунта на этом устройстве: все локальные данные удаляются. */
-    fun logout() {
+    fun logout(force: Boolean = false) {
+        if (!force && !canLogout()) {
+            _persistenceError.value = "Сначала подключите другое устройство и проверьте доступ к аккаунту."
+            return
+        }
+        saveJob?.cancel()
         signaling.stop()
+        _state.value = AppState(settings = Settings(serverUrl = BuildConfig.DEFAULT_SERVER))
         attachments.clear(); avatars.clear()
         vault.clear(); privB64 = null; keyCache.clear(); strangerPubs.clear(); _devices.value = emptyList()
-        runCatching { file.delete() }
+        Transcriber.clearAll(ctx)
+        synchronized(saveLock) { atomicState.delete(); pendingRegistration.delete() }
         _online.value = emptySet(); _typing.value = emptySet()
         _state.value = AppState(settings = Settings(serverUrl = BuildConfig.DEFAULT_SERVER))
+        _persistenceError.value = null
     }
     fun setArchived(id: String, v: Boolean) = updateChat(id) { it.copy(archived = v, pinned = if (v) false else it.pinned) }
 
@@ -1261,8 +1662,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val me = myId ?: return
         val st = Story(UUID.randomUUID().toString(), me, text.trim(), color, System.currentTimeMillis(), img, repostFrom, repostTime)
         mutate { it.copy(stories = pruneStories(it.stories + st)).tidyStories() }
-        signaling.send(JSONObject().put("type", "status").put("sid", st.sid).put("text", st.text).put("color", color)
-            .apply { img?.let { put("img", it) }; if (repostFrom != null) put("rf", repostFrom).put("rt", repostTime) })
+        persistOps(listOf(op("status", me, st.sid, JSONObject().put("sid", st.sid).put("text", st.text).put("color", color)
+            .apply { img?.let { put("img", it) }; if (repostFrom != null) put("rf", repostFrom).put("rt", repostTime) })))
     }
 
     /** Репост чужого статуса к себе; у репоста репоста источником остаётся первый автор. */
@@ -1270,7 +1671,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun deleteStory(sid: String) {
         mutate { s -> s.copy(stories = s.stories.filterNot { it.sid == sid }).tidyStories() }
-        signaling.send(JSONObject().put("type", "status-del").put("sid", sid))
+        persistOps(listOf(op("status-del", myId.orEmpty(), sid, JSONObject().put("sid", sid))))
     }
 
     /** Комментарий под статусом: виден автору и всем, кто видит статус. Показывается сразу, сервер разошлёт остальным. */
@@ -1281,27 +1682,27 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val cid = UUID.randomUUID().toString().replace("-", "").take(24)
         val c = StoryComment(cid, st.sid, st.authorId, me, t, System.currentTimeMillis())
         mutate { it.copy(storyComments = it.storyComments + c) }
-        signaling.send(JSONObject().put("type", "status-comment").put("author", st.authorId).put("sid", st.sid).put("cid", cid).put("text", t))
+        persistOps(listOf(op("status-comment", st.authorId, st.sid, JSONObject().put("author", st.authorId).put("sid", st.sid).put("cid", cid).put("text", t))))
     }
 
     /** Удалить комментарий: свой или (автору статуса) любой. */
     fun deleteStoryComment(c: StoryComment) {
         mutate { s -> s.copy(storyComments = s.storyComments.filterNot { it.cid == c.cid }) }
-        signaling.send(JSONObject().put("type", "status-comment-del").put("author", c.authorId).put("sid", c.sid).put("cid", c.cid))
+        persistOps(listOf(op("status-comment-del", c.authorId, c.sid, JSONObject().put("author", c.authorId).put("sid", c.sid).put("cid", c.cid))))
     }
 
     /** Реакция на чужой статус; пустая строка снимает её. Автор видит её в списке просмотров. */
     fun reactStory(st: Story, emoji: String) {
         if (st.authorId == myId) return
         mutate { s -> s.copy(storyMyReact = if (emoji.isBlank()) s.storyMyReact - st.sid else s.storyMyReact + (st.sid to emoji), storySeen = s.storySeen + st.sid) }
-        signaling.send(JSONObject().put("type", "status-react").put("author", st.authorId).put("sid", st.sid).put("emoji", emoji))
+        persistOps(listOf(op("status-react", st.authorId, st.sid, JSONObject().put("author", st.authorId).put("sid", st.sid).put("emoji", emoji))))
     }
 
     /** Отметка «просмотрено»: кольцо в ленте становится серым, автор видит меня в списке просмотров (если это не отключено). */
     fun markStorySeen(st: Story) {
         if (st.authorId == myId || st.sid in _state.value.storySeen) return
         mutate { it.copy(storySeen = it.storySeen + st.sid) }
-        if (_state.value.settings.storyViews) signaling.send(JSONObject().put("type", "status-view").put("author", st.authorId).put("sid", st.sid))
+        if (_state.value.settings.storyViews) persistOps(listOf(op("status-view", st.authorId, st.sid, JSONObject().put("author", st.authorId).put("sid", st.sid))))
     }
 
     fun hideStoryAuthor(id: String, hide: Boolean) = mutate { it.copy(storyHidden = if (hide) it.storyHidden + id else it.storyHidden - id) }
@@ -1315,7 +1716,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     /** Переслать статус в чат как сообщение с пометкой «Переслано от …» (фото и подпись). */
     fun shareStory(target: String, st: Story) {
         val id = UUID.randomUUID().toString()
-        val att = st.img?.let { attachments.saveIncoming(id, "photo", "status.jpg", "image/jpeg", it) }
+        val att = st.img?.let { runCatching { attachments.saveIncoming(id, "photo", "status.jpg", "image/jpeg", it) }.getOrNull() }
         val origin = if (st.authorId == myId) _state.value.profile?.name.orEmpty() else nameOf(st.authorId)
         sendMessage(target, st.text.ifBlank { if (att == null) "Статус" else "" }, if (origin.isBlank()) FWD_MARK else "$FWD_MARK от $origin", att, id)
     }

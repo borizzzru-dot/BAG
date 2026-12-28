@@ -241,7 +241,7 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit, fwd: String? = null) {
     if (askModel) androidx.compose.material3.AlertDialog(
         onDismissRequest = { askModel = false },
         title = { Text("Расшифровка голосовых") },
-        text = { Text("Текст распознаётся на самом телефоне, звук никуда не отправляется. Один раз нужно скачать языковую модель (около ${app.bag.messenger.data.Transcriber.MODEL_MB} МБ). Лучше по Wi‑Fi.") },
+        text = { Text("Текст распознаётся на самом телефоне, звук никуда не отправляется. Один раз нужно скачать языковую модель (около ${app.bag.messenger.data.Transcriber.MODEL_MB} МБ). Для распаковки нужно около 200 МБ свободного места. Лучше по Wi‑Fi. Распознаются записи не длиннее 10 минут.") },
         confirmButton = { androidx.compose.material3.TextButton({ askModel = false; a.path?.let { app.bag.messenger.data.Transcriber.request(appCtx, it) } }) { Text("Скачать и расшифровать") } },
         dismissButton = { androidx.compose.material3.TextButton({ askModel = false }) { Text("Отмена") } },
     )
@@ -288,6 +288,7 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit, fwd: String? = null) {
                 if (dl != null) "Скачиваю модель: $dl%" else "Расшифровываю…", Modifier.padding(top = 4.dp),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            androidx.compose.material3.TextButton({ app.bag.messenger.data.Transcriber.cancel(a.path) }) { Text("Отменить") }
         } else {
             Text(
                 "Aa Расшифровать",

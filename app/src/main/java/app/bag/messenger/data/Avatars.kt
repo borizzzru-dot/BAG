@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import android.util.AtomicFile
+import java.security.MessageDigest
+import app.bag.messenger.crypto.KeyVault
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,33 +21,53 @@ class Avatars(private val ctx: Context) {
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version
 
-    private fun file(id: String) = File(dir, "${id.lowercase()}.jpg")
+    private fun file(id: String): File {
+        val normalized = id.lowercase(java.util.Locale.ROOT)
+        val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
+        val target = File(dir, "$digest.jpg")
+        // Совместимость со старыми безопасными именами; не принимаем произвольные относительные пути.
+        if (!target.exists() && normalized.matches(Regex("[a-z0-9_.+@-]{1,128}")) && normalized !in listOf(".", "..")) {
+            val legacy = File(dir, "$normalized.jpg")
+            if (legacy != target && legacy.isFile && legacy.canonicalFile.parentFile == dir.canonicalFile) {
+                runCatching { legacy.renameTo(target) }
+            }
+        }
+        return target
+    }
 
     fun load(id: String): ImageBitmap? =
-        file(id).takeIf { it.exists() }?.let { runCatching { BitmapFactory.decodeFile(it.path)?.asImageBitmap() }.getOrNull() }
+        file(id).takeIf { it.exists() }?.let { runCatching { BoundedImages.decodeFile(it.path, 256)?.asImageBitmap() }.getOrNull() }
 
-    fun saveBytes(id: String, bytes: ByteArray) {
-        if (bytes.isEmpty() || bytes.size > 60_000) return
-        file(id).writeBytes(bytes)
-        _version.value++
+    fun saveBytes(id: String, bytes: ByteArray): Boolean {
+        if (bytes.isEmpty() || bytes.size > 60_000) return false
+        val image = BoundedImages.decodeBytes(bytes, 256) ?: return false
+        val out = ByteArrayOutputStream()
+        try {
+            // Не сохраняем удалённые метаданные и потенциально опасные исходные размеры.
+            if (!image.compress(Bitmap.CompressFormat.JPEG, 80, out)) return false
+            val encoded = out.toByteArray()
+            if (encoded.size > 60_000) return false
+            KeyVault.atomicWrite(AtomicFile(file(id)), encoded)
+            _version.value++
+            return true
+        } finally { image.recycle() }
     }
 
     fun sizeBytes(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
     fun clear() { dir.listFiles()?.forEach { it.delete() }; _version.value++ }
 
     fun base64(id: String): String? =
-        file(id).takeIf { it.exists() }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
+        file(id).takeIf { it.isFile && it.length() <= 60_000 }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
 
     fun saveBase64(id: String, data: String) {
-        runCatching { saveBytes(id, Base64.decode(data, Base64.DEFAULT)) }
+        if (data.length <= 82_000) runCatching { saveBytes(id, Base64.decode(data, Base64.DEFAULT)) }
     }
 
     /** Читает выбранное фото, обрезает по центру до квадрата, уменьшает и сохраняет. */
     fun saveFromUri(id: String, uri: Uri): Boolean = runCatching {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         ctx.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, opts) }
-        var sample = 1
-        while (opts.outWidth / sample > 1000 || opts.outHeight / sample > 1000) sample *= 2
+        val sample = BoundedImages.sampleSize(opts.outWidth, opts.outHeight, 1000) ?: return@runCatching false
         val bmp = ctx.contentResolver.openInputStream(uri)!!.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
         }!!
@@ -53,7 +76,10 @@ class Avatars(private val ctx: Context) {
         val scaled = Bitmap.createScaledBitmap(square, 192, 192, true)
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-        saveBytes(id, out.toByteArray())
-        true
+        try { saveBytes(id, out.toByteArray()) } finally {
+            if (scaled !== square) scaled.recycle()
+            if (square !== bmp) square.recycle()
+            bmp.recycle()
+        }
     }.getOrDefault(false)
 }

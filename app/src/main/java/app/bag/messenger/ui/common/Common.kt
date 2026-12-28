@@ -68,13 +68,17 @@ fun Avatar(name: String, id: String, size: Dp = 48.dp, online: Boolean = false, 
     val c = avatarColors[(id.hashCode() and 0x7fffffff) % avatarColors.size]
     val repo = LocalRepo.current
     val ver by repo.avatars.version.collectAsState()
-    val photo = remember(id, ver) { repo.avatars.load(id) }
+    val photo by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, id, ver) {
+        value = null
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repo.avatars.load(id) }
+    }
     Box(modifier.size(size)) {
         Box(
             Modifier.fillMaxSize().clip(CircleShape).background(Brush.linearGradient(listOf(c, c.copy(alpha = 0.65f)))),
             contentAlignment = Alignment.Center,
         ) {
-            if (photo != null) androidx.compose.foundation.Image(photo, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+            val bitmap = photo
+            if (bitmap != null) androidx.compose.foundation.Image(bitmap, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
             else Text(name.trim().take(1).uppercase().ifEmpty { "?" }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.42f).sp)
         }
         if (online) {

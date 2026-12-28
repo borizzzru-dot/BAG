@@ -81,24 +81,26 @@ fun AboutScreen(onBack: () -> Unit) {
             Text("Blocked Access Guard", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Версия ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Мессенджер с прямыми (peer-to-peer) аудио- и видеозвонками: медиапоток идёт между устройствами и шифруется. " +
+                "Мессенджер с шифрованием аудио- и видеозвонков: соединение между устройствами напрямую или через ретранслятор TURN. " +
                     "Чаты, контакты, статусы и профиль со своим фото.",
                 textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
 
             when (val s = st) {
-                is UpdateState.Checking -> { CircularProgressIndicator(); Text("Проверяем обновления…") }
+                is UpdateState.Checking -> { CircularProgressIndicator(); Text("Проверяем обновления…"); OutlinedButton({ updater.cancel() }) { Text("Отмена") } }
                 is UpdateState.UpToDate -> Text("У вас установлена последняя версия", color = MaterialTheme.colorScheme.primary)
                 is UpdateState.Error -> Text(s.message, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
                 is UpdateState.Available -> UpdateCard(s.info) { Button({ install(s.info) }, Modifier.fillMaxWidth()) { Text("Обновить") } }
                 is UpdateState.Downloading -> UpdateCard(s.info) {
                     LinearProgressIndicator(progress = { s.progress }, Modifier.fillMaxWidth())
                     Text("Загрузка… ${(s.progress * 100).toInt()}%")
+                    OutlinedButton({ updater.cancel() }) { Text("Отмена") }
                 }
                 is UpdateState.Installing -> UpdateCard(s.info) {
                     CircularProgressIndicator()
-                    Text("Установка… подтвердите, если система спросит")
+                    Text("APK проверен. Подтвердите установку в Android.")
+                    if (s.confirmAvailable) OutlinedButton({ updater.openConfirmation() }) { Text("Открыть установщик") }
                 }
                 UpdateState.Idle -> {}
             }

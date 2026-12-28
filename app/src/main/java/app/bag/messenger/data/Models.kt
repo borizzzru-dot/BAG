@@ -44,6 +44,8 @@ data class Message(
     val edited: Boolean = false,
     /** В группе: id автора (для своих — пусто). */
     val from: String = "",
+    val acceptedBy: Set<String> = emptySet(),
+    val deliveredBy: Set<String> = emptySet(),
 ) {
     /** Короткая подпись для списка чатов и уведомлений. */
     fun preview(): String {
@@ -84,6 +86,9 @@ data class Chat(
     val folder: String = "",
     /** Группа: метки участников (id → короткая подпись, которую участник задал себе сам). */
     val tags: Map<String, String> = emptyMap(),
+    /** Account that owns membership changes; blank for groups migrated from legacy clients. */
+    val groupOwner: String = "",
+    val groupRevision: Long = 0L,
 ) {
     val isGroup get() = members.isNotEmpty()
 }
@@ -179,6 +184,7 @@ data class Settings(
     val callEnc: Boolean = true,
     /** Сообщать авторам, что я посмотрел их статус (в списке просмотров). */
     val storyViews: Boolean = true,
+    val storyAudience: String = "public",
 )
 
 data class AppState(
@@ -200,7 +206,22 @@ data class AppState(
     val scheduled: List<Scheduled> = emptyList(),
     val reminders: List<Reminder> = emptyList(),
     val settings: Settings,
+    /** Durable operations waiting for the signaling server, keyed by a stable operation ID. */
+    val pendingOps: List<PendingOp> = emptyList(),
+    /** IDs of already persisted deliveries; retained to suppress operation replay. */
+    val deliveredOps: Set<String> = emptySet(),
+    /** Identity of the server this account is bound to. */
+    val accountServer: String = "",
+    /** Removed group IDs are retained, preventing stale delayed messages rejoining them. */
+    val departedGroups: Set<String> = emptySet(),
+    val deferredActions: List<DeferredAction> = emptyList(),
+    val pendingAudienceUpdate: Boolean = false,
+    val pendingContactsUpdate: Boolean = false,
 )
+
+data class DeferredAction(val chat: String, val who: String, val mid: String, val body: String)
+
+data class PendingOp(val id: String, val type: String, val to: String, val targetId: String, val body: String)
 
 // ---------- JSON (без внешних библиотек) ----------
 
@@ -219,14 +240,14 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         JSONObject().put("id", it.id).put("pin", it.pinned).put("mute", it.muted)
             .put("arch", it.archived).put("unread", it.unread).put("t", it.lastTime)
             .put("mu", it.muteUntil).put("si", it.silent).put("dr", if (it.draft.isBlank()) null else it.draft).put("pm", if (it.pinMsg.isBlank()) null else it.pinMsg)
-            .put("gt", if (it.title.isBlank()) null else it.title).put("gm", if (it.members.isEmpty()) null else JSONArray(it.members)).put("fo", if (it.folder.isBlank()) null else it.folder).put("tg", if (it.tags.isEmpty()) null else JSONObject(it.tags as Map<*, *>))
+            .put("gt", if (it.title.isBlank()) null else it.title).put("gm", if (it.members.isEmpty()) null else JSONArray(it.members)).put("fo", if (it.folder.isBlank()) null else it.folder).put("tg", if (it.tags.isEmpty()) null else JSONObject(it.tags as Map<*, *>)).put("go", it.groupOwner).put("gr", it.groupRevision)
     }))
     put("messages", JSONObject().also { o ->
         messages.forEach { (chat, list) ->
-            o.put(chat, JSONArray(list.takeLast(500).map { m ->
+            o.put(chat, JSONArray(list.map { m ->
                 JSONObject().put("id", m.id).put("me", m.fromMe).put("text", m.text).put("t", m.time)
                     .put("st", m.status.name).put("re", m.replyText)
-                    .put("rx", if (m.reacts.isEmpty()) null else JSONObject(m.reacts)).put("ed", if (m.edited) true else null).put("fr", if (m.from.isBlank()) null else m.from)
+                    .put("rx", if (m.reacts.isEmpty()) null else JSONObject(m.reacts)).put("ed", if (m.edited) true else null).put("fr", if (m.from.isBlank()) null else m.from).put("ab", JSONArray(m.acceptedBy.toList())).put("db", JSONArray(m.deliveredBy.toList()))
                     .put("att", m.att?.let { a ->
                         JSONObject().put("k", a.kind).put("n", a.name).put("m", a.mime).put("s", a.size)
                             .put("p", a.path).put("x", a.extra)
@@ -243,13 +264,20 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
     put("smr", JSONObject(storyMyReact.mapValues { it.value }))
     put("ssn", JSONArray(storySeen.toList()))
     put("shd", JSONArray(storyHidden.toList()))
-    put("calls", JSONArray(calls.takeLast(200).map {
+    put("calls", JSONArray(calls.map {
         JSONObject().put("p", it.peerId).put("in", it.incoming).put("v", it.video)
             .put("r", it.result.name).put("t", it.time).put("d", it.durationSec)
     }))
     put("folders", JSONArray(folders.map { JSONObject().put("id", it.id).put("n", it.name) }))
     put("sch", JSONArray(scheduled.map { JSONObject().put("id", it.id).put("c", it.chatId).put("x", it.text).put("t", it.at) }))
     put("rem", JSONArray(reminders.map { JSONObject().put("id", it.id).put("c", it.chatId).put("m", it.msgId).put("x", it.text).put("t", it.at) }))
+    put("pendingOps", JSONArray(pendingOps.map { JSONObject().put("id", it.id).put("type", it.type).put("to", it.to).put("targetId", it.targetId).put("body", it.body) }))
+    put("deliveredOps", JSONArray(deliveredOps.toList()))
+    put("deferredActions", JSONArray(deferredActions.map { JSONObject().put("chat", it.chat).put("who", it.who).put("mid", it.mid).put("body", it.body) }))
+    put("accountServer", accountServer)
+    put("pendingAudienceUpdate", pendingAudienceUpdate)
+    put("pendingContactsUpdate", pendingContactsUpdate)
+    put("departedGroups", JSONArray(departedGroups.toList()))
     put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name).put("pal", settings.palette)
         .put("nm", settings.notifyMessages).put("nc", settings.notifyCalls).put("au", settings.autoUpdate)
         .put("wr", settings.webrtcCalls).put("np", settings.notifyPreview).put("ts", settings.textScale.toDouble())
@@ -261,7 +289,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         .put("vkb", settings.vidMaxKbps).put("vfc", settings.vidFacing).put("vdg", settings.vidDegrade).put("vad", settings.vidAdaptive)
         .put("vss", settings.vidShowSelf).put("vsc", settings.vidStartCam)
         .put("cae", settings.callAec).put("cns", settings.callNs).put("cag", settings.callAgc)
-        .put("chn", settings.callHwNs).put("cha", settings.callHwAec).put("cen", settings.callEnc).put("svw", settings.storyViews))
+        .put("chn", settings.callHwNs).put("cha", settings.callHwAec).put("cen", settings.callEnc).put("svw", settings.storyViews).put("sa", settings.storyAudience))
 }
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
@@ -308,6 +336,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         callHwAec = s?.optBoolean("cha", true) ?: true,
         callEnc = s?.optBoolean("cen", true) ?: true,
         storyViews = s?.optBoolean("svw", true) ?: true,
+        storyAudience = s?.optString("sa", "public")?.takeIf { it in setOf("public", "contacts") } ?: "public",
     )
     val msgs = o.optJSONObject("messages")?.let { mo ->
         mo.keys().asSequence().associateWith { chat ->
@@ -315,11 +344,12 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
                 Message(
                     id = m.getString("id"), chatId = chat, fromMe = m.getBoolean("me"),
                     text = m.getString("text"), time = m.getLong("t"),
-                    status = runCatching { MsgStatus.valueOf(m.getString("st")) }.getOrDefault(MsgStatus.SENT)
-                        .let { if (it == MsgStatus.SENDING) MsgStatus.FAILED else it },
+                    status = runCatching { MsgStatus.valueOf(m.getString("st")) }.getOrDefault(MsgStatus.SENT),
                     replyText = if (m.isNull("re")) null else m.getString("re"),
                     reacts = m.optJSONObject("rx")?.let { r -> r.keys().asSequence().associateWith { r.optString(it) } }.orEmpty(),
                     edited = m.optBoolean("ed", false), from = m.optString("fr"),
+                    acceptedBy = m.optJSONArray("ab")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty(),
+                    deliveredBy = m.optJSONArray("db")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty(),
                     att = m.optJSONObject("att")?.let { a ->
                         Attachment(
                             a.optString("k"), a.optString("n"), a.optString("m"), a.optLong("s"),
@@ -337,7 +367,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         contacts = o.optJSONArray("contacts")?.mapObjects { Contact(it.getString("id"), it.getString("name"), it.optBoolean("fav"), it.optString("pub"), it.optBoolean("kc"), it.optString("pp")) }.orEmpty(),
         chats = o.optJSONArray("chats")?.mapObjects {
             Chat(it.getString("id"), it.optBoolean("pin"), it.optBoolean("mute"), it.optBoolean("arch"), it.optLong("mu"), it.optBoolean("si"), it.optInt("unread"), it.optLong("t"), it.optString("dr"), it.optString("pm"),
-                it.optString("gt"), it.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i) } }.orEmpty(), it.optString("fo"), it.optJSONObject("tg")?.let { o -> o.keys().asSequence().associateWith { k -> o.optString(k) } }.orEmpty())
+                it.optString("gt"), it.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i) } }.orEmpty(), it.optString("fo"), it.optJSONObject("tg")?.let { o -> o.keys().asSequence().associateWith { k -> o.optString(k) } }.orEmpty(), it.optString("go"), it.optLong("gr"))
         }.orEmpty(),
         messages = msgs,
         stories = o.optJSONArray("stories")?.mapObjects {
@@ -365,6 +395,13 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         scheduled = o.optJSONArray("sch")?.mapObjects { Scheduled(it.getString("id"), it.getString("c"), it.getString("x"), it.getLong("t")) }.orEmpty(),
         reminders = o.optJSONArray("rem")?.mapObjects { Reminder(it.getString("id"), it.getString("c"), it.optString("m"), it.getString("x"), it.getLong("t")) }.orEmpty(),
         settings = settings,
+        pendingOps = o.optJSONArray("pendingOps")?.mapObjects { PendingOp(it.getString("id"), it.getString("type"), it.getString("to"), it.getString("targetId"), it.getString("body")) }.orEmpty(),
+        deferredActions = o.optJSONArray("deferredActions")?.mapObjects { DeferredAction(it.getString("chat"), it.getString("who"), it.getString("mid"), it.getString("body")) }.orEmpty(),
+        deliveredOps = o.optJSONArray("deliveredOps")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty(),
+        accountServer = o.optString("accountServer", settings.serverUrl),
+        pendingAudienceUpdate = o.optBoolean("pendingAudienceUpdate"),
+        pendingContactsUpdate = o.optBoolean("pendingContactsUpdate"),
+        departedGroups = o.optJSONArray("departedGroups")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty(),
     )
 }
 

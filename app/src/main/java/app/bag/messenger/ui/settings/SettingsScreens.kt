@@ -169,6 +169,8 @@ private fun AccountSection(onEditProfile: () -> Unit) {
     val clip = LocalClipboardManager.current
     val state by repo.state.collectAsStateWithLifecycle()
     val conn by repo.connection.collectAsStateWithLifecycle()
+    val devices by repo.devices.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(conn) { if (conn == ConnState.ONLINE) repo.refreshDevices() }
     val me = state.profile
     val s = state.settings
     var server by remember { mutableStateOf(s.serverUrl) }
@@ -193,19 +195,24 @@ private fun AccountSection(onEditProfile: () -> Unit) {
         when (conn) { ConnState.ONLINE -> "Подключено"; ConnState.CONNECTING -> "Подключение…"; ConnState.OFFLINE -> "Нет соединения" },
         Modifier.padding(horizontal = 16.dp), color = if (conn == ConnState.ONLINE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
     )
-    OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера сигналинга") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(16.dp, 8.dp))
+    OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера сигналинга") }, singleLine = true,
+        enabled = me == null, isError = server.isNotBlank() && normalizeServerUrl(server).isBlank(),
+        modifier = Modifier.fillMaxWidth().padding(16.dp, 8.dp))
+    if (me != null) Text("Адрес закреплён за этим аккаунтом. На другом сервере нужен отдельный аккаунт; действующие ключи и токен не будут отправлены на новый сервер.", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
-            enabled = server.isNotBlank() && normalizeServerUrl(server) != s.serverUrl,
+            enabled = me == null && normalizeServerUrl(server).isNotBlank() && normalizeServerUrl(server) != s.serverUrl,
             onClick = { val u = normalizeServerUrl(server); server = u; repo.updateSettings { it.copy(serverUrl = u) }; repo.reconnect() },
         ) { Text("Сохранить и переподключить") }
         TextButton({ repo.reconnect() }) { Text("Повторить") }
     }
     Header("Выход")
-    TextButton({ confirmLogout = true }, Modifier.padding(horizontal = 8.dp)) { Text("Выйти из аккаунта", color = MaterialTheme.colorScheme.error) }
+    val canLogout = devices.any { !it.current && it.online } && repo.canLogout()
+    if (!canLogout) Text("Чтобы не потерять аккаунт, сначала подключите другое устройство в разделе «Устройства» и убедитесь, что оно в сети. Выйти с последнего доступного устройства нельзя.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    TextButton({ confirmLogout = true }, Modifier.padding(horizontal = 8.dp), enabled = canLogout) { Text("Выйти из аккаунта") }
     if (confirmLogout) ConfirmDialog(
         "Выйти из аккаунта?",
-        "Переписка, контакты и вложения будут удалены с этого устройства. Ваш BAG ID останется закреплён за этим устройством и вернуть его на другом будет нельзя.",
+        "Переписка, контакты и вложения будут удалены с этого устройства. Полная история не хранится на сервере и не переносится автоматически. Убедитесь, что нужные данные сохранены, а другое авторизованное устройство доступно.",
         "Выйти", { repo.logout() }, { confirmLogout = false },
     )
 }
@@ -218,13 +225,14 @@ private fun PrivacySection() {
     val repo = LocalRepo.current
     val state by repo.state.collectAsStateWithLifecycle()
     val s = state.settings
-    SwitchRow("Скрывать, что я в сети", "Другие будут видеть «не в сети»", s.hideOnline) { repo.setHideOnline(it) }
+    SwitchRow("Скрывать, что я в сети", "Скрывает обычный индикатор присутствия; активность может быть заметна при общении", s.hideOnline) { repo.setHideOnline(it) }
     SwitchRow("Показывать «печатает…»", "Собеседник видит, что вы набираете текст", s.sendTyping) { v -> repo.updateSettings { it.copy(sendTyping = v) } }
     SwitchRow("Отчёты о доставке", "Отправитель увидит две галочки, когда сообщение дошло", s.sendReceipts) { v -> repo.updateSettings { it.copy(sendReceipts = v) } }
-    SwitchRow("Отметки о просмотре статусов", "Авторы увидят меня в списке просмотров. Если выключить, я тоже не увижу, кто смотрел мои статусы", s.storyViews) { v -> repo.updateSettings { it.copy(storyViews = v) } }
+    SwitchRow("Отметки о просмотре статусов", "Управляет отметками о просмотрах. Реакции и комментарии всё равно могут показать автору, кто видел статус", s.storyViews) { v -> repo.setStoryViews(v) }
+    SwitchRow("Статусы только для контактов", "На обновлённом сервере ограничивает аудиторию статусов моим списком контактов. При выключении статусы публичные.", s.storyAudience == "contacts") { repo.setStoryAudience(if (it) "contacts" else "public") }
     HorizontalDivider(Modifier.padding(vertical = 12.dp))
     Text(
-        "Аудио и видео звонков идут напрямую между устройствами и шифруются (DTLS-SRTP). Сообщения и вложения пересылаются через ваш сервер; пока получатель не в сети, сервер хранит их не дольше 3 дней. Сообщения, вложения и сигналы звонков шифруются сквозным шифрованием (ключ аккаунта есть только на ваших устройствах); сервер видит, кто с кем общается, и размеры сообщений. Используйте только wss://.",
+        "В звонках WebRTC шифрует медиапоток (DTLS-SRTP); при наличии TURN поток может идти через ретранслятор. Сообщения и вложения пересылаются через сервер, который может временно хранить их в очереди (срок доставки — до 3 суток). Сквозное шифрование сообщений и сигналов звонков использует ключи аккаунтов. Сервер видит сетевые метаданные, статусы, комментарии и аватары; они не имеют такой же защиты, как переписка. Проверяйте ключи собеседников и используйте только wss://.",
         Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
@@ -237,7 +245,7 @@ private fun NotifySection() {
     val state by repo.state.collectAsStateWithLifecycle()
     val s = state.settings
     SwitchRow("Сообщения", "Уведомления о новых сообщениях", s.notifyMessages) { v -> repo.updateSettings { it.copy(notifyMessages = v) }; if (v) actions.requestNotifications() }
-    SwitchRow("Звонки", "Рингтон и уведомление о входящем звонке", s.notifyCalls) { v -> repo.updateSettings { it.copy(notifyCalls = v) } }
+    SwitchRow("Звонки", "Рингтон и уведомление о входящем звонке", s.notifyCalls) { v -> repo.updateSettings { it.copy(notifyCalls = v) }; if (v) actions.requestNotifications() }
     SwitchRow("Показывать текст в уведомлениях", "Если выключить, будет «Новое сообщение»", s.notifyPreview) { v -> repo.updateSettings { it.copy(notifyPreview = v) } }
     Text("Звук и отключение для отдельного чата — в меню «⋮» внутри чата.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     TextButton({
@@ -258,23 +266,37 @@ private fun DataSection() {
     val repo = LocalRepo.current
     val actions = LocalActions.current
     val state by repo.state.collectAsStateWithLifecycle()
-    var used by remember { mutableStateOf(repo.storageBytes()) }
+    val ctx = LocalContext.current
+    var refresh by remember { mutableStateOf(0) }
+    val usage by androidx.compose.runtime.produceState<Pair<Long, Long>?>(null, refresh) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val model = java.io.File(ctx.filesDir, "vosk-ru-0.22")
+            val modelBytes = model.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val files = ctx.filesDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val cache = ctx.cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val prefsDir = java.io.File(ctx.applicationInfo.dataDir, "shared_prefs")
+            val prefs = prefsDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            (files + cache + prefs) to modelBytes
+        }
+    }
     var confirm by remember { mutableStateOf<String?>(null) }
     Header("Память")
-    Text("Занято приложением: ${sizeText(used)}", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyLarge)
+    Text("Данные и кэш: ${usage?.first?.let(::sizeText) ?: "Считаем…"}", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyLarge)
+    usage?.let { Text("Модель распознавания: ${sizeText(it.second)} (входит в общий размер)", Modifier.padding(16.dp, 4.dp), style = MaterialTheme.typography.bodySmall) }
+    TextButton({ refresh++ }, Modifier.padding(horizontal = 8.dp)) { Text("Обновить размер") }
     Text(
         "Сообщения: ${state.messages.values.sumOf { it.size }}, чатов: ${state.chats.size}, звонков в истории: ${state.calls.size}. Размер одного вложения — до 2 МБ.",
         Modifier.padding(16.dp, 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ confirm = "att" }) { Text("Удалить вложения") }
         OutlinedButton({ confirm = "calls" }) { Text("Очистить звонки") }
     }
     when (confirm) {
-        "att" -> ConfirmDialog("Удалить вложения?", "Фото, файлы и музыка будут удалены с этого устройства. Сообщения останутся.", "Удалить",
-            { repo.clearAttachments(); used = repo.storageBytes(); actions.toast("Вложения удалены") }, { confirm = null })
+        "att" -> ConfirmDialog("Удалить вложения?", "Фото, файлы и музыка будут удалены с этого устройства. Сообщения останутся, но файлы могут быть недоступны навсегда: полной резервной копии на сервере нет. Сохраните нужные файлы отдельно.", "Удалить",
+            { repo.clearAttachments(); refresh++; actions.toast("Вложения удалены") }, { confirm = null })
         "calls" -> ConfirmDialog("Очистить историю звонков?", "Записи о звонках будут удалены.", "Очистить",
-            { repo.clearCallLog(); used = repo.storageBytes() }, { confirm = null })
+            { repo.clearCallLog(); refresh++ }, { confirm = null })
     }
 }
 
@@ -316,7 +338,7 @@ private fun DevicesSection() {
     }
     Header("Войти по QR-коду")
     Text(
-        "На новом устройстве (BAG для Windows) выберите вкладку «Вход по QR» и отсканируйте показанный код здесь. Аккаунт, ключ шифрования и контакты перейдут на него.",
+        "На новом устройстве (BAG для Windows) выберите вкладку «Вход по QR» и отсканируйте показанный код здесь. Аккаунт, ключ шифрования и контакты перейдут на него. Старая переписка и вложения автоматически целиком не переносятся.",
         Modifier.padding(16.dp, 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Button(

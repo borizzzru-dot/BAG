@@ -63,6 +63,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import android.net.Uri
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -114,9 +121,17 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
     val actions = LocalActions.current
     val state by repo.state.collectAsStateWithLifecycle()
 
+    val persistenceError by repo.persistenceError.collectAsStateWithLifecycle()
+    LaunchedEffect(persistenceError) { persistenceError?.let { actions.toast(it) } }
     var onboardingDone by remember { mutableStateOf(repo.state.value.profile != null) }
     if (!onboardingDone || state.profile == null) {
-        OnboardingScreen { onboardingDone = true }
+        if (persistenceError != null && state.profile == null) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().padding(24.dp), verticalArrangement = Arrangement.Center) {
+                Text("Хранилище BAG", style = MaterialTheme.typography.headlineSmall)
+                Text(persistenceError.orEmpty(), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error)
+                Text("Не удаляйте приложение. Если ошибка повторяется, сохраните данные устройства и обратитесь за поддержкой.", Modifier.padding(top = 8.dp))
+            }
+        } else OnboardingScreen { onboardingDone = true }
         return
     }
 
@@ -133,10 +148,24 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
     LaunchedEffect(session == null) { if (session != null) minimized = false }
     LaunchedEffect(gsession == null) { if (gsession != null) gMin = false }
     LaunchedEffect(Unit) { gcalls.notices.collect { actions.toast(it) } }
-    LaunchedEffect(pip) { if (pip) minimized = false }
+    LaunchedEffect(pip) { if (pip) { minimized = false; gMin = false } }
     LaunchedEffect(ended) { ended?.let { actions.toast(it); calls.consumeEnded() } }
-    LaunchedEffect(openChat) { if (openChat != null) { nav.navigate("chat/$openChat") { launchSingleTop = true }; onChatOpened() } }
-
+    fun goChat(id: String) {
+        if (id.isBlank() || id.length > 128 || id.any { it.isISOControl() }) return
+        nav.navigate("chat/${Uri.encode(id)}") { launchSingleTop = true }
+    }
+    fun goPeer(id: String) {
+        if (id.isBlank() || id.length > 128 || id.any { it.isISOControl() }) return
+        nav.navigate("peer/${Uri.encode(id)}") { launchSingleTop = true }
+    }
+    LaunchedEffect(openChat) {
+        if (openChat != null) {
+            val known = state.profile?.id == openChat || state.chats.any { it.id == openChat } ||
+                state.contacts.any { it.id == openChat }
+            if (known) goChat(openChat)
+            onChatOpened()
+        }
+    }
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
     fun goTab(r: String) = nav.navigate(r) {
@@ -174,36 +203,36 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                 NavHost(nav, startDestination = "chats", modifier = Modifier.weight(1f)) {
                     composable("chats") {
                         ChatListScreen(
-                            onOpenChat = { nav.navigate("chat/$it") },
+                            onOpenChat = { goChat(it) },
                             onOpenProfile = { goTab("profile") },
                             onOpenStatuses = { nav.navigate("status") },
                             onOpenArchive = { nav.navigate("archive") },
                             onOpenContacts = { nav.navigate("contacts") },
                             onOpenCalls = { nav.navigate("calls") },
-                            onOpenFavorites = { nav.navigate("chat/${state.profile?.id}") },
+                            onOpenFavorites = { state.profile?.id?.let { goChat(it) } },
                             onOpenQr = { nav.navigate("qr") },
                         )
                     }
-                    composable("contacts") { ContactsScreen(onOpenChat = { nav.navigate("chat/$it") }, onOpenProfile = { nav.navigate("peer/$it") }) }
-                    composable("status") { StatusesScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
+                    composable("contacts") { ContactsScreen(onOpenChat = { goChat(it) }, onOpenProfile = { goPeer(it) }) }
+                    composable("status") { StatusesScreen(onBack = { nav.popBackStack() }, onOpenChat = { goChat(it) }) }
                     composable("profile") {
                         ProfileScreen(
                             onEdit = { nav.navigate("editprofile") },
                             onCalls = { nav.navigate("calls") },
                             onArchive = { nav.navigate("archive") },
-                            onFavorites = { nav.navigate("chat/${state.profile?.id}") },
+                            onFavorites = { state.profile?.id?.let { goChat(it) } },
                             onStatuses = { nav.navigate("status") },
                         )
                     }
                     composable("about") { AboutScreen(onBack = { nav.popBackStack() }) }
                     composable("chat/{id}") { e ->
-                        ChatScreen(e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() }, onOpenProfile = { nav.navigate("peer/$it") })
+                        ChatScreen(e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() }, onOpenProfile = { goPeer(it) })
                     }
                     composable("peer/{id}") { e ->
-                        ContactProfileScreen(e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") { launchSingleTop = true } })
+                        ContactProfileScreen(e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() }, onOpenChat = { goChat(it) })
                     }
-                    composable("archive") { ArchiveScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
-                    composable("qr") { app.bag.messenger.ui.more.QrScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
+                    composable("archive") { ArchiveScreen(onBack = { nav.popBackStack() }, onOpenChat = { goChat(it) }) }
+                    composable("qr") { app.bag.messenger.ui.more.QrScreen(onBack = { nav.popBackStack() }, onOpenChat = { goChat(it) }) }
                     composable("calls") { CallHistoryScreen(onBack = { nav.popBackStack() }) }
                     composable("editprofile") { EditProfileScreen(onBack = { nav.popBackStack() }) }
                     composable("settings") {
@@ -246,7 +275,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 @Composable
 private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String, onSelect: (String) -> Unit) {
     // Размеры сняты со скриншота-образца: панель высотой 55 dp, вкладки по ширине подписи, плашка выбранной 47 dp
-    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 37.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         val glass = LocalGlass.current != null
         val barShape = RoundedCornerShape(28.dp)
         Surface(
@@ -257,14 +286,17 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
             // «жидкий» индикатор: плашка выбранной вкладки не мигает цветом, а плывёт между вкладками на пружине
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(4.dp)) {
                 val gap = 4.dp
-                val weights = tabs.map { it.label.length * 21f + 83f }
-                val avail = maxWidth - gap * (tabs.size - 1)
-                val widths = weights.map { avail * (it / weights.sum()) }
+                val fontScale = LocalDensity.current.fontScale
+                // Иконки всегда доступны; при очень узком экране/крупном шрифте подпись
+                // может переноситься на две строки. Полное имя есть в семантике TalkBack.
+                val compact = maxWidth < 300.dp || fontScale > 1.3f
+                val avail = (maxWidth - gap * (tabs.size - 1)).coerceAtLeast(0.dp)
+                val widths = List(tabs.size) { avail / tabs.size }
                 val idx = tabs.indexOfFirst { it.route == route }.coerceAtLeast(0)
                 val spec = androidx.compose.animation.core.spring<androidx.compose.ui.unit.Dp>(dampingRatio = 0.55f, stiffness = 380f)
                 val pillX by androidx.compose.animation.core.animateDpAsState(widths.take(idx).fold(0.dp) { acc, w -> acc + w + gap }, spec, label = "pillX")
                 val pillW by androidx.compose.animation.core.animateDpAsState(widths[idx], spec, label = "pillW")
-                Box(Modifier.height(47.dp)) {
+                Box(Modifier.height(if (compact) (22.dp + 34.dp * fontScale.coerceAtMost(2f)) else 52.dp)) {
                     Box(
                         Modifier.offset(x = pillX).width(pillW).fillMaxHeight()
                             .clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primaryContainer)
@@ -278,7 +310,9 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                             val pressed by src.collectIsPressedAsState()
                             val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.92f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f), label = "tabScale")
                             Column(
-                                Modifier.width(widths[i]).fillMaxHeight().clip(RoundedCornerShape(24.dp)).clickable(src, null) { onSelect(t.route) }
+                                Modifier.width(widths[i]).fillMaxHeight().clip(RoundedCornerShape(24.dp))
+                                    .semantics { selected = sel; contentDescription = if (t.route == "chats" && unread > 0) "${t.label}, непрочитанных: $unread" else t.label }
+                                    .clickable(src, null, role = Role.Tab) { onSelect(t.route) }
                                     .graphicsLayer { scaleX = scale; scaleY = scale },
                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
                             ) {
@@ -286,16 +320,16 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                                     // счётчик непрочитанных на значке «Чаты»
                                     "chats" -> if (unread > 0) androidx.compose.material3.BadgedBox(
                                         badge = { androidx.compose.material3.Badge { Text(if (unread > 99) "99+" else unread.toString()) } },
-                                    ) { Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(22.dp), tint = fg) }
-                                    else Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(22.dp), tint = fg)
+                                    ) { Icon(if (sel) t.selected else t.icon, null, Modifier.size(22.dp), tint = fg) }
+                                    else Icon(if (sel) t.selected else t.icon, null, Modifier.size(22.dp), tint = fg)
                                     // на вкладке «Профиль» вместо значка — своя аватарка
                                     "profile" -> app.bag.messenger.ui.common.Avatar(
                                         me.ifBlank { "Я" }, meId, 24.dp,
                                         modifier = if (sel) Modifier.border(1.5.dp, fg, androidx.compose.foundation.shape.CircleShape) else Modifier,
                                     )
-                                    else -> Icon(if (sel) t.selected else t.icon, t.label, Modifier.size(22.dp), tint = fg)
+                                    else -> Icon(if (sel) t.selected else t.icon, null, Modifier.size(22.dp), tint = fg)
                                 }
-                                Text(t.label, fontSize = 11.sp, lineHeight = 13.sp, color = fg, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
+                                Text(t.label, fontSize = 11.sp, lineHeight = 13.sp, color = fg, maxLines = if (compact) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
                             }
                         }
                     }

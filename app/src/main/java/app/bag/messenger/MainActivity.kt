@@ -42,22 +42,31 @@ import app.bag.messenger.ui.theme.BagTheme
 object PipState { val active = kotlinx.coroutines.flow.MutableStateFlow(false) }
 
 class MainActivity : ComponentActivity() {
+    private var projectionTarget: Pair<String, String>? = null
     private val projectionLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
         val d = r.data
-        if (r.resultCode == RESULT_OK && d != null) {
-            val a = application as BagApp
-            // показ экрана идёт в тот звонок, который сейчас активен: групповой или обычный
-            if (a.groupCalls.active) a.groupCalls.startScreenShare(r.resultCode, d) else a.calls.startScreenShare(r.resultCode, d)
-        }
-        else android.widget.Toast.makeText(this, "Показ экрана отменён", android.widget.Toast.LENGTH_SHORT).show()
+        val target = projectionTarget
+        projectionTarget = null
+        val a = application as BagApp
+        if (r.resultCode == RESULT_OK && d != null && target != null && target == currentProjectionTarget(a)) {
+            if (target.first == "group") a.groupCalls.startScreenShare(r.resultCode, d) else a.calls.startScreenShare(r.resultCode, d)
+        } else toast("Показ экрана отменён или звонок завершён")
     }
 
     private val openChat = mutableStateOf<String?>(null)
 
+    private fun currentProjectionTarget(app: BagApp): Pair<String, String>? {
+        val group = app.groupCalls.session.value
+        if (group?.phase == GPhase.ACTIVE) return "group" to group.gid
+        val single = app.calls.session.value
+        if (single?.phase == Phase.ACTIVE) return app.calls.sessionIdentity()?.let { "single" to it }
+        return null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        openChat.value = intent?.getStringExtra(Notifier.EXTRA_CHAT)
+        openChat.value = chatFromIntent(intent)
         val app = application as BagApp
         lifecycleScope.launch {
             kotlinx.coroutines.flow.combine(app.calls.session, app.groupCalls.session) { a, b -> a to b }.collect { (sess, grp) ->
@@ -68,8 +77,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            // при видеозвонке приложение само уходит в окно «картинка в картинке», когда его сворачивают
-            app.calls.session.collect { sess -> updatePip(sess?.video == true) }
+            kotlinx.coroutines.flow.combine(app.calls.session, app.groupCalls.session) { s, g ->
+                (s?.video == true && s.phase == Phase.ACTIVE) || (g?.video == true && g.phase == GPhase.ACTIVE)
+            }.collect { updatePip(it) }
         }
         setContent {
             val state by app.repo.state.collectAsStateWithLifecycle()
@@ -116,8 +126,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        val s = (application as BagApp).calls.session.value
-        if (Build.VERSION.SDK_INT in 26..30 && s != null && s.video && s.phase != Phase.RINGING) {
+        val app = application as BagApp
+        val s = app.calls.session.value
+        val g = app.groupCalls.session.value
+        val activeVideo = (s?.video == true && s.phase == Phase.ACTIVE) || (g?.video == true && g.phase == GPhase.ACTIVE)
+        if (Build.VERSION.SDK_INT in 26..30 && activeVideo) {
             runCatching { enterPictureInPictureMode(pipParams(true)) }
         }
     }
@@ -130,36 +143,47 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        openChat.value = intent.getStringExtra(Notifier.EXTRA_CHAT)
+        openChat.value = chatFromIntent(intent)
     }
+
+    private fun chatFromIntent(source: Intent?): String? = runCatching {
+        source?.getStringExtra(Notifier.EXTRA_CHAT)?.takeIf { id ->
+            id.isNotBlank() && id.length <= 128 && id.none { it.isISOControl() }
+        }
+    }.getOrNull()
 
     @Composable
     private fun rememberActions(app: BagApp): Actions {
         var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
-        val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
-            val p = pending; pending = null
-            val required = res.filterKeys { it != Manifest.permission.BLUETOOTH_CONNECT }
-            if (required.values.all { it }) p?.invoke()
-            else if (p != null) toast("Нужен доступ к микрофону и камере для звонка")
+        var cameraRequired by remember { mutableStateOf(false) }
+        fun granted(permission: String) = ContextCompat.checkSelfPermission(this@MainActivity, permission) == PackageManager.PERMISSION_GRANTED
+        val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val p = pending
+            pending = null
+            if (granted(Manifest.permission.RECORD_AUDIO) && (!cameraRequired || granted(Manifest.permission.CAMERA))) p?.invoke()
+            else if (p != null) toast(if (cameraRequired) "Для включения камеры нужен доступ к камере и микрофону" else "Для звонка нужен доступ к микрофону")
         }
         val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
-        fun withPerms(video: Boolean, block: () -> Unit) {
+        fun withPerms(askCamera: Boolean, requireCamera: Boolean = false, block: () -> Unit) {
             val need = buildList {
                 add(Manifest.permission.RECORD_AUDIO)
-                if (video) add(Manifest.permission.CAMERA)
-                // доступ к Bluetooth-гарнитуре; отказ не мешает звонку
+                if (askCamera || requireCamera) add(Manifest.permission.CAMERA)
                 if (Build.VERSION.SDK_INT >= 31) add(Manifest.permission.BLUETOOTH_CONNECT)
-            }.filter { ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED }
-            if (need.isEmpty()) block() else { pending = block; launcher.launch(need.toTypedArray()) }
+            }.filter { !granted(it) }
+            if (need.isEmpty()) block()
+            else if (pending == null) { pending = block; cameraRequired = requireCamera; launcher.launch(need.toTypedArray()) }
         }
+
+        fun videoCamera(video: Boolean) = video && app.repo.state.value.settings.vidStartCam
 
         return remember {
             Actions(
-                startCall = { peer, video -> withPerms(video) { app.calls.startCall(peer, video) } },
+                startCall = { peer, video -> withPerms(videoCamera(video)) { app.calls.startCall(peer, video) } },
                 acceptCall = {
+                    val target = app.calls.sessionIdentity()
                     val video = app.calls.session.value?.video == true
-                    withPerms(video) { app.calls.accept() }
+                    withPerms(videoCamera(video)) { if (target != null && app.calls.sessionIdentity() == target) app.calls.accept() }
                 },
                 requestNotifications = {
                     if (Build.VERSION.SDK_INT >= 33) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -168,18 +192,29 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null))
                 },
                 toast = { toast(it) },
-                enableCamera = { withPerms(true) { app.calls.enableCamera() } },
-                startGroupCall = { ids, video -> withPerms(video) { app.groupCalls.start(ids, video) } },
+                enableCamera = { withPerms(true, requireCamera = true) { app.calls.enableCamera() } },
+                startGroupCall = { ids, video -> withPerms(videoCamera(video)) { app.groupCalls.start(ids, video) } },
                 acceptGroupCall = {
-                    val video = app.groupCalls.session.value?.video == true
-                    withPerms(video) { app.groupCalls.accept(true) }
+                    val target = app.groupCalls.session.value
+                    val video = target?.video == true
+                    withPerms(videoCamera(video)) {
+                        if (target != null && app.groupCalls.session.value?.gid == target.gid)
+                            app.groupCalls.accept(videoCamera(video) && granted(Manifest.permission.CAMERA))
+                    }
                 },
-                enableGroupCamera = { withPerms(true) { app.groupCalls.toggleCamera() } },
+                enableGroupCamera = { withPerms(true, requireCamera = true) { app.groupCalls.toggleCamera() } },
                 shareScreen = {
                     // для звука устройства (AudioPlaybackCapture) нужен доступ к записи звука: запрашиваем до системного окна показа экрана
-                    withPerms(false) {
-                        val mpm = getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
-                        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+                    val target = currentProjectionTarget(app)
+                    if (target != null) withPerms(false) {
+                        if (currentProjectionTarget(app) == target) {
+                            val mpm = getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                            projectionTarget = target
+                            runCatching { projectionLauncher.launch(mpm.createScreenCaptureIntent()) }.onFailure {
+                                projectionTarget = null
+                                toast("Не удалось открыть системный выбор экрана")
+                            }
+                        }
                     }
                 },
             )

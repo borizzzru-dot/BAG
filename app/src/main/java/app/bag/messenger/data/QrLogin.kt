@@ -11,15 +11,15 @@ fun parseQrLogin(raw: String?): QrLoginTarget? {
     if (!s.startsWith("bag://login?", ignoreCase = true)) return null
     val q = s.substringAfter('?').split('&').mapNotNull { p ->
         val i = p.indexOf('=')
-        if (i <= 0) null else p.substring(0, i) to runCatching { java.net.URLDecoder.decode(p.substring(i + 1), "UTF-8") }.getOrDefault("")
-    }.toMap()
+        if (i <= 0) return null else p.substring(0, i) to (runCatching { java.net.URLDecoder.decode(p.substring(i + 1), "UTF-8") }.getOrNull() ?: return null)
+    }.let { pairs -> if (pairs.map { it.first }.toSet().size != pairs.size || pairs.size != 2) return null else pairs.toMap() }
     val code = Crypto.normalizeCode(q["c"].orEmpty())
     val server = normalizeServerUrl(q["s"].orEmpty())
     return if (code.length == 20 && server.isNotEmpty()) QrLoginTarget(code, server) else null
 }
 
 /** Тот же ли это сервер (регистр, «https://» и косая черта в конце не важны). */
-fun sameServer(a: String, b: String) = normalizeServerUrl(a).equals(normalizeServerUrl(b), ignoreCase = true)
+fun sameServer(a: String, b: String) = normalizeServerUrl(a).let { it.isNotEmpty() && it == normalizeServerUrl(b) }
 
 /** Что ответил сервер на просмотр QR: какое устройство просит вход. */
 data class QrPeek(val found: Boolean, val device: String, val ip: String)

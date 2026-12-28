@@ -1,6 +1,12 @@
 'use strict';
 // Самопроверка: два клиента, регистрация, занятость ID, присутствие, ретрансляция сообщения и SDP.
-process.env.USERS_FILE = require('path').join(require('os').tmpdir(), `bag-users-${process.pid}.json`);
+const fs = require('fs'), path = require('path'), os = require('os');
+const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-server-test-'));
+process.env.USERS_FILE = path.join(testDir, 'users.json');
+process.env.PENDING_FILE = path.join(testDir, 'pending.json');
+process.env.FCM_KEY_FILE = path.join(testDir, 'no-fcm');
+process.env.TLS_CERT = process.env.TLS_KEY = '';
+process.on('exit', () => fs.rmSync(testDir, { recursive: true, force: true }));
 process.env.PORT = '0';
 process.env.QR_TTL_MS = '1500';   // QR-код входа в тестах живёт 1,5 с, чтобы проверить истечение
 const assert = require('assert');
@@ -18,7 +24,11 @@ function client(port) {
     const t = setTimeout(() => { const k = waiters.indexOf(w); if (k >= 0) waiters.splice(k, 1); j(err); }, ms);   // просроченное ожидание не должно «съедать» следующие сообщения
     waiters.push(w);
   });
-  ws.j = (o) => ws.send(JSON.stringify(o));
+  ws.j = (o) => {
+    // Synthetic fixture tokens stand in for real clients' random UUIDs.
+    if ((o.type === 'hello' || o.type === 'link-join') && typeof o.token === 'string' && o.token.length < 16) o = { ...o, token: 'fixture-token-' + o.token };
+    ws.send(JSON.stringify(o));
+  };
   return new Promise((r) => ws.on('open', () => r(ws)));
 }
 
@@ -86,7 +96,7 @@ server.listen(0, async () => {
     const b2 = await client(port);
     b2.j({ type: 'hello', id: 'bob_two', name: 'Bob2', token: 't-b2' });
     await b2.next((m) => m.type === 'hello-ok');
-    const PUB = 'B'.repeat(130);
+    const PUB = require('crypto').generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
     const a1 = await client(port);
     a1.j({ type: 'hello', id: 'multi_u', name: 'Multi', token: 'tok-1', device: 'Телефон', pub: PUB });
     const ok1 = await a1.next((m) => m.type === 'hello-ok');
@@ -185,7 +195,7 @@ server.listen(0, async () => {
     const sd = await client(port); sd.j({ type: 'hello', id: 'story_d', name: 'SD', token: 'tsd' }); await sd.next((m) => m.type === 'hello-ok');
     sd.j({ type: 'subscribe', ids: ['story_a'] });
     await sd.next((m) => m.type === 'status' && m.sid === 's2');
-    assert.strictEqual((await sd.next((m) => m.type === 'status-comments' && m.sid === 's2')).list.find((c) => c.cid === 'c1').text, 'Круто!');
+    assert.strictEqual((await sd.next((m) => m.type === 'status-comments' && m.sid === 's2' && m.list.some(c => c.cid === 'c1'))).list.find((c) => c.cid === 'c1').text, 'Круто!');
     // удалять может автор комментария и автор статуса, но не посторонний подписчик
     sd.j({ type: 'status-comment-del', author: 'story_a', sid: 's2', cid: 'c1' });
     await nope(sa, (m) => m.type === 'status-comment-del');

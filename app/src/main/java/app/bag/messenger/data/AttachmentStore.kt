@@ -9,6 +9,8 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
+import android.util.AtomicFile
 
 /** Вложения хранятся в файлах приложения; по сети уходят base64 внутри сообщения (лимит MAX_BYTES). */
 class AttachmentStore(private val ctx: Context) {
@@ -21,7 +23,25 @@ class AttachmentStore(private val ctx: Context) {
             n.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").trim().take(60).ifEmpty { "file" }
     }
 
-    private fun fileFor(msgId: String, name: String) = File(dir, "${msgId.take(36)}_${cleanName(name)}")
+    private fun fileFor(msgId: String, name: String): File {
+        require(msgId.length in 1..512)
+        val digest = MessageDigest.getInstance("SHA-256").digest(msgId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        return File(dir, "${digest}_${cleanName(name)}").canonicalFile.also {
+            require(it.parentFile == dir.canonicalFile)
+        }
+    }
+
+    private fun writeAtomic(file: File, bytes: ByteArray) {
+        val atomic = AtomicFile(file)
+        val out = atomic.startWrite()
+        try { out.write(bytes); atomic.finishWrite(out) }
+        catch (e: Exception) { atomic.failWrite(out); throw e }
+    }
+
+    private fun safeFile(path: String?): File? = runCatching {
+        path?.let { File(it).canonicalFile }?.takeIf { it.parentFile == dir.canonicalFile && it.isFile }
+    }.getOrNull()
 
     private fun displayName(uri: Uri): String =
         runCatching {
@@ -34,6 +54,7 @@ class AttachmentStore(private val ctx: Context) {
     fun importPhoto(msgId: String, uri: Uri): Attachment? = runCatching {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         ctx.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, opts) }
+        if (opts.outWidth <= 0 || opts.outHeight <= 0 || opts.outWidth > 32768 || opts.outHeight > 32768) return null
         var sample = 1
         while (opts.outWidth / sample > 2600 || opts.outHeight / sample > 2600) sample *= 2
         var bmp = ctx.contentResolver.openInputStream(uri)!!.use {
@@ -48,7 +69,9 @@ class AttachmentStore(private val ctx: Context) {
         }.getOrDefault(0f)
         val k = 1280f / maxOf(bmp.width, bmp.height)
         val m = Matrix().apply { if (k < 1f) postScale(k, k); if (rotation != 0f) postRotate(rotation) }
-        bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        val transformed = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (transformed !== bmp) bmp.recycle()
+        bmp = transformed
         var q = 80
         var bytes: ByteArray
         do {
@@ -56,9 +79,10 @@ class AttachmentStore(private val ctx: Context) {
             bmp.compress(Bitmap.CompressFormat.JPEG, q, out)
             bytes = out.toByteArray(); q -= 10
         } while (bytes.size > MAX_BYTES && q >= 30)
+        bmp.recycle()
         if (bytes.size > MAX_BYTES) return null
         val f = fileFor(msgId, "photo.jpg")
-        f.writeBytes(bytes)
+        writeAtomic(f, bytes)
         Attachment("photo", "photo.jpg", "image/jpeg", bytes.size.toLong(), f.path)
     }.getOrNull()
 
@@ -66,38 +90,44 @@ class AttachmentStore(private val ctx: Context) {
     fun importFile(msgId: String, uri: Uri, kind: String): Attachment? = runCatching {
         val name = displayName(uri)
         val f = fileFor(msgId, name)
+        val memory = ByteArrayOutputStream()
         var total = 0L
         ctx.contentResolver.openInputStream(uri)!!.use { input ->
-            f.outputStream().use { out ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > MAX_BYTES) { f.delete(); return null }
-                    out.write(buf, 0, n)
-                }
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > MAX_BYTES) return null
+                memory.write(buf, 0, n)
             }
         }
+        writeAtomic(f, memory.toByteArray())
         Attachment(kind, cleanName(name), ctx.contentResolver.getType(uri) ?: "application/octet-stream", total, f.path)
     }.getOrNull()
 
     fun base64(a: Attachment): String? =
-        a.path?.let { File(it) }?.takeIf { it.exists() }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
+        safeFile(a.path)?.takeIf { it.length() <= MAX_BYTES }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
 
-    fun saveIncoming(msgId: String, kind: String, name: String, mime: String, b64: String): Attachment? = runCatching {
-        val bytes = Base64.decode(b64, Base64.DEFAULT)
+    fun saveIncoming(msgId: String, kind: String, name: String, mime: String, b64: String): Attachment? {
+        if (b64.length > 4 * ((MAX_BYTES + 2) / 3) + 4) return null
+        val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return null
         if (bytes.size > MAX_BYTES) return null
+        if (kind == "photo") {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (opts.outWidth !in 1..4096 || opts.outHeight !in 1..4096 || opts.outWidth.toLong() * opts.outHeight > 12_000_000L) return null
+        }
         val f = fileFor(msgId, name)
-        f.writeBytes(bytes)
-        Attachment(kind, cleanName(name), mime, bytes.size.toLong(), f.path)
-    }.getOrNull()
+        writeAtomic(f, bytes)
+        return Attachment(kind, cleanName(name), mime.take(128), bytes.size.toLong(), f.path)
+    }
 
     /** Записанный файл (голос / видеокружок) переносится в хранилище вложений. */
     fun adopt(msgId: String, kind: String, src: File, name: String, mime: String): Attachment? = runCatching {
         if (!src.exists() || src.length() > MAX_BYTES) { src.delete(); return null }
         val f = fileFor(msgId, name)
-        src.copyTo(f, overwrite = true)
+        writeAtomic(f, src.readBytes())
         val size = f.length()
         src.delete()
         Attachment(kind, cleanName(name), mime, size, f.path)
@@ -107,5 +137,13 @@ class AttachmentStore(private val ctx: Context) {
 
     fun clear() { dir.listFiles()?.forEach { it.delete() } }
 
-    fun fileOf(a: Attachment): File? = a.path?.let { File(it) }?.takeIf { it.exists() }
+    fun fileOf(a: Attachment): File? = safeFile(a.path)
+
+    /** Only remove unreferenced files after state has been successfully persisted. */
+    fun pruneUnused(used: Set<String>) {
+        val roots = used.mapNotNull { safeFile(it)?.path }.toSet()
+        dir.listFiles()?.filter { f ->
+            f.isFile && f.path !in roots && System.currentTimeMillis() - f.lastModified() > 60 * 60_000L
+        }?.forEach { it.delete() }
+    }
 }

@@ -1,6 +1,11 @@
 package app.bag.messenger.crypto
 
 import java.security.KeyFactory
+import java.security.AlgorithmParameters
+import java.security.interfaces.ECPublicKey
+import java.security.interfaces.ECPrivateKey
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECFieldFp
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -35,8 +40,33 @@ object Crypto {
         return KeyPairB64(b64e.encodeToString(kp.public.encoded), b64e.encodeToString(kp.private.encoded))
     }
 
+    private val p256: ECParameterSpec by lazy {
+        AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }
+            .getParameterSpec(ECParameterSpec::class.java)
+    }
+    private fun isP256(params: ECParameterSpec): Boolean =
+        params.curve == p256.curve && params.generator == p256.generator &&
+            params.order == p256.order && params.cofactor == p256.cofactor
+
+    fun isValidPublicKey(encoded: String): Boolean = runCatching {
+        require(encoded.length <= 512)
+        val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(b64d.decode(encoded))) as ECPublicKey
+        val point = key.w
+        val modulus = (p256.curve.field as ECFieldFp).p
+        isP256(key.params) && point.affineX.signum() >= 0 && point.affineX < modulus &&
+            point.affineY.signum() >= 0 && point.affineY < modulus &&
+            point.affineY.pow(2).mod(modulus) ==
+                (point.affineX.pow(3) + p256.curve.a * point.affineX + p256.curve.b).mod(modulus)
+    }.getOrDefault(false)
+    fun isValidPrivateKey(encoded: String): Boolean = runCatching {
+        require(encoded.length <= 1024)
+        val key = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(b64d.decode(encoded))) as ECPrivateKey
+        isP256(key.params) && key.s.signum() > 0 && key.s < p256.order
+    }.getOrDefault(false)
+
     /** Общий ключ двух аккаунтов (одинаков с обеих сторон). */
     fun sharedKey(myPrivB64: String, peerPubB64: String): ByteArray {
+        require(isValidPrivateKey(myPrivB64) && isValidPublicKey(peerPubB64)) { "Некорректный ключ P-256" }
         val kf = KeyFactory.getInstance("EC")
         val priv = kf.generatePrivate(PKCS8EncodedKeySpec(b64d.decode(myPrivB64)))
         val pub = kf.generatePublic(X509EncodedKeySpec(b64d.decode(peerPubB64)))
