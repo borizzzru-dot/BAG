@@ -151,6 +151,74 @@ def tap_tab(label, current):
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
     shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
+def raw_frame():
+    raw = adb("exec-out", "screencap")
+    w, h, fmt = struct.unpack_from("<III", raw)
+    assert fmt in (1, 2), f"Unexpected screencap format {fmt}"
+    return raw, w, h, len(raw) - w*h*4
+
+def frame_pixel(frame, x, y):
+    raw,w,h,offset = frame
+    x=min(w-1,max(0,x)); y=min(h-1,max(0,y))
+    pos=offset+(y*w+x)*4
+    return raw[pos:pos+3]
+
+def assert_file_sheet_stable():
+    # Swipe in the File tab's scrollable body, not the dedicated dismiss handle.
+    # A real reported regression repeatedly bounced after releasing the finger.
+    x1,y1,x2,y2 = bounds("Внутреннее хранилище")
+    tab = find_tab("Файл")
+    dock = tuple(map(int,re.findall(r"\d+",tab.attrib["bounds"])))
+    raw,w,h,_ = raw_frame()
+    x = w//2
+    start = min(dock[1]-35, y2+max(90,h//10))
+    end = max(y1-35,start-h//4)
+    assert end < start, "No scroll area for the file-picker gesture"
+    shell("input","swipe",str(x),str(start),str(x),str(end),"350")
+    time.sleep(1.2)
+    first = raw_frame()
+    time.sleep(0.6)
+    second = raw_frame()
+    # Ignore status bar, navigation bar and transient touch highlight; the sheet
+    # must stop moving once the finger has been released.
+    deltas = []
+    for xp in range(12, 91, 8):
+        for yp in range(40, 86, 4):
+            a=frame_pixel(first,w*xp//100,h*yp//100)
+            b=frame_pixel(second,w*xp//100,h*yp//100)
+            deltas.append(max(abs(c-d) for c,d in zip(a,b)))
+    assert sum(d>25 for d in deltas) <= max(2,len(deltas)//12), "File sheet continues moving after swipe"
+    new_dock=tuple(map(int,re.findall(r"\d+",find_tab("Файл").attrib["bounds"])))
+    assert all(abs(a-b)<=4 for a,b in zip(dock,new_dock)), (dock,new_dock)
+    capture("glass-files-after-swipe")
+
+def top_title_geometry(label):
+    # Bottom dock repeats the label. The uppermost matching visible title is
+    # the one whose typography must match the other three main screens.
+    matches=[]
+    for n in nodes():
+        if n.get("text") == label:
+            b=tuple(map(int,re.findall(r"\d+",n.attrib["bounds"])))
+            if b[2]>b[0] and b[3]>b[1]:
+                matches.append(b)
+    assert matches, f"Missing toolbar title {label}"
+    x1,y1,x2,y2=min(matches,key=lambda b:b[1])
+    return (y1,y2-y1)
+
+def assert_story_editor_opaque():
+    # The synthetic fixture is explicitly LIGHT. Sample the page gutter at
+    # the level of controls; this must be the opaque light editor surface,
+    # not the grey dimmed chat/status list visible through transparent Scaffold.
+    control_bounds = [bounds(label) for label in ("Текст","Галерея","Камера","Текст истории")]
+    frame=raw_frame(); _,w,h,_=frame
+    ys=[(b[1]+b[3])//2 for b in control_bounds]
+    pixels=[frame_pixel(frame,x,y) for y in ys for x in (w//100,w*2//100,w*97//100,w*98//100)]
+    assert sum(min(p)>=185 for p in pixels)>=len(pixels)*3//4, f"Story editor is not an opaque light surface: {pixels}"
+    header=bounds("Новая история")
+    publish=bounds("Опубликовать")
+    assert header[3] < min(b[1] for b in control_bounds) < publish[1], "Story controls overlap header/footer"
+    capture("glass-story-opaque")
+
 def main():
     # Hard gate: only run on an emulator; it must be a CI disposable emulator.
     if shell("getprop", "ro.kernel.qemu").strip() != "1":
@@ -318,6 +386,8 @@ def main():
         tap("Реалистичный")
         find("Реалистичный")
         back()
+        settings_title = top_title_geometry("Настройки")
+        capture("glass-settings")
         tap("Чаты")
         tap("Smoke Peer")
         # Header, message and composer must all own non-overlapping viewport regions.
@@ -329,20 +399,37 @@ def main():
         tap("Прикрепить")
         find("Галерея")
         capture("glass-attachments")
+        tap("Файл")
+        find("Внутреннее хранилище")
+        assert_file_sheet_stable()
         back()
         find("Прикрепить")
         tap("Назад")
         find("Контакты")
         find("Smoke Peer")
         capture("glass-chats")
+        chats_title=top_title_geometry("Чаты")
+        tap("Меню")
+        tap("Статусы")
+        find("Мой статус")
+        tap("Добавить статус")
+        find("Новая история")
+        assert_story_editor_opaque()
+        back()
+        find("Мой статус")
+        back()
         tap("Контакты")
         find("Пригласить друзей")
         find("Smoke Peer")
         capture("glass-contacts")
+        contacts_title=top_title_geometry("Контакты")
         tap("Профиль")
         find("Smoke User")
         find("Ваши разделы")
         capture("glass-profile")
+        profile_title=top_title_geometry("Профиль")
+        titles=[settings_title,chats_title,contacts_title,profile_title]
+        assert max(t[1] for t in titles)-min(t[1] for t in titles)<=4, f"Inconsistent main toolbar text heights: {titles}"
         tap("Звонки")
         find("Звонков пока не было")
         find("Пропущенные")
@@ -416,7 +503,7 @@ def main():
         except subprocess.CalledProcessError:
             pass
         raise
-    print("OK: chat, attachments, stickers, round video cancellation, sequential stories, story editor, permissions and Liquid Glass geometry.")
+    print("OK: chat, attachments, stickers, round video cancellation, sequential stories, story editor opacity, attachment swipe stability, matching toolbars, permissions and Liquid Glass geometry.")
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":

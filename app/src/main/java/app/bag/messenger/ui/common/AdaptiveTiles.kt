@@ -49,9 +49,11 @@ fun Modifier.bagTile(
     return if (glass) {
         // The expensive refraction is reserved for a single hero, never every scrolling row.
         // Repeated rows still have the same smoked surface, rim and shape via the common renderer.
-        glassPanel(shape, liveBackdrop = hero, touchGlow = touch).clip(shape).then(
-            if (selected) Modifier.background(colors.primary.copy(alpha = 0.14f), shape)
-                .border(2.dp, colors.primary, shape) else Modifier
+        // A selected tile uses the renderer's bounded tint plus an accent rim.
+        // Stacking a second tinted fill on top would make it less transparent
+        // and reduce text contrast against a custom accent.
+        glassPanel(shape, liveBackdrop = hero, tint = if (selected) colors.primary else null, touchGlow = touch).clip(shape).then(
+            if (selected) Modifier.border(2.dp, colors.primary, shape) else Modifier
         )
     } else clip(shape).background(surface).border(1.dp, colors.outlineVariant.copy(alpha = 0.55f), shape)
 }

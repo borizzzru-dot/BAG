@@ -153,11 +153,21 @@ internal fun ComposeStory(onDismiss: () -> Unit) {
         onDispose { cameraPath?.let { File(it).delete() } }
     }
 
+    // Glass deliberately has a transparent page background, which is appropriate
+    // for the main window, not a modal editor in front of another screen.
+    // Every editor pixel (including bars and insets) must cover the dimmed chat.
+    val editorSurface = MaterialTheme.colorScheme.surface.copy(alpha = 1f)
+    val editorForeground = MaterialTheme.colorScheme.onSurface
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Scaffold(
-            modifier = Modifier.fillMaxSize().imePadding(),
+            modifier = Modifier.fillMaxSize().background(editorSurface).imePadding(),
+            containerColor = editorSurface,
+            contentColor = editorForeground,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = editorSurface, scrolledContainerColor = editorSurface,
+                    ),
                     title = { Column { Text("Новая история", fontWeight = FontWeight.SemiBold); Text("24 часа · $count/$MAX_ACTIVE_STORIES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
                     navigationIcon = { IconButton(close) { Icon(Icons.Default.Close, "Закрыть редактор") } },
                     actions = {
@@ -168,7 +178,7 @@ internal fun ComposeStory(onDismiss: () -> Unit) {
                 )
             },
             bottomBar = {
-                Surface(tonalElevation = 3.dp) {
+                Surface(color = editorSurface, contentColor = editorForeground, tonalElevation = 3.dp) {
                     Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         when {
                             count >= MAX_ACTIVE_STORIES -> Text("Достигнут лимит 8 активных историй. Удалите ненужную историю.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -190,13 +200,17 @@ internal fun ComposeStory(onDismiss: () -> Unit) {
                                     } finally { publishing = false }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 1f),
+                                disabledContentColor = editorForeground.copy(alpha = 0.68f),
+                            ),
                         ) { Text(if (publishing) "Сохранение…" else "Опубликовать", fontWeight = FontWeight.SemiBold) }
                     }
                 }
             }
         ) { pad ->
-            Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 StoryPreviewCard(text, color, photo, busy, Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(24.dp)))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({ source = null; tools = StoryPhotoTools() }, enabled = !loadingSource, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp)) {

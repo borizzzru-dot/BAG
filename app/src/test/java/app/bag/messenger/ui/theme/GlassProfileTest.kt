@@ -51,6 +51,19 @@ class GlassProfileTest {
         assertEquals(GlassQuality.REALISTIC, profile("unknown").quality)
     }
 
+    @Test fun destinationCardsRevealAmbientWithoutChangingChromeOrMessages() {
+        val realistic = profile("realistic")
+        assertTrue(realistic.surfaceAlpha(false, GlassSurface.CARD) <= .55f)
+        assertTrue(realistic.surfaceAlpha(true, GlassSurface.CARD) <= .55f)
+        val natural = profile("natural")
+        assertTrue(natural.surfaceAlpha(false, GlassSurface.CARD) <= .66f)
+        assertTrue(natural.surfaceAlpha(true, GlassSurface.CARD) <= .66f)
+        assertEquals(.41f, realistic.surfaceAlpha(false, GlassSurface.CHROME), 0f)
+        assertEquals(.47f, realistic.surfaceAlpha(true, GlassSurface.CHROME), 0f)
+        assertEquals(.89f, realistic.surfaceAlpha(false, GlassSurface.MESSAGE), 0f)
+        assertEquals(.86f, realistic.surfaceAlpha(true, GlassSurface.MESSAGE), 0f)
+    }
+
     private fun rgb(c: Long) = DoubleArray(3) { i -> ((c shr (16 - i * 8)) and 0xFF).toDouble() / 255 }
     private fun blend(back: DoubleArray, front: DoubleArray, alpha: Double) =
         DoubleArray(3) { i -> (1 - alpha) * back[i] + alpha * front[i] }
