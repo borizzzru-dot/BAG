@@ -22,6 +22,11 @@ import kotlin.random.Random
 
 enum class ConnState { OFFLINE, CONNECTING, ONLINE }
 
+// server/server.js accepts frames up to 6 MiB and adds a small authenticated
+// routing envelope before delivery. Older queued frames must still be readable.
+internal const val MAX_SIGNAL_FRAME_CHARS = 6 * 1024 * 1024 + 64 * 1024
+internal fun fitsSignalFrame(text: String): Boolean = text.length <= MAX_SIGNAL_FRAME_CHARS
+
 class Signaling(private val scope: CoroutineScope) {
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -117,7 +122,14 @@ class Signaling(private val scope: CoroutineScope) {
                 }
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (text.length > 4_000_000) { webSocket.cancel(); return }
+                if (!fitsSignalFrame(text)) {
+                    synchronized(this@Signaling) {
+                        if (g != generation || webSocket != socket) return
+                        lastError = "Слишком большой пакет сервера"
+                        webSocket.cancel()
+                    }
+                    return
+                }
                 val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
                 synchronized(this@Signaling) {
                     if (g != generation || webSocket != socket) return

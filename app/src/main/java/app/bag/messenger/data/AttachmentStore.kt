@@ -18,6 +18,9 @@ class AttachmentStore(private val ctx: Context) {
 
     companion object {
         const val MAX_BYTES = 2_000_000L
+        // Legacy/desktop frames already accepted by the server may contain
+        // larger files. Receive them without changing the outgoing file limit.
+        const val MAX_INCOMING_BYTES = 3_500_000L
 
         fun cleanName(n: String): String =
             n.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").trim().take(60).ifEmpty { "file" }
@@ -110,9 +113,9 @@ class AttachmentStore(private val ctx: Context) {
         safeFile(a.path)?.takeIf { it.length() <= MAX_BYTES }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
 
     fun saveIncoming(msgId: String, kind: String, name: String, mime: String, b64: String): Attachment? {
-        if (b64.length > 4 * ((MAX_BYTES + 2) / 3) + 4) return null
+        if (b64.length > 4 * ((MAX_INCOMING_BYTES + 2) / 3) + 4) return null
         val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return null
-        if (bytes.size > MAX_BYTES) return null
+        if (bytes.size > MAX_INCOMING_BYTES) return null
         if (kind == "photo") {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
