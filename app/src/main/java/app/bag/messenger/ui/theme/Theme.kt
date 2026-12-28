@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -182,7 +184,7 @@ private fun glassScheme(dark: Boolean, customAccent: Color?) : androidx.compose.
  * up local blues, aquas and lilacs rather than a generic flat tint. No continuous
  * wallpaper animation or capture of foreground text is required.
  */
-private fun Modifier.glassAmbient(dark: Boolean, accent: Color): Modifier = drawWithCache {
+private fun Modifier.glassAmbient(dark: Boolean, accent: Color, direct: Boolean): Modifier = drawWithCache {
     val w = size.width
     val h = size.height
     val m = size.minDimension.coerceAtLeast(1f)
@@ -232,7 +234,12 @@ private fun Modifier.glassAmbient(dark: Boolean, accent: Color): Modifier = draw
     }
     val ribbonShade = Color(if (dark) 0xFF102B44 else 0xFF4D85B8).copy(alpha = .10f)
     val ribbonLight = Color(if (dark) 0xFFC6E0FE else 0xFFFFFFFF).copy(alpha = if (dark) .06f else .18f)
+    val optical = if (direct && Build.VERSION.SDK_INT >= 33) opticalAmbientBrush(size, dark, accent) else null
     onDrawBehind {
+        if (optical != null) {
+            drawRect(optical)
+            return@onDrawBehind
+        }
         drawRect(base)
         drawRect(blue)
         drawRect(teal)
@@ -413,10 +420,17 @@ fun BagTheme(
     val profile = remember(glassQuality, hardware, lowRam, powerSave) {
         resolveGlassProfile(glassQuality, Build.VERSION.SDK_INT, hardware, lowRam, powerSave)
     }
-    val bd = if (glass && profile.mode != GlassRenderMode.FROSTED) rememberLayerBackdrop() else null
-    val light = rememberGlassLight(glass && profile.mode == GlassRenderMode.REFRACTION)
-    val env = if (glass) remember(dark, profile, glassTouchGlow, scheme.primary, bd, light) {
-        GlassEnv(dark, profile, glassTouchGlow, scheme.primary, bd, light)
+    // API 33+ shares a direct analytic wallpaper and lens shader; there is
+    // no offscreen backdrop layer for the main destination lists. API 31–32
+    // retain one captured wallpaper for their sparse chrome blur.
+    val direct = glass && profile.mode == GlassRenderMode.REFRACTION
+    val viewport = remember(glass, profile.mode) { mutableStateOf<GlassAmbientViewport?>(null) }
+    val ambientView = LocalView.current
+    val bd = if (glass && profile.mode == GlassRenderMode.BLUR) rememberLayerBackdrop() else null
+    val light = rememberGlassLight(direct)
+    val env = if (glass) remember(dark, profile, glassTouchGlow, scheme.primary, bd, light, viewport, ambientView) {
+        GlassEnv(dark, profile, glassTouchGlow, scheme.primary, bd, light,
+            ambientViewport = if (direct) viewport else null, ambientView = ambientView)
     } else null
     MaterialTheme(colorScheme = scheme, shapes = BagShapes) {
         CompositionLocalProvider(LocalChatColors provides chat, LocalGardenChat provides (palette == "garden" && !dark)) {
@@ -425,7 +439,16 @@ fun BagTheme(
             Box(Modifier.fillMaxSize()) {
                 if (glass) {
                     val source = if (bd != null) Modifier.layerBackdrop(bd) else Modifier
-                    Box(Modifier.fillMaxSize().then(source).glassAmbient(dark, scheme.primary))
+                    val measure = if (direct) Modifier.onGloballyPositioned { coordinates ->
+                        if (coordinates.isAttached) {
+                            val origin = coordinates.localToWindow(Offset.Zero)
+                            if (origin != Offset.Unspecified && origin.x.isFinite() && origin.y.isFinite()) {
+                                viewport.value = GlassAmbientViewport(origin,
+                                    Size(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()))
+                            }
+                        }
+                    } else Modifier
+                    Box(Modifier.fillMaxSize().then(measure).then(source).glassAmbient(dark, scheme.primary, direct))
                 }
                 CompositionLocalProvider(LocalGlass provides env) { content() }
             }
