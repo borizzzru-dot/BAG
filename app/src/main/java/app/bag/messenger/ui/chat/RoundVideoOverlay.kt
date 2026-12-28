@@ -45,6 +45,7 @@ internal fun RoundVideoOverlay(
         }
     }, contentAlignment = Alignment.Center) {
         val phase = controller.phase
+        val viewportWidth = maxWidth
         val wide = maxWidth > maxHeight * 1.4f && maxWidth >= 260.dp
         val lockVisible = holding && phase == RoundVideoPhase.CAPTURING && (wide || maxHeight >= 200.dp)
         // The lock control and the camera are measured in disjoint slots. The
@@ -53,13 +54,13 @@ internal fun RoundVideoOverlay(
             Row(Modifier.fillMaxSize().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 RoundVideoCircle(controller, owner, Modifier.weight(1f).fillMaxHeight())
-                LockRecordingPill(onLock, Modifier.widthIn(max = maxWidth * .40f))
+                LockRecordingPill(onLock, Modifier.widthIn(max = viewportWidth * .40f))
             }
         } else if (lockVisible) {
             Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 RoundVideoCircle(controller, owner, Modifier.fillMaxWidth().weight(1f))
-                LockRecordingPill(onLock, Modifier.widthIn(max = maxWidth - 16.dp))
+                LockRecordingPill(onLock, Modifier.widthIn(max = viewportWidth - 16.dp))
             }
         } else {
             RoundVideoCircle(controller, owner, Modifier.fillMaxSize())
