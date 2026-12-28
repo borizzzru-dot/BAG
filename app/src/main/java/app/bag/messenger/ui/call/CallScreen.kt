@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +45,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import android.content.res.Configuration
@@ -119,7 +122,6 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         else -> "Соединение…"
     }
 
-    BackHandler { onMinimize() }
     val hostView = LocalView.current
     DisposableEffect(Unit) {
         hostView.keepScreenOn = true // экран не гаснет во время звонка
@@ -142,9 +144,37 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
     var drag by remember { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var previewSize by remember { mutableStateOf(IntSize.Zero) }
-    Box(Modifier.fillMaxSize().onSizeChanged { boxSize = it }.background(Brush.verticalGradient(listOf(Color(0xFF3A1A86), Color(0xFF1B0B3A), Color(0xFF12032E)))).pointerInput(Unit) { detectTapGestures { controls = !controls; gear = false } }) {
+    val localShown = s.video && local != null && s.camOn
+    val display = callDisplayPolicy(
+        activeVideo = s.video && s.phase == Phase.ACTIVE, remoteAvailable = videoShown,
+        controlsRequested = controls, localAvailable = localShown, showSelfPreference = cfg.vidShowSelf,
+        swapRequested = swapped, modalOpen = shareDialog || gear,
+    )
+    val immersive = display.immersive
+    val swap = display.swap
+    UseImmersiveCallBars(immersive)
+    LaunchedEffect(s.video, s.phase, videoShown) {
+        if (!s.video || s.phase != Phase.ACTIVE || !videoShown) controls = true
+    }
+    val toggleChrome by rememberUpdatedState<() -> Unit>({
+        if (s.video && s.phase == Phase.ACTIVE && videoShown) {
+            controls = !controls
+            if (!controls) swapped = false
+            gear = false
+        }
+    })
+    BackHandler {
+        if (immersive) controls = true else onMinimize()
+    }
+    LaunchedEffect(boxSize, previewSize) {
+        if (boxSize.width > 0 && previewSize.width > 0) {
+            drag = Offset(drag.x.coerceIn(-(boxSize.width - previewSize.width).coerceAtLeast(0).toFloat(), 0f),
+                drag.y.coerceIn(0f, (boxSize.height - previewSize.height).coerceAtLeast(0).toFloat()))
+        }
+    }
+    Box(Modifier.fillMaxSize().onSizeChanged { boxSize = it }.background(if (immersive) Brush.verticalGradient(listOf(Color.Black, Color.Black)) else Brush.verticalGradient(listOf(Color(0xFF3A1A86), Color(0xFF1B0B3A), Color(0xFF12032E)))).pointerInput(Unit) { detectTapGestures { toggleChrome() } }) {
         // слой с аватаром виден всегда: пока нет первого кадра видео, экран не «чёрный»
-        Column(Modifier.fillMaxSize().statusBarsPadding().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (display.showChrome) Column(Modifier.fillMaxSize().statusBarsPadding().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(name, s.peerId, 144.dp)
             Text(name, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 24.dp))
             Text(status, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
@@ -178,9 +208,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                 Text("Соединение: ${s.ice}", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
         }
-        val localShown = s.video && local != null && s.camOn
-        // тап по маленькому окну меняет его местами с большим
-        val swap = swapped && localShown && remote != null
+        // In immersive mode the remote track must remain the main fullscreen video.
         if (videoShown || (swap && localShown)) {
             val bigTrack = if (swap) local else remote
             // Отражение зависит от содержимого окна, а не от его размера или позиции.
@@ -201,7 +229,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                                     pan = Offset((pan.x + p.x).coerceIn(-mx, mx), (pan.y + p.y).coerceIn(-my, my))
                                 }
                             }
-                            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = 1f; pan = Offset.Zero }, onTap = { controls = !controls; gear = false }) },
+                            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = 1f; pan = Offset.Zero }, onTap = { toggleChrome() }) },
                         contentAlignment = Alignment.Center,
                     ) {
                         VideoView(
@@ -209,7 +237,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                             Modifier.aspectRatio(remoteAspect).graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y },
                         ) { w, h -> remoteAspect = w / h.toFloat() }
                     }
-                } else if (!swap && landscape && remoteAspect > 0f) {
+                } else if (!swap && !immersive && landscape && remoteAspect > 0f) {
                     // в альбомной ориентации собеседника показываем целиком (без обрезки), в портретной — на весь экран
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         VideoView(bigTrack, calls.eglBase, mirror = bigMirror, Modifier.aspectRatio(remoteAspect)) { w, h -> remoteAspect = w / h.toFloat() }
@@ -218,27 +246,27 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     VideoView(bigTrack, calls.eglBase, mirror = bigMirror, Modifier.fillMaxSize()) { w, h -> if (!swap) remoteAspect = w / h.toFloat() }
                 }
             }
-            Column(Modifier.statusBarsPadding().padding(start = 112.dp, top = 12.dp)) {
+            if (display.showChrome) Column(Modifier.statusBarsPadding().padding(start = 112.dp, top = 12.dp)) {
                 Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Text(status, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
             }
         }
         if (shareDialog) ShareDialog(onStart = { shareDialog = false; actions.shareScreen() }, onDismiss = { shareDialog = false })
-        if (s.sharing) Text(
+        if (s.sharing && display.showChrome) Text(
             if (s.shareAudio) "● Вы показываете экран со звуком" else "● Вы показываете экран", Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 16.dp, top = 64.dp).widthIn(max = 210.dp)
                 .background(Color(0xFFE5484D), RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 4.dp),
             color = Color.White, style = MaterialTheme.typography.labelMedium,
         )
         // маленькое окно: своё видео (или собеседник, если окна поменяли местами)
-        if (localShown && cfg.vidShowSelf) {
+        if (display.showSelf) {
             Box(
                 Modifier.align(Alignment.TopEnd)
                     .offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
-                    .statusBarsPadding().padding(12.dp)
+                    .statusBarsPadding().displayCutoutPadding().padding(12.dp)
                     .width(if (landscape) 144.dp else 99.dp).aspectRatio(if (landscape) 1.6f else 0.62f)
                     .onSizeChanged { previewSize = it }
                     .clip(RoundedCornerShape(16.dp))
-                    .pointerInput(remote != null) { detectTapGestures { if (remote != null) swapped = !swapped } }
+                    .pointerInput(remote != null, immersive) { detectTapGestures { if (immersive) toggleChrome() else if (remote != null) swapped = !swapped } }
                     .pointerInput(landscape) {
                         detectDragGestures { change, amount ->
                             change.consume()
@@ -252,7 +280,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
             }
         }
         androidx.compose.animation.AnimatedVisibility(
-            controls || ringingIn, Modifier.align(Alignment.TopStart),
+            display.showChrome, Modifier.align(Alignment.TopStart),
             enter = androidx.compose.animation.slideInVertically { -it } + androidx.compose.animation.fadeIn(),
             exit = androidx.compose.animation.slideOutVertically { -it } + androidx.compose.animation.fadeOut(),
         ) {
@@ -283,7 +311,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         }
 
         androidx.compose.animation.AnimatedVisibility(
-            controls || ringingIn, Modifier.align(Alignment.BottomCenter),
+            display.showChrome, Modifier.align(Alignment.BottomCenter),
             enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
             exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut(),
         ) {

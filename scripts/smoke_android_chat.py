@@ -324,6 +324,59 @@ def main():
         find("Пропущенные")
         capture("glass-calls")
         back()
+        # Gallery regression: seed a real tiny synthetic MP4 in the emulator's
+        # MediaStore and select it in Android's photo picker. The server fixture
+        # is loopback-only, so no real recipient can receive the test message.
+        clip = OUT / "BAG-smoke-video.mp4"
+        # Fixed, independently generated 2-second blue H.264 test clip; no
+        # reliance on emulator recorder timing or runner-installed codecs.
+        clip.write_bytes(base64.b64decode("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAASibW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAA810cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAKAAAAB4AAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAIAAABAAAAAANFbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAA8AAAAeABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAC8G1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAArBzdGJsAAAAwHN0c2QAAAAAAAAAAQAAALBhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAKAAeABIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANmF2Y0MBZAAK/+EAGWdkAAqs2UKEflwEQAAAAwBAAAAHg8SJZYABAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAEsgAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAB4AAAQAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAEAY3R0cwAAAAAAAAAeAAAAAQAACAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAAAgAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAeAAAAAQAAAIxzdHN6AAAAAAAAAAAAAAAeAAAC7AAAABAAAAANAAAADQAAAA0AAAAWAAAADwAAAA0AAAANAAAAFgAAAA8AAAANAAAADQAAABYAAAAPAAAADQAAAA0AAAAWAAAADwAAAA0AAAANAAAAFgAAAA8AAAANAAAADQAAABYAAAAPAAAADQAAAA0AAAAVAAAAFHN0Y28AAAAAAAAAAQAABNIAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYxLjcuMTAzAAAACGZyZWUAAAS6bWRhdAAAAq4GBf//qtxF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjQgcjMxMDggMzFlMTlmOSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjMgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0xIHJlZj0zIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDM6MHgxMTMgbWU9aGV4IHN1Ym1lPTcgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MSBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTEgOHg4ZGN0PTEgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIgdGhyZWFkcz00IGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MyBiX3B5cmFtaWQ9MiBiX2FkYXB0PTEgYl9iaWFzPTAgZGlyZWN0PTEgd2VpZ2h0Yj0xIG9wZW5fZ29wPTAgd2VpZ2h0cD0yIGtleWludD0yNTAga2V5aW50X21pbj0xNSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAADZliIQAEP/+5sD5lloh44BQh2uGTrSLlJeKTDK3g+nEAz9MaDD5s++ko5CpSMgKIAA5QRRoFgkAAAAMQZokbEEP/qpVAB9wAAAACUGeQniG/wBZQQAAAAkBnmF0Qv8Ak4AAAAAJAZ5jakL/AJOBAAAAEkGaaEmoQWiZTAgh//6qVQAfcQAAAAtBnoZFESw3/wBZQQAAAAkBnqV0Qv8Ak4EAAAAJAZ6nakL/AJOAAAAAEkGarEmoQWyZTAgh//6qVQAfcAAAAAtBnspFFSw3/wBZQQAAAAkBnul0Qv8Ak4AAAAAJAZ7rakL/AJOAAAAAEkGa8EmoQWyZTAh///6plgB6wQAAAAtBnw5FFSw3/wBZQQAAAAkBny10Qv8Ak4EAAAAJAZ8vakL/AJOAAAAAEkGbNEmoQWyZTAh///6plgB6wAAAAAtBn1JFFSw3/wBZQQAAAAkBn3F0Qv8Ak4AAAAAJAZ9zakL/AJOAAAAAEkGbeEmoQWyZTAh///6plgB6wQAAAAtBn5ZFFSw3/wBZQAAAAAkBn7V0Qv8Ak4EAAAAJAZ+3akL/AJOBAAAAEkGbvEmoQWyZTAhv//6nhADzgAAAAAtBn9pFFSw3/wBZQQAAAAkBn/l0Qv8Ak4AAAAAJAZ/7akL/AJOBAAAAEUGb/UmoQWyZTAhf//6MsAPD"))
+        assert 0 < clip.stat().st_size < 2_000_000
+        shell("mkdir", "-p", "/sdcard/DCIM/Camera")
+        adb("push", str(clip), "/sdcard/DCIM/Camera/BAG-smoke-video.mp4")
+        shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+              "-d", "file:///sdcard/DCIM/Camera/BAG-smoke-video.mp4")
+        for _ in range(15):
+            media = shell("content", "query", "--uri", "content://media/external/video/media", "--projection", "_display_name:duration")
+            if "BAG-smoke-video.mp4" in media:
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError("Synthetic video was not indexed by MediaStore")
+        tap("Чаты")
+        tap("Smoke Peer")
+        tap("Прикрепить")
+        find("До 10 фото и видео")
+        tap("Открыть галерею")
+        time.sleep(1)
+        capture("gallery-system-picker")
+        deadline = time.monotonic() + 20
+        selected_video = False
+        while time.monotonic() < deadline and not selected_video:
+            for n in nodes():
+                label = " ".join([n.get("text", ""), n.get("content-desc", "")])
+                # System Picker describes video items via media type/duration.
+                if ("bag-smoke-video" in label.lower() or re.search(r"(?i)video.{0,140}(?:0:0[0123]|[0123] seconds|[0123] sec)", label)):
+                    x1,y1,x2,y2 = map(int,re.findall(r"\d+",n.attrib["bounds"]))
+                    if x2-x1 > 24 and y2-y1 > 24:
+                        shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
+                        selected_video = True
+                        break
+            if not selected_video:
+                time.sleep(.5)
+        if not selected_video:
+            print([(n.get("text"), n.get("content-desc"), n.get("resource-id"), n.get("bounds")) for n in nodes()], flush=True)
+        assert selected_video, "The video item is not selectable in the gallery"
+        capture("gallery-selected-video")
+        tap("Add (1)")
+        # The Android privacy-preserving picker may replace DISPLAY_NAME with
+        # its numeric media id. Verify the actual attachment and unchanged bytes.
+        find(".mp4", timeout=25)
+        capture("gallery-video-message")
+        stored = [name for name in shell("run-as", PACKAGE, "ls", "files/att").splitlines() if name.endswith(".mp4")]
+        assert len(stored) == 1, f"Expected exactly one queued video, found {stored}"
+        imported = adb("exec-out", "run-as", PACKAGE, "cat", "files/att/" + stored[0])
+        assert imported == clip.read_bytes(), "Gallery video bytes changed or were corrupted"
         if story_error is not None:
             raise story_error
     except Exception:
