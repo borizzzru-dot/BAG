@@ -612,7 +612,6 @@ internal fun GardenMediaSheet(
           }
         }
         PickerTabs(mediaTabs, tab) { tab = it }
-      }
     }
 }
 
