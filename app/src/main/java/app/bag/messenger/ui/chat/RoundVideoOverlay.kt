@@ -45,14 +45,51 @@ internal fun RoundVideoOverlay(
         }
     }, contentAlignment = Alignment.Center) {
         val phase = controller.phase
-        val wide = maxWidth > maxHeight * 1.4f
+        val wide = maxWidth > maxHeight * 1.4f && maxWidth >= 260.dp
         val lockVisible = holding && phase == RoundVideoPhase.CAPTURING && (wide || maxHeight >= 200.dp)
-        val availableHeight = if (lockVisible && !wide) (maxHeight.value - 74f).coerceAtLeast(44f) else maxHeight.value
-        val availableWidth = if (lockVisible && wide) (maxWidth.value - 120f).coerceAtLeast(44f) else maxWidth.value
-        val diameter = roundVideoDiameter(availableWidth, availableHeight).dp
+        // The lock control and the camera are measured in disjoint slots. The
+        // circle is centered in the remaining area, not the full viewport.
+        if (lockVisible && wide) {
+            Row(Modifier.fillMaxSize().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                RoundVideoCircle(controller, owner, Modifier.weight(1f).fillMaxHeight())
+                LockRecordingPill(onLock, Modifier.widthIn(max = maxWidth * .40f))
+            }
+        } else if (lockVisible) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                RoundVideoCircle(controller, owner, Modifier.fillMaxWidth().weight(1f))
+                LockRecordingPill(onLock, Modifier.widthIn(max = maxWidth - 16.dp))
+            }
+        } else {
+            RoundVideoCircle(controller, owner, Modifier.fillMaxSize())
+        }
+    }
+}
+
+@Composable
+private fun LockRecordingPill(onLock: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(onClick = onLock, shape = RoundedCornerShape(30.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shadowElevation = 2.dp, modifier = modifier) {
+        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Default.KeyboardArrowUp, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.Lock, "Закрепить запись видеокружка", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
+            Text("Закрепить", Modifier.weight(1f, fill = false), maxLines = 2, style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun RoundVideoCircle(controller: VideoNoteController, owner: LifecycleOwner?, modifier: Modifier = Modifier) {
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val phase = controller.phase
         val file = controller.draft
+        val diameter = roundVideoDiameter(maxWidth.value, maxHeight.value).dp
         val circle = if (diameter > 0.dp) diameter else minOf(maxWidth, maxHeight)
-        if (circle > 0.dp) {
+        if (circle >= 44.dp) {
             Box(Modifier.size(circle), contentAlignment = Alignment.Center) {
                 when {
                     phase == RoundVideoPhase.READY && file != null -> RoundVideoDraftPreview(file, Modifier.fillMaxSize())
@@ -60,26 +97,15 @@ internal fun RoundVideoOverlay(
                         CircularProgressIndicator(color = Color.White, modifier = Modifier.size(34.dp))
                     }
                     owner != null && phase == RoundVideoPhase.CAPTURING -> VideoNotePreview(controller, owner, Modifier.fillMaxSize())
-                    else -> Box(Modifier.fillMaxSize().clip(CircleShape).background(Color.Black.copy(alpha = .85f)), contentAlignment = Alignment.Center) { Text("Камера недоступна", color = Color.White) }
+                    else -> Box(Modifier.fillMaxSize().clip(CircleShape).background(Color.Black.copy(alpha = .85f)), contentAlignment = Alignment.Center) {
+                        Text("Камера недоступна", color = Color.White)
+                    }
                 }
                 if (phase == RoundVideoPhase.CAPTURING && !controller.started)
                     Text("Подключаю камеру…", color = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = .65f), RoundedCornerShape(14.dp)).padding(8.dp), style = MaterialTheme.typography.labelMedium)
                 Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp), shape = RoundedCornerShape(18.dp), color = Color.Black.copy(alpha = .62f)) {
                     Text(durationText(controller.seconds.intValue), Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
-            }
-        }
-        if (lockVisible) Surface(
-            onClick = onLock, shape = RoundedCornerShape(30.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 4.dp,
-            modifier = Modifier.align(if (wide) Alignment.CenterEnd else Alignment.BottomEnd).padding(end = 13.dp, bottom = if (wide) 0.dp else 7.dp),
-        ) {
-            Row(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.KeyboardArrowUp, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                Icon(Icons.Default.Lock, "Закрепить запись видеокружка", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Закрепить", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
         }
     }

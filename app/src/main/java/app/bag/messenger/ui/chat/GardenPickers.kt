@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
@@ -85,13 +86,30 @@ private fun PickerTabs(tabs: List<PickerTab>, selected: String, select: (String)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp)) {
         val compact = tabs.size > 3
         val itemWidth = if (compact) maxOf(76.dp, (maxWidth - 14.dp) / tabs.size) else (maxWidth - 18.dp) / tabs.size
+        val dockScroll = rememberScrollState()
+        val density = LocalDensity.current
+        LaunchedEffect(selected, itemWidth, maxWidth, compact) {
+            if (compact) {
+                val index = tabs.indexOfFirst { it.key == selected }.coerceAtLeast(0)
+                val step = with(density) { (itemWidth + 3.dp).roundToPx() }
+                val viewport = with(density) { (maxWidth - 10.dp).roundToPx() }.coerceAtLeast(1)
+                val left = index * step
+                val trailing = minOf(tabs.size * step, (index + 2) * step)
+                val desired = when {
+                    left < dockScroll.value -> left
+                    trailing > dockScroll.value + viewport -> trailing - viewport
+                    else -> dockScroll.value
+                }
+                dockScroll.animateScrollTo(desired.coerceIn(0, dockScroll.maxValue))
+            }
+        }
         Surface(
             Modifier.fillMaxWidth(), shape = RoundedCornerShape(32.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 5.dp,
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f)),
         ) {
             Row(
-                Modifier.fillMaxWidth().then(if (compact) Modifier.horizontalScroll(rememberScrollState()) else Modifier).padding(5.dp),
+                Modifier.fillMaxWidth().then(if (compact) Modifier.horizontalScroll(dockScroll) else Modifier).padding(5.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
                 tabs.forEach { tab ->
@@ -200,6 +218,8 @@ internal fun GardenAttachmentSheet(
     onPoll: () -> Unit, onEvent: () -> Unit, onVoice: () -> Unit, onVideo: () -> Unit,
 ) {
     var tab by remember { mutableStateOf("gallery") }
+    val audioPreview = rememberLocalAudioPreview()
+    LaunchedEffect(tab) { if (tab != "music") audioPreview.stop() }
     var query by remember(tab) { mutableStateOf("") }
     var chosen by remember(tab) { mutableStateOf<List<String>>(emptyList()) }
     val visible = recent.filter { a ->
@@ -280,7 +300,8 @@ internal fun GardenAttachmentSheet(
                             if (visible.isEmpty()) Text("Нет подходящих недавних файлов.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
                             visible.forEach { a ->
                                 val isSelected = a.path.orEmpty() in chosen
-                                PickerRow(if (isSelected) Icons.Default.CheckCircle else if (music) Icons.Outlined.MusicNote else Icons.Outlined.Description,
+                                if (music) MusicPickerRow(a, isSelected, audioPreview) { toggle(a) }
+                                else PickerRow(if (isSelected) Icons.Default.CheckCircle else Icons.Outlined.Description,
                                     a.name.ifBlank { "Файл" }, "${a.size / 1024} КБ${if (isSelected) " · выбрано" else ""}") { toggle(a) }
                             }
                             if (!music) {

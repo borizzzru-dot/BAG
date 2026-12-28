@@ -2,6 +2,8 @@
 """Debug-only emulator smoke test with synthetic chat state; never use a real device."""
 from pathlib import Path
 import json
+import io
+import wave
 import base64
 import re
 import subprocess
@@ -66,19 +68,36 @@ def lock_recording(label):
     # Slow upward swipe starts as a hold (250ms), then crosses the lock threshold.
     shell("input", "swipe", str(x), str(y), str(x), str(max(60, y-300)), "3500")
 
+def find_tab(label, timeout=8):
+    """Tab captions are content descriptions; never confuse them with sheet headings."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            matches = []
+            for n in nodes():
+                if n.get("content-desc") != label:
+                    continue
+                x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.attrib["bounds"]))
+                if x2-x1 >= 24 and y2-y1 >= 24:
+                    matches.append((y2, n))
+            if matches:
+                return max(matches, key=lambda row: row[0])[1]
+        except (subprocess.CalledProcessError, ET.ParseError):
+            pass
+        time.sleep(.4)
+    raise AssertionError(f"Bottom dock tab not visible: {label}")
+
 def tap_tab(label, current):
     try:
-        node = find(label, timeout=5)
+        node = find_tab(label, timeout=4)
     except AssertionError:
-        # Move the horizontal attachment strip, not the vertically scrolling body.
-        cur = find(current)
+        cur = find_tab(current)
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", cur.attrib["bounds"]))
         y = (y1 + y2) // 2
-        dimensions = re.findall(r"(\d+)x(\d+)", shell("wm", "size"))
-        width = int(dimensions[-1][0])
+        width = int(re.findall(r"(\d+)x(\d+)", shell("wm", "size"))[-1][0])
         shell("input", "swipe", str(width * 9 // 10), str(y),
-              str(width // 5), str(y), "300")
-        node = find(label)
+              str(width // 5), str(y), "350")
+        node = find_tab(label)
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
     shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
@@ -92,6 +111,16 @@ def main():
     shell("am", "force-stop", PACKAGE)
     shell("pm", "clear", PACKAGE)
     shell("run-as", PACKAGE, "mkdir", "-p", "files")
+    # Synthetic silent WAV, solely for testing local playback controls.
+    waveform = io.BytesIO()
+    with wave.open(waveform, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(8000)
+        wav.writeframes(b"\x00" * 192000)
+    header = base64.b64encode(waveform.getvalue()[:44]).decode("ascii")
+    shell(f"run-as {PACKAGE} sh -c 'printf %s {header} | base64 -d > files/smoke-audio.wav; dd if=/dev/zero bs=16000 count=12 >> files/smoke-audio.wav'")
+    audio_path = shell("run-as", PACKAGE, "pwd").strip() + "/files/smoke-audio.wav"
     now = int(time.time() * 1000)
     fake = {
         "profile": {"name": "Smoke User", "id": "smoke_user", "token": "local-only-not-a-secret"},
@@ -106,7 +135,9 @@ def main():
         "chats": [{"id": "smoke_peer", "t": now}],
         "messages": {"smoke_peer": [
             {"id": "test1", "me": False, "text": "Smoke incoming", "t": now-2000, "st": "DELIVERED"},
-            {"id": "test2", "me": True, "text": "Smoke outgoing", "t": now, "st": "DELIVERED"}]},
+            {"id": "test2", "me": True, "text": "Smoke outgoing", "t": now, "st": "DELIVERED"}],
+            "smoke_bob": [{"id": "smoke_audio", "me": False, "text": "", "t": now-7000, "st": "DELIVERED",
+                           "att": {"k": "music", "n": "Smoke audio.wav", "m": "audio/wav", "s": 192044, "p": audio_path}}]},
         "settings": {"server": "wss://127.0.0.1:1", "pal": "garden",
                      "theme": "LIGHT", "ka": False, "au": False, "nm": False, "nc": False},
         "accountServer": "wss://127.0.0.1:1",
@@ -146,6 +177,11 @@ def main():
         capture("contacts")
         tap_tab("Музыка", "Контакт")
         find("Выбрать музыку")
+        tap("Прослушать: Smoke audio.wav")
+        find("Пауза: Smoke audio.wav", timeout=12)
+        capture("music-playing")
+        tap("Пауза: Smoke audio.wav")
+        find("Прослушать: Smoke audio.wav")
         capture("music")
         back()
         find("Прикрепить")
