@@ -49,7 +49,7 @@ def locked_controls(timeout=7):
         if any("Запись закреплена" in v for v in labels) and any("Готово" in v for v in labels):
             for n in visible:
                 if "Отменить" in (n.get("text"), n.get("content-desc")):
-                    return tuple(map(int, re.findall(r"\\d+", n.attrib["bounds"])))
+                    return tuple(map(int, re.findall(r"\d+", n.attrib["bounds"])))
         time.sleep(.2)
     raise AssertionError("Locked recording controls did not appear")
 
