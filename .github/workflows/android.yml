@@ -45,6 +45,10 @@ jobs:
   ui-smoke:
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [garden, glass]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -67,11 +71,11 @@ jobs:
           profile: pixel_7
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back emulated -camera-front emulated
-          script: python3 scripts/smoke_android_chat.py apk/app-debug.apk
+          script: bash scripts/run_android_smoke.sh apk/app-debug.apk ${{ matrix.phase }}
       - name: Keep screenshots from the synthetic test
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: BAG-UI-smoke
+          name: BAG-UI-smoke-${{ matrix.phase }}
           path: build/smoke
           if-no-files-found: warn

@@ -3,11 +3,16 @@ package app.bag.messenger.ui.theme
 import android.os.Build
 import android.os.PowerManager
 import android.app.ActivityManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.view.View
+import android.view.Surface
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +28,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -34,8 +41,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.runtime.State
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -186,28 +195,41 @@ private fun Modifier.glassAmbient(dark: Boolean, accent: Color): Modifier = draw
     )
     val blue = light(
         lerp(accent, Color(if (dark) 0xFF448BD2 else 0xFF94BCF3), 0.74f)
-            .copy(alpha = if (dark) 0.56f else 0.52f), 0.88f, 0.18f, 1.03f,
+            .copy(alpha = if (dark) 0.50f else 0.52f), 0.88f, 0.18f, 1.03f,
     )
     val teal = light(
-        Color(if (dark) 0xFF287C91 else 0xFFA3E0DB).copy(alpha = if (dark) 0.56f else 0.70f),
+        Color(if (dark) 0xFF287C91 else 0xFFA3E0DB).copy(alpha = if (dark) 0.48f else 0.70f),
         0.14f, 0.43f, 0.95f,
     )
     val pearl = light(
-        Color(if (dark) 0xFF75619B else 0xFFC8BFF0).copy(alpha = if (dark) 0.50f else 0.56f),
+        Color(if (dark) 0xFF75619B else 0xFFC8BFF0).copy(alpha = if (dark) 0.43f else 0.56f),
         0.76f, 0.69f, 0.90f,
     )
     val low = light(
-        Color(if (dark) 0xFF206C75 else 0xFFAFE6E8).copy(alpha = if (dark) 0.55f else 0.66f),
+        Color(if (dark) 0xFF206C75 else 0xFFAFE6E8).copy(alpha = if (dark) 0.47f else 0.66f),
         0.21f, 1.01f, 1.05f,
     )
     val lightEdge = Brush.linearGradient(
         0.00f to Color.Transparent,
         0.34f to Color.Transparent,
-        0.54f to Color.White.copy(alpha = if (dark) 0.07f else 0.33f),
+        0.54f to Color.White.copy(alpha = if (dark) 0.05f else 0.33f),
         0.71f to Color.Transparent,
         1.00f to Color.Transparent,
         start = Offset(w, 0f), end = Offset(0f, h),
     )
+    // Two gentle optical bands supply a local feature for the lens to bend.
+    // They are immutable geometry, not transparent foreground labels or a
+    // captured screenshot. Contrast tests bound all four strokes.
+    val ribbonA = Path().apply {
+        moveTo(-w * .10f, h * .23f)
+        cubicTo(w * .18f, h * .04f, w * .67f, h * .47f, w * 1.12f, h * .31f)
+    }
+    val ribbonB = Path().apply {
+        moveTo(-w * .10f, h * .89f)
+        cubicTo(w * .21f, h * .48f, w * .62f, h * .93f, w * 1.15f, h * .65f)
+    }
+    val ribbonShade = Color(if (dark) 0xFF102B44 else 0xFF4D85B8).copy(alpha = .10f)
+    val ribbonLight = Color(if (dark) 0xFFC6E0FE else 0xFFFFFFFF).copy(alpha = if (dark) .06f else .18f)
     onDrawBehind {
         drawRect(base)
         drawRect(blue)
@@ -215,6 +237,10 @@ private fun Modifier.glassAmbient(dark: Boolean, accent: Color): Modifier = draw
         drawRect(pearl)
         drawRect(low)
         drawRect(lightEdge)
+        drawPath(ribbonA, ribbonShade, style = Stroke(width = m * .075f))
+        drawPath(ribbonB, ribbonShade, style = Stroke(width = m * .11f))
+        drawPath(ribbonA, ribbonLight, style = Stroke(width = 1.5.dp.toPx()))
+        drawPath(ribbonB, ribbonLight, style = Stroke(width = 1.2.dp.toPx()))
     }
 }
 
@@ -261,6 +287,78 @@ private fun rememberGlassPowerSave(glass: Boolean): Boolean {
         onDispose { if (registered) runCatching { ctx.unregisterReceiver(receiver) } }
     }
     return enabled
+}
+
+/**
+ * One foreground-only sensor for the whole theme. No location, storage or
+ * other permission; a static glint is used when gravity is unavailable.
+ * Publish only meaningful changes at 10 Hz and read them in drawing code.
+ */
+@Composable
+private fun rememberGlassLight(active: Boolean): State<Offset> {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val light = remember { mutableStateOf(Offset.Zero) }
+    DisposableEffect(context, view, lifecycle, active) {
+        // Virtual devices have no physical screen orientation; their mock
+        // sensor service need not be started at all for a static glint.
+        val virtualHardware = Build.HARDWARE.lowercase().let { "goldfish" in it || "ranchu" in it }
+        val manager = if (active && !virtualHardware) context.getSystemService(SensorManager::class.java) else null
+        val candidate = manager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            ?: manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val sensor = candidate?.takeUnless {
+            (it.name + " " + it.vendor).lowercase().let { value ->
+                "goldfish" in value || "emulator" in value || "virtual" in value
+            }
+        }
+        var registered = false
+        var current = Offset.Zero
+        var lastSample = 0L
+        val listener = object : SensorEventListener {
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            override fun onSensorChanged(event: SensorEvent) {
+                if (event.values.size < 2 || (lastSample != 0L && event.timestamp - lastSample < 100_000_000L)) return
+                lastSample = event.timestamp
+                val x = (event.values[0] / SensorManager.GRAVITY_EARTH).coerceIn(-1f, 1f)
+                val y = (event.values[1] / SensorManager.GRAVITY_EARTH).coerceIn(-1f, 1f)
+                if (!x.isFinite() || !y.isFinite()) return
+                val target = when (view.display?.rotation ?: Surface.ROTATION_0) {
+                    Surface.ROTATION_90 -> Offset(y, x)
+                    Surface.ROTATION_180 -> Offset(-x, y)
+                    Surface.ROTATION_270 -> Offset(-y, -x)
+                    else -> Offset(x, -y)
+                }
+                current = Offset(current.x * .70f + target.x * .30f, current.y * .70f + target.y * .30f)
+                if ((current - light.value).getDistance() >= .035f) light.value = current
+            }
+        }
+        fun unregister() {
+            if (registered) runCatching { manager?.unregisterListener(listener) }
+            registered = false
+        }
+        fun register() {
+            if (!registered && sensor != null && manager != null) {
+                registered = runCatching { manager.registerListener(listener, sensor, 100_000) }.getOrDefault(false)
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> register()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> unregister()
+                else -> Unit
+            }
+        }
+        if (active) {
+            lifecycle.addObserver(observer)
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) register()
+        } else light.value = Offset.Zero
+        onDispose {
+            lifecycle.removeObserver(observer)
+            unregister()
+        }
+    }
+    return light
 }
 
 val LocalChatColors = compositionLocalOf<ChatColors?> { null }
@@ -320,9 +418,15 @@ fun BagTheme(
     val profile = remember(glassQuality, hardware, lowRam, powerSave) {
         resolveGlassProfile(glassQuality, Build.VERSION.SDK_INT, hardware, lowRam, powerSave)
     }
-    val bd = if (glass && profile.mode != GlassRenderMode.FROSTED) rememberLayerBackdrop() else null
-    val env = if (glass) remember(dark, profile, glassTouchGlow, scheme.primary, bd) {
-        GlassEnv(dark, profile, glassTouchGlow, scheme.primary, bd)
+    // All modes share the exact same bounded bitmap wallpaper. Realistic
+    // and Natural sample its rounded optical displacement directly; no
+    // per-row GPU RenderEffect, shader program, or recursive capture.
+    val viewport = remember(glass) { mutableStateOf<GlassAmbientViewport?>(null) }
+    val ambientView = LocalView.current
+    val light = rememberGlassLight(glass && profile.mode == GlassRenderMode.REFRACTION)
+    val env = if (glass) remember(dark, profile, glassTouchGlow, scheme.primary, light, viewport, ambientView) {
+        GlassEnv(dark, profile, glassTouchGlow, scheme.primary, lightOffset = light,
+            ambientViewport = viewport, ambientView = ambientView)
     } else null
     MaterialTheme(colorScheme = scheme, shapes = BagShapes) {
         CompositionLocalProvider(LocalChatColors provides chat, LocalGardenChat provides (palette == "garden" && !dark)) {
@@ -330,8 +434,8 @@ fun BagTheme(
             // navigation and screen state during a style/quality change.
             Box(Modifier.fillMaxSize()) {
                 if (glass) {
-                    val source = if (bd != null) Modifier.layerBackdrop(bd) else Modifier
-                    Box(Modifier.fillMaxSize().then(source).glassAmbient(dark, scheme.primary))
+                    Box(Modifier.fillMaxSize().glassAmbient(dark, scheme.primary)
+                        .opticalAmbientSource(viewport, dark, scheme.primary))
                 }
                 CompositionLocalProvider(LocalGlass provides env) { content() }
             }

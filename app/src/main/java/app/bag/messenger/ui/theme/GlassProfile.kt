@@ -54,18 +54,18 @@ fun resolveGlassProfile(
         sdk >= 33 -> GlassRenderMode.REFRACTION
         else -> GlassRenderMode.BLUR
     }
-    // Dense tiles reveal considerably more of the controlled ambient field.
-    // Chrome and chat message scrims keep their separate contrast policies;
-    // only the repeated cards become more transparent.
+    // The realistic mode reveals the optical field: low-opacity clear light
+    // glass, a smoked dark scrim, and a separate thick message material.
+    // Natural has calmer reflections; soft never constructs a GPU effect.
     return when (quality) {
-        GlassQuality.REALISTIC -> GlassProfile(quality, mode, 5.5f,
-            if (mode == GlassRenderMode.REFRACTION) 14f else 0f,
-            if (mode == GlassRenderMode.REFRACTION) 24f else 0f,
-            mode == GlassRenderMode.REFRACTION, 0.47f, 0.41f, 0.54f, 0.53f, 0.86f, 0.89f)
+        GlassQuality.REALISTIC -> GlassProfile(quality, mode, 2.4f,
+            if (mode == GlassRenderMode.REFRACTION) 18f else 0f,
+            if (mode == GlassRenderMode.REFRACTION) 30f else 0f,
+            mode == GlassRenderMode.REFRACTION, 0.47f, 0.22f, 0.50f, 0.29f, 0.86f, 0.89f)
         GlassQuality.NATURAL -> GlassProfile(quality, mode, 11f,
             if (mode == GlassRenderMode.REFRACTION) 9f else 0f,
             if (mode == GlassRenderMode.REFRACTION) 13f else 0f,
-            false, 0.61f, 0.60f, 0.65f, 0.65f, 0.89f, 0.92f)
+            false, 0.61f, 0.50f, 0.65f, 0.57f, 0.89f, 0.92f)
         GlassQuality.SOFT -> GlassProfile(quality, mode, 0f, 0f, 0f, false, 0.83f, 0.88f, 0.85f, 0.89f, 0.93f, 0.95f)
     }
 }

@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.theme
 
+import android.view.View
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -22,6 +24,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,18 +33,15 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.drawPlainBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
 
 /**
  * The sole backdrop is the independent wallpaper/ambient layer. It must never contain
@@ -54,6 +54,9 @@ class GlassEnv(
     val touchGlow: Boolean,
     val accent: Color,
     val backdrop: Backdrop? = null,
+    val lightOffset: State<Offset>? = null,
+    val ambientViewport: State<GlassAmbientViewport?>? = null,
+    val ambientView: View? = null,
 )
 
 val LocalGlass = compositionLocalOf<GlassEnv?> { null }
@@ -66,13 +69,13 @@ private fun GlassEnv.frost(tint: Color?, surface: GlassSurface): Color {
     return c.copy(alpha = profile.surfaceAlpha(dark, surface))
 }
 
-/** Light-reflecting tones: dark shadows outside the mask create rectangular corner artifacts. */
+/** Directional but quiet, shape-conforming rim using the proven Compose border pipeline. */
 private fun GlassEnv.rim() = Brush.linearGradient(
-    0f to Color.White.copy(alpha = if (dark) 0.90f else 0.98f),
-    0.24f to Color(0xFFE8F7FF).copy(alpha = if (dark) 0.60f else 0.92f),
-    0.50f to Color(0xFFD3E5F5).copy(alpha = if (dark) 0.22f else 0.55f),
-    0.76f to Color(0xFFE6F3FF).copy(alpha = if (dark) 0.38f else 0.68f),
-    1f to Color.White.copy(alpha = if (dark) 0.72f else 0.94f),
+    0f to Color.White.copy(alpha = if (dark) .78f else .86f),
+    .24f to Color(0xFFE8F7FF).copy(alpha = if (dark) .35f else .42f),
+    .50f to Color(0xFFD3E5F5).copy(alpha = .10f),
+    .76f to Color(0xFFD8ECFF).copy(alpha = if (dark) .18f else .24f),
+    1f to Color(if (dark) 0xFF9EC5EC else 0xFF5481AB).copy(alpha = if (dark) .44f else .36f),
 )
 
 private fun GlassEnv.innerSheen() = Brush.linearGradient(
@@ -128,10 +131,10 @@ private fun Modifier.glassFinish(
  * the glint as soon as the finger moves (e.g. a scroll).
  */
 @Composable
-private fun Modifier.glassTouch(env: GlassEnv, enabled: Boolean): Modifier {
-    if (!enabled || !env.touchGlow) return this
+private fun Modifier.glassTouch(env: GlassEnv, enabled: Boolean, renderer: Modifier): Modifier {
+    if (!enabled || !env.touchGlow) return then(renderer)
     val press = remember { mutableStateOf<Offset?>(null) }
-    return this
+    return then(renderer)
         .pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -164,12 +167,9 @@ private fun Modifier.glassTouch(env: GlassEnv, enabled: Boolean): Modifier {
 }
 
 /**
- * Real liquid glass for sparse, isolated chrome. On Android 13+ the lens refracts
- * only the true background; API 31–32 use real blur; low-power/older Android and
- * repeated list items use the inexpensive, still-transparent frosted finish.
- *
- * Set [liveBackdrop] to false for repeated elements. Never place these surfaces
- * inside a layer which records the same content.
+ * Actual rounded refraction of the shared bounded texture, sampled as pixels
+ * before an ordinary canvas bitmap draw. No dynamic GPU shader or capture.
+ * Nested badges, messages and different windows retain only the shape finish.
  */
 @Composable
 fun Modifier.glassPanel(
@@ -177,54 +177,27 @@ fun Modifier.glassPanel(
     liveBackdrop: Boolean = true,
     tint: Color? = null,
     touchGlow: Boolean = true,
+    opticalBackdrop: Boolean = true,
 ): Modifier {
     val env = LocalGlass.current ?: return this
     val p = env.profile
-    val bd = env.backdrop
-    val real = liveBackdrop && bd != null && p.mode != GlassRenderMode.FROSTED
-    // Clip the whole optical pipeline at the outermost modifier, not only the
-    // tint painted afterwards. The corners must remain the original background.
-    // No black shadow is painted into the difference between shape and rectangle.
-    val base = this.clip(shape)
-    val refracted = if (real && bd != null) base.drawPlainBackdrop(
-        backdrop = bd,
-        shape = { shape },
-        effects = {
-            // The library calls this before its first measure too. Guard the
-            // unspecified size, and gracefully keep just the scrim if an OEM
-            // GPU cannot construct its RenderEffect or RuntimeShader.
-            if (size != Size.Unspecified && size.width > 0f && size.height > 0f) {
-                runCatching { blur(p.blurDp.dp.toPx()) }
-                if (p.mode == GlassRenderMode.REFRACTION && shape is CornerBasedShape) {
-                    val height = minOf(p.lensHeightDp.dp.toPx(), size.minDimension * 0.28f)
-                    val amount = minOf(p.lensAmountDp.dp.toPx(), size.minDimension * 0.55f)
-                    // Expensive dispersion only on modest chrome, never large
-                    // scroll surfaces or a long list of message bubbles.
-                    val smallSurface = size.width * size.height < 560.dp.toPx() * 180.dp.toPx()
-                    runCatching {
-                        lens(height, amount, depthEffect = false,
-                            chromaticAberration = p.dispersion && smallSurface && size.minDimension >= 72.dp.toPx())
-                    }
-                }
-            }
-        },
-    ) else base
-    return refracted.glassFinish(env, shape, tint, surface = if (liveBackdrop) GlassSurface.CHROME else GlassSurface.CARD)
-        .glassTouch(env, enabled = touchGlow)
+    val sameWindow = env.ambientView == null || LocalView.current.rootView === env.ambientView.rootView
+    val optical = opticalBackdrop && sameWindow && env.ambientViewport != null &&
+        p.mode != GlassRenderMode.FROSTED && shape is CornerBasedShape
+    val base = Modifier.clip(shape)
+    val refracted = if (optical && shape is CornerBasedShape) base.opticalAmbientLens(env, shape, chrome = liveBackdrop)
+        else base
+    val renderer = refracted.glassFinish(env, shape, tint, surface = if (liveBackdrop) GlassSurface.CHROME else GlassSurface.CARD)
+    return this.glassTouch(env, enabled = touchGlow, renderer = renderer)
 }
 
-/**
- * Message bubbles and list cards deliberately do not allocate a render-effect
- * layer each. Their translucent material reveals the actual wallpaper and
- * shares the same contrast, finish and touch style as refractive chrome.
- */
+/** Chat text sits on a thicker readable material, with no per-message GPU backdrop. */
 @Composable
 fun Modifier.glassBubble(shape: Shape, tint: Color, mine: Boolean, fallback: Color): Modifier {
     val env = LocalGlass.current ?: return this.background(fallback, shape)
     val accent = if (mine) (if (tint == GlassAccent) env.accent else tint) else null
-    return this.clip(shape)
-        .glassFinish(env, shape, accent, surface = GlassSurface.MESSAGE)
-        .glassTouch(env, enabled = true)
+    val renderer = Modifier.clip(shape).glassFinish(env, shape, accent, surface = GlassSurface.MESSAGE)
+    return this.glassTouch(env, enabled = true, renderer = renderer)
 }
 
 /**
@@ -292,9 +265,7 @@ fun Modifier.glassSource(): Modifier = this
 fun Modifier.glassCard(shape: Shape, selected: Boolean, fallback: Color): Modifier {
     val env = LocalGlass.current ?: return this.background(fallback)
     return this.padding(horizontal = 10.dp, vertical = 3.dp)
-        .clip(shape)
-        .glassFinish(env, shape, if (selected) env.accent else null, surface = GlassSurface.CARD)
-        .glassTouch(env, enabled = true)
+        .glassPanel(shape, liveBackdrop = false, tint = if (selected) env.accent else null)
 }
 
 /** Bottom inset is supplied by the root layout, never guessed by the renderer. */

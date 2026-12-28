@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -31,12 +30,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
@@ -48,8 +49,8 @@ import app.bag.messenger.ui.common.LocalRepo
 import app.bag.messenger.ui.theme.LocalGlass
 import app.bag.messenger.ui.theme.GlassEnv
 import app.bag.messenger.ui.theme.GlassRenderMode
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
+import app.bag.messenger.ui.theme.GlassAmbientViewport
+import app.bag.messenger.ui.theme.opticalAmbientSource
 import app.bag.messenger.ui.theme.glassPanel
 
 /** Settings screen inspired by the visual-texture controls shown by the user. */
@@ -120,29 +121,18 @@ private fun TexturePreview(quality: String) {
     // Sample an independent abstract background, not itself or the foreground icons.
     // This is the same renderer and quality selected for the application.
     val appGlass = LocalGlass.current
-    val localBackdrop = if (appGlass != null && appGlass.profile.mode != GlassRenderMode.FROSTED) rememberLayerBackdrop() else null
-    val previewGlass = appGlass?.let { GlassEnv(true, it.profile, it.touchGlow, Color(0xFFFFC18B), localBackdrop) }
+    val viewport = remember { mutableStateOf<GlassAmbientViewport?>(null) }
+    val currentView = LocalView.current
+    val accent = Color(0xFFFFC18B)
+    val previewGlass = appGlass?.let { GlassEnv(true, it.profile, it.touchGlow, accent,
+        lightOffset = it.lightOffset, ambientViewport = viewport, ambientView = currentView) }
     val radius = RoundedCornerShape(24.dp)
     val fill = if (quality == "soft") .23f else if (quality == "natural") .17f else .10f
     val pill = RoundedCornerShape(40.dp)
     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).aspectRatio(1.85f).clip(radius)) {
-        val source = if (localBackdrop != null) Modifier.layerBackdrop(localBackdrop) else Modifier
-        Box(Modifier.matchParentSize().then(source)
-            .background(Brush.linearGradient(listOf(Color(0xFF26132E), Color(0xFF945034), Color(0xFFF0A36C), Color(0xFF37234E))))) {
-            // Soft luminous field and a curved bright streak create a visible lens target.
-            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                drawCircle(Brush.radialGradient(listOf(Color(0xFFFFD7A0), Color(0xFFECA064).copy(alpha = .45f), Color.Transparent),
-                    center = Offset(size.width*.28f, size.height*.28f), radius = size.width*.48f),
-                    radius = size.width*.48f, center = Offset(size.width*.28f, size.height*.28f))
-                drawCircle(Brush.radialGradient(listOf(Color(0xFFC1A2F7).copy(alpha = .72f), Color.Transparent),
-                    center = Offset(size.width*.89f, size.height*.77f), radius = size.width*.38f),
-                    radius = size.width*.38f, center = Offset(size.width*.89f, size.height*.77f))
-                drawArc(color = Color(0xFFF8D2A6).copy(alpha=.78f), startAngle=210f, sweepAngle=130f, useCenter=false,
-                    topLeft=Offset(size.width*.05f,size.height*.20f),
-                    size=androidx.compose.ui.geometry.Size(size.width*.83f,size.height*1.12f),
-                    style=androidx.compose.ui.graphics.drawscope.Stroke(width=3.dp.toPx()))
-            }
-        }
+        Box(Modifier.matchParentSize()
+            .background(Brush.linearGradient(listOf(Color(0xFF26132E), Color(0xFF945034), Color(0xFFF0A36C), Color(0xFF37234E))))
+            .opticalAmbientSource(viewport, true, accent, preview = true))
         CompositionLocalProvider(LocalGlass provides previewGlass) {
             Row(Modifier.align(Alignment.Center).fillMaxWidth(.88f), horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -162,7 +152,12 @@ private fun TexturePreview(quality: String) {
                 }
             }
         }
-        Text(if (appGlass != null) "Liquid Glass · реальный эффект" else "Предпросмотр Liquid Glass",
+        Text(when (appGlass?.profile?.mode) {
+            GlassRenderMode.REFRACTION -> "Liquid Glass · преломление"
+            GlassRenderMode.BLUR -> "Liquid Glass · размытие"
+            GlassRenderMode.FROSTED -> "Liquid Glass · мягкий режим"
+            null -> "Предпросмотр Liquid Glass"
+        },
             Modifier.align(Alignment.BottomCenter).padding(10.dp), color = Color.White,
             style = MaterialTheme.typography.labelSmall)
     }
