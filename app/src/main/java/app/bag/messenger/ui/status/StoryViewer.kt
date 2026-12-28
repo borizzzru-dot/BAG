@@ -6,9 +6,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Build
 import android.provider.MediaStore
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
+import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -84,6 +82,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -113,6 +112,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -180,7 +180,7 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
         }
     }
     val bmp = image.bitmap
-    val progress = remember(storyKey) { Animatable(0f) }
+    val progress = remember(storyKey) { mutableFloatStateOf(0f) }
     val commentCount = state.storyComments.count { it.sid == st.sid }
     val stat = state.storyStats[st.sid]
     val myReact = state.storyMyReact[st.sid]
@@ -220,8 +220,16 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
     }
     LaunchedEffect(storyKey, hold) {
         if (!hold) {
+            // Playback is a real-time media clock, not an Android UI animation.
+            // Turning system animations off (accessibility settings) must not skip stories.
             val total = storyDurationMs(st.text)
-            progress.animateTo(1f, tween(((1f - progress.value) * total).toInt().coerceAtLeast(1), easing = LinearEasing))
+            val startProgress = progress.floatValue
+            val start = SystemClock.elapsedRealtime()
+            while (progress.floatValue < 1f) {
+                val elapsed = SystemClock.elapsedRealtime() - start
+                progress.floatValue = (startProgress + elapsed.toFloat() / total).coerceIn(0f, 1f)
+                if (progress.floatValue < 1f) delay(50)
+            }
             next()
         }
     }
@@ -237,7 +245,7 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     stories.forEachIndexed { i, _ ->
                         LinearProgressIndicator(
-                            progress = { if (i < index) 1f else if (i == index) progress.value else 0f },
+                            progress = { if (i < index) 1f else if (i == index) progress.floatValue else 0f },
                             modifier = Modifier.weight(1f).height(3.dp), color = Color.White, trackColor = Color.White.copy(alpha = 0.3f),
                         )
                     }
