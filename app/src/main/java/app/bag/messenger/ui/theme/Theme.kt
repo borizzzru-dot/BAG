@@ -124,6 +124,8 @@ private fun glassBackground(dark: Boolean) = Brush.verticalGradient(
 )
 
 val LocalChatColors = compositionLocalOf<ChatColors?> { null }
+/** Новый светлый дизайн чата; остальные темы сохраняют прежние панели. */
+val LocalGardenChat = compositionLocalOf { false }
 
 /** Что показывать на самом деле: с учётом автоматической ночной темы. Возвращает (тема, тёмная ли). */
 fun resolveTheme(s: app.bag.messenger.data.Settings, systemDark: Boolean, night: Boolean): Pair<String, Boolean> {
@@ -176,7 +178,7 @@ fun BagTheme(
         if (lens) GlassEnv(haze, dark, auroraBd, contentBd, combinedBd) else GlassEnv(haze, dark)
     }
     MaterialTheme(colorScheme = scheme, shapes = BagShapes) {
-      CompositionLocalProvider(LocalChatColors provides chat) {
+      CompositionLocalProvider(LocalChatColors provides chat, LocalGardenChat provides (palette == "garden" && !dark)) {
         // Структура дерева одинакова во всех темах: при смене темы экраны не пересоздаются и вас не выкидывает на главный экран
         Box(Modifier.fillMaxSize()) {
             if (glass) {

@@ -115,8 +115,8 @@ fun AppearanceSection() {
     // ---- обои
     Header("Обои чата")
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        WallTile("Нет", s.wall == "none", { repo.updateSettings { it.copy(wall = "none") } }) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        WallTile(if (effective == "garden") "По теме" else "Нет", s.wall == "none", { repo.updateSettings { it.copy(wall = "none") } }) {
+            if (effective == "garden") ChatWallpaper("none") else Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
         }
         WallTile("Узор", s.wall == "pattern", { repo.updateSettings { it.copy(wall = "pattern") } }) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))

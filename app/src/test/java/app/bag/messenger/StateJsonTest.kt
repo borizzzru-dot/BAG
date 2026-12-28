@@ -57,6 +57,18 @@ class StateJsonTest {
         assertEquals(s, appStateFromJson(JSONObject(s.toJson().toString()), "d"))
     }
 
+    @Test fun gardenThemeDefaultMigratesOnlyLegacyUncustomizedPalette() {
+        assertEquals("garden", settings.palette)
+        fun read(raw: String) = appStateFromJson(JSONObject(raw), "wss://default").settings
+        assertEquals("garden", read("""{"settings":{"pal":"dynamic","theme":"SYSTEM","wall":"none","acc":"theme"}}""").palette)
+        assertEquals("dynamic", read("""{"settings":{"pal":"dynamic","theme":"SYSTEM","gardenDefaultApplied":true}}""").palette)
+        assertEquals("dynamic", read("""{"settings":{"pal":"dynamic","theme":"DARK"}}""").palette)
+        assertEquals("glass", read("""{"settings":{"pal":"glass"}}""").palette)
+        assertEquals("dynamic", read("""{"settings":{"pal":"dynamic","wall":"custom"}}""").palette)
+        val custom = AppState(settings = settings.copy(palette = "dynamic"))
+        assertEquals(custom, appStateFromJson(custom.toJson(), "d"))
+    }
+
     @Test fun emptyStateUsesDefaultServer() {
         val back = appStateFromJson(JSONObject("{}"), "wss://default")
         assertNull(back.profile)

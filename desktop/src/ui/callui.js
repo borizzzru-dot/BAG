@@ -4,6 +4,7 @@ import { ctx, toast, savePrefs } from './ctx.js';
 import { pickScreen } from './dialogs.js';
 import { dlog } from './diag.js';
 import { fmtWhen } from './later.js';
+import { callVideoTransform } from './video-orientation.js';
 
 let overlay = null, incoming = null, timer = null, popEl = null;
 const els = {};
@@ -75,7 +76,7 @@ function refreshVideos() {
   const mir = ctx.prefs.mirror !== false;
   const fx = vfxCss(); big.style.filter = fx; small.style.filter = fx;
   fitPip();
-  big.classList.toggle('noflip', !swapped); big.style.transform = swapped && mir ? 'scaleX(-1)' : '';
+  big.classList.toggle('noflip', !swapped); big.style.transform = callVideoTransform({ localCamera: swapped, mirrorSelf: mir });
   small.classList.toggle('noflip', swapped || !mir);
   els.who.style.display = bigSrc ? 'none' : 'grid';
   if (!bigSrc && els.status && s.phase === 'active' && !s.peerSharing) els.status.textContent = rMode === 'pop' ? 'Камера собеседника — в отдельном окне' : rMode === 'off' ? 'Камера собеседника скрыта' : 'Нет видео';
@@ -354,7 +355,17 @@ function build(s) {
   [remote, local].forEach((v) => { v.addEventListener('loadedmetadata', fitPip); v.addEventListener('resize', fitPip); });
   // приближение чужого экрана колесом, перемещение — перетаскиванием, сброс — двойным щелчком
   let z = 1, ox = 0, oy = 0, drag = null;
-  const tf = () => { remote.style.transform = overlay.classList.contains('swapped') ? 'scaleX(-1)' : `translate(${ox}px,${oy}px) scale(${z})`; };
+  const tf = () => {
+    // A double-click used to force reflection of the swapped local camera,
+    // even when the user had disabled mirror. Keep zoom limited to a shared screen.
+    if (!overlay || els.remote !== remote) return;
+    remote.style.transform = callVideoTransform({
+      localCamera: overlay.classList.contains('swapped'),
+      mirrorSelf: ctx.prefs.mirror !== false,
+      sharing: overlay.classList.contains('sharing-view'),
+      zoom: z, x: ox, y: oy,
+    });
+  };
   remote.addEventListener('wheel', (e) => { if (!overlay.classList.contains('sharing-view')) return; e.preventDefault(); z = Math.min(6, Math.max(1, z * (e.deltaY < 0 ? 1.15 : 1 / 1.15))); if (z === 1) ox = oy = 0; tf(); }, { passive: false });
   remote.addEventListener('dblclick', () => { z = 1; ox = oy = 0; tf(); });
   remote.addEventListener('mousedown', (e) => { if (z > 1) drag = [e.clientX - ox, e.clientY - oy]; });

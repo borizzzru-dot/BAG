@@ -130,8 +130,8 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 data class Settings(
     val serverUrl: String,
     val theme: ThemeMode = ThemeMode.SYSTEM,
-    /** Цветовая тема: dynamic | bag | glass | ocean | forest | sunset | rose | graphite. */
-    val palette: String = "dynamic",
+    /** Цветовая тема: garden | dynamic | bag | glass | ocean | forest | sunset | rose | graphite. */
+    val palette: String = "garden",
     val notifyMessages: Boolean = true,
     val notifyCalls: Boolean = true,
     val autoUpdate: Boolean = true,
@@ -157,7 +157,7 @@ data class Settings(
     val swipe: String = "archive",
     /** Автоматически включать ночную тему вечером и ночью (21:00–07:00). */
     val autoNight: Boolean = false,
-    val dayTheme: String = "ios",
+    val dayTheme: String = "garden",
     val nightTheme: String = "iosnight",
     /** Показ экрана: качество 720 | 1080 | native, кадры/с, звук устройства. */
     val shareRes: String = "1080",
@@ -278,7 +278,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
     put("pendingAudienceUpdate", pendingAudienceUpdate)
     put("pendingContactsUpdate", pendingContactsUpdate)
     put("departedGroups", JSONArray(departedGroups.toList()))
-    put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name).put("pal", settings.palette)
+    put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name).put("pal", settings.palette).put("gardenDefaultApplied", true)
         .put("nm", settings.notifyMessages).put("nc", settings.notifyCalls).put("au", settings.autoUpdate)
         .put("wr", settings.webrtcCalls).put("np", settings.notifyPreview).put("ts", settings.textScale.toDouble())
         .put("st", settings.sendTyping).put("sr", settings.sendReceipts).put("ho", settings.hideOnline).put("ka", settings.keepAlive)
@@ -294,10 +294,18 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
     val s = o.optJSONObject("settings")
+    // Migrate the previous uncustomized default once; preserve explicitly styled profiles
+    // and subsequent user selections, including choosing the original system palette.
+    val oldPalette = s?.optString("pal").orEmpty()
+    val useNewDefault = oldPalette.isBlank() || (
+        oldPalette == "dynamic" && s?.optBoolean("gardenDefaultApplied") != true &&
+        s?.optString("theme", "SYSTEM") == "SYSTEM" &&
+        s?.optString("wall", "none") == "none" && s?.optString("acc", "theme") == "theme"
+    )
     val settings = Settings(
         serverUrl = s?.optString("server").orEmpty().ifBlank { defaultServer },
         theme = runCatching { ThemeMode.valueOf(s?.optString("theme").orEmpty()) }.getOrDefault(ThemeMode.SYSTEM),
-        palette = s?.optString("pal").orEmpty().ifBlank { "dynamic" },
+        palette = if (useNewDefault) "garden" else oldPalette,
         notifyMessages = s?.optBoolean("nm", true) ?: true,
         notifyCalls = s?.optBoolean("nc", true) ?: true,
         autoUpdate = s?.optBoolean("au", true) ?: true,
@@ -314,7 +322,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         listStyle = s?.optString("ls").orEmpty().ifBlank { "two" },
         swipe = s?.optString("sw").orEmpty().ifBlank { "archive" },
         autoNight = s?.optBoolean("an", false) ?: false,
-        dayTheme = s?.optString("dt").orEmpty().ifBlank { "ios" },
+        dayTheme = s?.optString("dt").orEmpty().ifBlank { "garden" },
         nightTheme = s?.optString("nt").orEmpty().ifBlank { "iosnight" },
         shareRes = s?.optString("sres").orEmpty().ifBlank { "1080" },
         shareFps = (s?.optInt("sfps", 30) ?: 30).coerceIn(5, 60),

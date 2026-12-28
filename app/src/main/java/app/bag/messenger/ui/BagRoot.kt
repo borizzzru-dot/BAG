@@ -79,6 +79,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.bag.messenger.call.Phase
+import app.bag.messenger.call.remoteVideoContent
+import app.bag.messenger.call.shouldMirrorPreview
 import app.bag.messenger.ui.theme.LocalGlass
 import app.bag.messenger.ui.theme.glassPanel
 import app.bag.messenger.ui.call.CallScreen
@@ -259,7 +261,8 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
         // свёрнутый видеозвонок: маленькое окно собеседника поверх любого экрана, его можно двигать
         val sv = session
         if (sv != null && sv.video && remoteVideo != null && minimized) {
-            FloatingCallWindow(remoteVideo, calls.eglBase, mirror = state.settings.vidMirrorRemote && !sv.peerSharing) { minimized = false }
+            val mirror = shouldMirrorPreview(remoteVideoContent(sv.peerSharing), state.settings.vidMirrorSelf, state.settings.vidMirrorRemote)
+            FloatingCallWindow(remoteVideo, calls.eglBase, mirror = mirror) { minimized = false }
         }
 
         // экран звонка — поверх всего

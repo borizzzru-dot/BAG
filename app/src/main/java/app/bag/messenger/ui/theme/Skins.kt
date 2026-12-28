@@ -23,6 +23,7 @@ private fun skin(key: String, title: String, dark: Boolean, c: String): Skin {
 
 // фон, поверхность, карточки, линии, текст, вторичный текст, шапка, чужой пузырь, свой пузырь, акцент, ссылки
 val Skins: List<Skin> = listOf(
+    skin("garden", "BAG · Сад", false, "#e5efd1 #fffef8 #f2f6e9 #ccdabb #1e3024 #62725d #f9fcf3 #ffffff #e2f5d2 #287e4e #256a42"),
     skin("ios", "Дневная (iPhone)", false, "#ffffff #ffffff #f2f2f7 #d1d1d6 #000000 #8e8e93 #f9f9f9 #ffffff #3a8ee6 #3a8ee6 #3a8ee6"),
     skin("iosnight", "Ночная (iPhone)", true, "#000000 #000000 #1c1c1e #38383a #ffffff #8e8e93 #1c1c1e #262628 #4ea1f2 #4ea1f2 #6fb6ff"),
     skin("pure", "Pure White", false, "#f6f7f9 #ffffff #eef1f5 #e5e9ef #12161c #5f6976 #ffffff #ffffff #dbe7ff #2f5fe0 #2455c9"),

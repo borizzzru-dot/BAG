@@ -73,6 +73,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.call.GPhase
 import app.bag.messenger.call.GROUP_MAX
 import app.bag.messenger.call.GroupSession
+import app.bag.messenger.call.localCameraContent
+import app.bag.messenger.call.remoteVideoContent
+import app.bag.messenger.call.shouldMirrorPreview
 import app.bag.messenger.call.LegState
 import app.bag.messenger.ui.common.Avatar
 import app.bag.messenger.ui.common.LocalActions
@@ -141,10 +144,10 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
             }
         } else {
             val tiles = buildList {
-                add(Tile("me", "Вы", me, if (s.camOn) local else null, cfg.vidMirrorSelf && front, "", false))
+                add(Tile("me", "Вы", me, if (s.camOn) local else null, shouldMirrorPreview(localCameraContent(front), cfg.vidMirrorSelf, cfg.vidMirrorRemote), "", false))
                 s.peers.forEach { p ->
                     val st = when (p.state) { LegState.CONNECTING -> "соединение…"; LegState.WEAK -> "слабая связь"; LegState.CONNECTED -> "" }
-                    add(Tile(p.id, repo.nameOf(p.id), p.id, p.video, cfg.vidMirrorRemote && !p.sharing, st, p.sharing))
+                    add(Tile(p.id, repo.nameOf(p.id), p.id, p.video, shouldMirrorPreview(remoteVideoContent(p.sharing), cfg.vidMirrorSelf, cfg.vidMirrorRemote), st, p.sharing))
                 }
                 s.pending.filter { id -> s.peers.none { it.id == id } }.forEach { id ->
                     add(Tile("w$id", repo.nameOf(id), id, null, false, "вызов…", false))
