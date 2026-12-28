@@ -199,7 +199,7 @@ def main():
         # Real long press traverses the CameraX recorder into a confirmation state.
         # Never send test media over the network, cancel the recording explicitly.
         tap("Голосовое сообщение: нажать для смены режима")
-        hold("Видеокружок: нажать для смены режима", 5000)
+        hold("Видеокружок: нажать для смены режима", 9000)
         find("Просмотр видеокружка", timeout=30)
         capture("round-video-review")
         tap("Отменить")
