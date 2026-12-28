@@ -21,7 +21,7 @@ function create(file, fetchImpl = globalThis.fetch) {
   let tok = null, exp = 0;
   async function access() {
     if (tok && Date.now() < exp - 60000) return tok;
-    const r = await fetchImpl('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + makeJwt(key) });
+    const r = await fetchImpl('https://oauth2.googleapis.com/token', { method: 'POST', signal: AbortSignal.timeout(10000), headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + makeJwt(key) });
     const j = await r.json();
     if (!j.access_token) throw new Error('fcm auth: ' + (j.error_description || j.error || r.status));
     tok = j.access_token; exp = Date.now() + (j.expires_in || 3600) * 1000; return tok;
@@ -30,12 +30,12 @@ function create(file, fetchImpl = globalThis.fetch) {
   async function wake(token, kind) {
     try {
       const r = await fetchImpl(`https://fcm.googleapis.com/v1/projects/${key.project_id}/messages:send`, {
-        method: 'POST', headers: { authorization: 'Bearer ' + await access(), 'content-type': 'application/json' },
+        method: 'POST', signal: AbortSignal.timeout(10000), headers: { authorization: 'Bearer ' + await access(), 'content-type': 'application/json' },
         body: JSON.stringify({ message: { token, data: { k: 'wake', t: kind }, android: { priority: 'HIGH', ttl: kind === 'call' ? '45s' : '86400s' } } }),
       });
       if (r.ok) return 'ok';
       const t = await r.text();
-      if (r.status === 404 || /UNREGISTERED|INVALID_ARGUMENT/.test(t)) return 'gone';
+      if (/UNREGISTERED/.test(t)) return 'gone'; // do not erase tokens for project/payload errors
       console.error('fcm', r.status, t.slice(0, 200)); return 'err';
     } catch (e) { console.error('fcm', e.message); return 'err'; }
   }

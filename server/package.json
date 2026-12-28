@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js && node test-fcm.js && node test-hardening.js"
+    "test": "node test.js && node test-fcm.js && node test-hardening.js && node test-pending-wake.js"
   },
   "engines": {
     "node": ">=18"

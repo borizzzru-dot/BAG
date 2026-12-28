@@ -209,6 +209,54 @@ function enqueueMany(keys, out, senderDevice) {
   if (changed) commitPending(next);
   return { accepted, rejected };
 }
+// A live WebSocket is not proof the recipient's Android process can receive.
+// Only retry pushes for durable, unacknowledged messages. Bound memory and
+// concurrent HTTP requests, and use the existing per-device throttle.
+const pendingWakes = new Map();
+let fallbackActive = 0;
+function schedulePendingWake(id,d,delay=8000) {
+  if (!fcm || !d?.fcm) return;
+  const key=qkey(id,d.h);
+  const messages=(pending[key]||[]).filter(it=>it.out.type==='msg');
+  const latest=messages[messages.length-1]?.deliveryId;
+  if (!latest) return;
+  const current=pendingWakes.get(key);
+  if (current) {
+    if (current.latest !== latest && current.tries >= 2) {
+      current.due=Date.now()+delay; current.tries=0;
+    }
+    current.latest=latest;
+    return;
+  }
+  if (pendingWakes.size < 4096) pendingWakes.set(key,{id,h:d.h,due:Date.now()+delay,tries:0,latest});
+}
+function sweepPendingWakes(){
+  const now=Date.now();
+  for(const [key,wake] of pendingWakes){
+    if(wake.due>now)continue;
+    const d=users[wake.id]?.devices.find(x=>x.h===wake.h);
+    const hasMessage=(pending[key]||[]).some(it=>it.out.type==='msg' && now-it.ts<=QUEUE_TTL_MS);
+    if(!d?.fcm||!hasMessage||wake.tries>=2){pendingWakes.delete(key);continue;}
+    if(fallbackActive>=16)break;
+    const last=lastWake.get(key)||0;
+    if(last&&now-last<15000){wake.due=last+15000;continue;}
+    wake.tries++;wake.due=now+30000*wake.tries;fallbackActive++;
+    void wakeDevice(wake.id,d,'msg').finally(()=>{fallbackActive--;});
+  }
+}
+const wakeSweep=setInterval(sweepPendingWakes,5000);
+wakeSweep.unref();
+// A restart must not strand persisted messages for sleeping devices.
+if (fcm) {
+  for (const key of Object.keys(pending)) {
+    if (pendingWakes.size >= 4096) break;
+    const split=key.indexOf('#');
+    if (split < 0) continue;
+    const id=key.slice(0,split), h=key.slice(split+1);
+    const d=users[id]?.devices.find(x=>x.h===h);
+    if ((pending[key]||[]).some(it=>it.out.type==='msg')) schedulePendingWake(id,d,1000);
+  }
+}
 const inFlightLimit = 4;
 function flushPending(ws) {
   if (!ws.id || ws.readyState !== 1) return;
@@ -709,8 +757,13 @@ wss.on('connection', (ws, req) => {
           catch (e) { console.error('queue persist:', e.code || e.name); undelivered(ws, m, to, 'storage'); return; }
           for (const d of targets) if (result.accepted.includes(qkey(to, d.h))) {
             const w = live.get(d.h);
-            if (w) flushPending(w);
-            else if (m.type === 'msg') void wakeDevice(to, d, 'msg');
+            if (w?.readyState === 1) {
+              flushPending(w);
+              if (m.type === 'msg') schedulePendingWake(to,d);
+            } else if (m.type === 'msg') {
+              void wakeDevice(to, d, 'msg');
+              schedulePendingWake(to,d,20000);
+            }
           }
           if (result.rejected.length || (!targets.length && !self)) { undelivered(ws, m, to, 'queue-full'); return; }
           if (ws.durableAck) send(ws, { type: 'accepted', to, kind: m.type, id: m.id, ...(m.opId ? { opId: m.opId } : {}) });
@@ -754,6 +807,8 @@ wss.on('connection', (ws, req) => {
       if (devs && devs.get(ws.dev) === ws) {
         devs.delete(ws.dev);
         if (!devs.size) online.delete(ws.id);
+        const dev=users[ws.id]?.devices.find(x=>x.h===ws.dev);
+        if ((pending[qkey(ws.id,ws.dev)]||[]).some(it=>it.out.type==='msg')) schedulePendingWake(ws.id,dev,1000);
         notifyPresence(ws.id);
       }
     }
@@ -784,7 +839,7 @@ const hb = setInterval(() => {
     try { ws.ping(); } catch (_) {}
   }
 }, 30000);
-wss.on('close', () => clearInterval(hb));
+wss.on('close', () => { clearInterval(hb); clearInterval(wakeSweep); });
 
 if (require.main === module) {
   const HOST = process.env.HOST || '0.0.0.0';

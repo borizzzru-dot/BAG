@@ -27,8 +27,8 @@ object Push {
     }
 
     fun onToken(ctx: Context, t: String?) {
-        if (t.isNullOrBlank() || t == token(ctx)) return
-        save(ctx, t)
+        if (t.isNullOrBlank()) return
+        if (t != token(ctx)) save(ctx, t)
         val app = ctx.applicationContext as? BagApp ?: return
         app.scope.launch { runCatching { app.repo.sendPushToken(t) } }
     }
@@ -41,13 +41,19 @@ class BagMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         if (message.data["k"] != "wake") return
         val app = applicationContext as? BagApp ?: return
+        // A delivered high priority notification grants only a short OS-managed
+        // opportunity to start the service. Do it before returning the callback.
+        if (message.priority == RemoteMessage.PRIORITY_HIGH) {
+            runCatching { ConnectionService.start(applicationContext) }
+        }
         app.scope.launch {
-            // Only high-priority FCM can justify starting a background foreground
-            // service on recent Android; Firebase may downgrade delivered priority.
-            if (message.priority == RemoteMessage.PRIORITY_HIGH || app.repo.state.value.settings.keepAlive) {
-                runCatching { ConnectionService.start(applicationContext) }
-            }
-            app.repo.connectIfReady()
+            // A push can arrive precisely because the server's apparently live
+            // socket did not deliver. Re-open it when in the background, except
+            // during an existing call when reconnecting could interrupt it.
+            if (!app.repo.appInForeground && app.repo.connection.value == ConnState.ONLINE &&
+                app.calls.session.value == null && app.groupCalls.session.value == null) {
+                app.repo.reconnect()
+            } else app.repo.connectIfReady()
             delay(6000)
             if (app.repo.connection.value != ConnState.ONLINE && !app.repo.appInForeground &&
                 app.repo.state.value.profile != null && app.repo.state.value.settings.notifyMessages) {

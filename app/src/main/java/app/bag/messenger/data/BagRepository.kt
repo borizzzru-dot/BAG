@@ -101,6 +101,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private val callIncoming = Channel<JSONObject>(256)
     private val callOutgoing = Channel<JSONObject>(256)
     private val lastSend = mutableMapOf<String, Long>()
+    private val acceptanceWatchdog = AcceptanceWatchdog()
+    private var incomingReplayJob: Job? = null
     private var drainingOps = false
     private var helloWaiter: CompletableDeferred<String?>? = null
     private val typingJobs = HashMap<String, Job>()
@@ -125,7 +127,9 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         scope.launch {
             for (packet in incoming) {
                 try { processDurable(packet) } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { /* do not acknowledge a failed durable write */ }
+                catch (_: Exception) {
+                    if (packet.optString("deliveryId").isNotBlank()) scheduleIncomingReplay()
+                }
             }
         }
         scope.launch {
@@ -147,7 +151,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             while (true) {
                 delay(10_000)
                 if (signaling.state.value == ConnState.ONLINE) {
-                    _state.value.messages.values.flatten().filter { it.fromMe && it.status == MsgStatus.SENDING }.forEach { resend(it) }
+                    val unsent = _state.value.messages.values.flatten().filter { it.fromMe && it.status == MsgStatus.SENDING }
+                    if (acceptanceWatchdog.expired(unsent.map { it.chatId to it.id }.toSet(), android.os.SystemClock.elapsedRealtime())) {
+                        acceptanceWatchdog.clear()
+                        reconnect() // stable ids and local encrypted queue survive reconnect
+                        continue
+                    }
+                    unsent.forEach { resend(it) }
                     drainOps()
                     if (_state.value.pendingAudienceUpdate || _state.value.pendingContactsUpdate) sendPrivacy()
                 }
@@ -307,7 +317,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         return np.takeIf { writeState() }
     }
 
-    fun sendPushToken(t: String) { signaling.send(JSONObject().put("type", "push-token").put("token", t)) }
+    fun sendPushToken(t: String) { signaling.updatePushToken(t) }
 
     fun disconnect() { signaling.stop(); _storyPolicyConfirmed.value = null; _online.value = emptySet() }
 
@@ -388,6 +398,14 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         keyFor(id)?.let { return it }
         lookup(id)
         return keyFor(id)
+    }
+
+    private enum class MessagePeerKey { READY, RETRY, UNAVAILABLE }
+
+    private suspend fun messagePeerKey(id: String): MessagePeerKey {
+        if (keyFor(id) != null) return MessagePeerKey.READY
+        lookup(id) ?: return MessagePeerKey.RETRY
+        return if (keyFor(id) != null) MessagePeerKey.READY else MessagePeerKey.UNAVAILABLE
     }
 
     /** Принять новый ключ собеседника (после предупреждения о смене). */
@@ -620,10 +638,20 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (incoming.trySend(m).isFailure) reconnect()
     }
 
+    /** Missing receipt is not a failed message. Reconnect to replay the durable envelope. */
+    private fun scheduleIncomingReplay() {
+        if (incomingReplayJob?.isActive == true) return
+        incomingReplayJob = scope.launch {
+            delay(15_000)
+            if (signaling.state.value == ConnState.ONLINE) reconnect()
+        }
+    }
+
     private suspend fun processDurable(m: JSONObject) {
         val deliveryId = m.optString("deliveryId")
         if (deliveryId.isNotBlank() && deliveryId in _state.value.deliveredOps) {
             if (withContext(Dispatchers.IO) { writeState() }) signaling.send(JSONObject().put("type", "delivery-ack").put("deliveryId", deliveryId))
+            else scheduleIncomingReplay()
             return
         }
         val done = when (m.optString("type")) {
@@ -633,12 +661,15 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             "ack" -> { onReceipt(m); true }
             else -> false
         }
-        if (!done) return
+        if (!done) {
+            if (deliveryId.isNotBlank()) scheduleIncomingReplay()
+            return
+        }
         if (deliveryId.isNotBlank()) {
             mutate { s -> s.copy(deliveredOps = s.deliveredOps + deliveryId) }
             if (withContext(Dispatchers.IO) { writeState() }) {
                 signaling.send(JSONObject().put("type", "delivery-ack").put("deliveryId", deliveryId))
-            }
+            } else scheduleIncomingReplay()
         }
     }
 
@@ -685,6 +716,9 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         for (a in asks) if (a.first(m)) { a.second.complete(m); return }
         when (m.optString("type")) {
             "hello-ok" -> {
+                acceptanceWatchdog.clear()
+                incomingReplayJob?.cancel()
+                sendPushToken(app.bag.messenger.push.Push.token(ctx))
                 turn = m.optJSONObject("turn")
                 val audience = m.optString("storyAudience")
                 if (audience in setOf("public", "contacts")) mutate { state ->
@@ -705,6 +739,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }
             "error" -> helloWaiter?.complete(m.optString("code", "error"))
             "disconnected" -> {
+                acceptanceWatchdog.clear()
+                incomingReplayJob?.cancel()
                 _storyPolicyConfirmed.value = null
                 _online.value = emptySet()
                 helloWaiter?.complete("network")
@@ -742,7 +778,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 recordStoryPolicy(m)
                 drainOps()
             }
-            "queued" -> {}
+            // On a durable server queued is sent only after successful persistent enqueue.
+            "queued" -> if (signaling.durableAck && m.optString("kind") == "msg") acceptOutgoing(m)
             "typing" -> onTyping(m.getString("from"))
             "status" -> onStatus(m)
             "status-del" -> onStatusDel(m)
@@ -1512,7 +1549,9 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (others.any { keyFor(it) == null }) {
             if (signaling.state.value != ConnState.ONLINE) return
             scope.launch {
-                if (others.all { ensurePeerKey(it) != null }) resend(m) else setStatus(m.chatId, m.id, MsgStatus.FAILED)
+                val keys = others.map { messagePeerKey(it) }
+                if (keys.all { it == MessagePeerKey.READY }) resend(m)
+                else if (keys.any { it == MessagePeerKey.UNAVAILABLE }) setStatus(m.chatId, m.id, MsgStatus.FAILED, MsgStatus.SENDING)
             }
             return
         }
@@ -1536,6 +1575,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             val key = keyFor(to) ?: continue
             val enc = Crypto.sealText(key, aad("msg", me, to, m.id), payload.toString())
             if (!signaling.send(JSONObject().put("type", "msg").put("to", to).put("id", m.id).put("enc", enc))) ok = false
+            else if (signaling.durableAck) acceptanceWatchdog.note(m.chatId to m.id, android.os.SystemClock.elapsedRealtime())
         }
         if (ok) keyFor(me)?.let { own ->
             val sid = "s-" + m.id
@@ -1566,7 +1606,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (key == null) {
             // открытый ключ собеседника ещё не известен: запросим его у сервера
             if (signaling.state.value != ConnState.ONLINE) return   // повторим после подключения
-            scope.launch { if (ensurePeerKey(m.chatId) != null) resend(m) else setStatus(m.chatId, m.id, MsgStatus.FAILED) }
+            scope.launch {
+                when (messagePeerKey(m.chatId)) {
+                    MessagePeerKey.READY -> resend(m)
+                    MessagePeerKey.RETRY -> Unit
+                    MessagePeerKey.UNAVAILABLE -> setStatus(m.chatId, m.id, MsgStatus.FAILED, MsgStatus.SENDING)
+                }
+            }
             return
         }
         val payload = JSONObject().put("text", m.text).put("reply", m.replyText.orEmpty())
@@ -1587,6 +1633,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (!self) {
             val enc = Crypto.sealText(key, aad("msg", me, m.chatId, m.id), payload.toString())
             ok = signaling.send(JSONObject().put("type", "msg").put("to", m.chatId).put("id", m.id).put("enc", enc))
+            if (ok && signaling.durableAck) acceptanceWatchdog.note(m.chatId to m.id, android.os.SystemClock.elapsedRealtime())
         }
         if (ok) {
             // копия для моих остальных устройств

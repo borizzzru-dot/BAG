@@ -399,6 +399,8 @@ def main():
         capture("gallery-video-message")
         stored = [name for name in shell("run-as", PACKAGE, "ls", "files/att").splitlines() if name.endswith(".mp4")]
         assert len(stored) == 1, f"Expected exactly one queued video, found {stored}"
+        find("в очереди: 1")
+        find("Ожидает подтверждения сервера")
         imported = adb("exec-out", "run-as", PACKAGE, "cat", "files/att/" + stored[0])
         assert imported == clip.read_bytes(), "Gallery video bytes changed or were corrupted"
         if story_error is not None:
