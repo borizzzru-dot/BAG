@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.BuildConfig
@@ -118,7 +119,7 @@ fun SettingsHomeScreen(onOpen: (String) -> Unit) {
     val state by repo.state.collectAsStateWithLifecycle()
     val s = state.settings
     Scaffold(containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background,
-        topBar = { GlassTopAppBar(title = { Text("Настройки", fontWeight = FontWeight.SemiBold) }) }) { pad ->
+        topBar = { GlassTopAppBar(compact = true, title = { Text("Настройки", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth().toggleable(s.webrtcCalls, role = Role.Switch,
@@ -139,9 +140,10 @@ fun SettingsHomeScreen(onOpen: (String) -> Unit) {
                 SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button) { onOpen(sec.key) }
                         .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val glass = LocalGlass.current != null
                         Box(Modifier.size(40.dp).clip(RoundedCornerShape(15.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-                            Icon(sec.icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(22.dp))
+                            .background(if (glass) MaterialTheme.colorScheme.primary.copy(alpha = .10f) else MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                            Icon(sec.icon, null, tint = if (glass) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(22.dp))
                         }
                         Spacer(Modifier.width(14.dp))
                         Text(sec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
@@ -448,6 +450,7 @@ internal fun SettingsTile(modifier: Modifier = Modifier, content: @Composable ()
     val shape = RoundedCornerShape(22.dp)
     Surface(modifier = modifier.fillMaxWidth().glassPanel(shape, liveBackdrop = false), shape = shape,
         color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp, shadowElevation = 0.dp, content = content)
 }
 
