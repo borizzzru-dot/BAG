@@ -105,6 +105,12 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private var helloWaiter: CompletableDeferred<String?>? = null
     private val typingJobs = HashMap<String, Job>()
     private var lastTypingSent = 0L
+    // All synchronization/state fields must exist before launching IO coroutines
+    // in init. A loaded state may be persisted immediately on another dispatcher.
+    private val saveLock = Any()
+    private var lastPrune = 0L
+    @Volatile var turn: JSONObject? = null
+    val typingWho = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     val myId: String? get() = _state.value.profile?.id
     val myDeviceId: String? get() = devices.value.firstOrNull { it.current }?.id
@@ -223,9 +229,6 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             AppState(settings = Settings(serverUrl = def))
         }
     }
-
-    private val saveLock = Any()
-    private var lastPrune = 0L
 
     private fun writeState(): Boolean {
         synchronized(saveLock) {
@@ -612,7 +615,6 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     // ---------------- события сервера ----------------
     /** Временные данные TURN-сервера, выданные сигнальным сервером (null — TURN не настроен). */
-    @Volatile var turn: JSONObject? = null
 
     private fun enqueueIncoming(m: JSONObject) {
         if (incoming.trySend(m).isFailure) reconnect()
@@ -1182,7 +1184,6 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         _state.value.chats.find { it.id == gid }?.members.orEmpty().filter { it != myId }
 
     /** В группе «печатает» показываем по id группы; кто именно — в [typingWho]. */
-    val typingWho = java.util.concurrent.ConcurrentHashMap<String, String>()
     private fun onGroupTyping(gid: String, from: String) {
         typingWho[gid] = nameOf(from)
         onTyping(gid)
