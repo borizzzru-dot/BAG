@@ -2,6 +2,8 @@ package app.bag.messenger.call
 
 import android.app.Notification
 import android.app.Service
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -26,7 +28,14 @@ class CallService : Service() {
             if (app.groupCalls.session.value != null) app.groupCalls.leave() else app.calls.hangUp()
             return START_NOT_STICKY
         }
-        val video = intent?.getBooleanExtra(EXTRA_VIDEO, false) == true
+        val bag = application as BagApp
+        // Don't start/revive capture from a delayed request after the call has ended.
+        if (bag.calls.session.value == null && bag.groupCalls.session.value == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val video = intent?.getBooleanExtra(EXTRA_VIDEO, false) == true &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val hang = androidx.core.app.PendingIntentCompat.getService(
             this, 2, Intent(this, CallService::class.java).setAction(ACTION_HANGUP), 0, false
         )
@@ -43,13 +52,29 @@ class CallService : Service() {
             .apply { if (share) addAction(android.R.drawable.ic_media_pause, "Остановить показ", stopShare) }
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Завершить", hang)
             .build()
-        if (Build.VERSION.SDK_INT >= 29) {
-            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            if (video) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-            if (intent?.getBooleanExtra(EXTRA_SHARE, false) == true) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            runCatching { startForeground(Notifier.ID_ONGOING, n, type) }.onFailure { stopSelf() }
-        } else startForeground(Notifier.ID_ONGOING, n)
-        if (share) (application as BagApp).let { it.calls.onShareServiceReady(); it.groupCalls.onShareServiceReady() }
+        val started = runCatching {
+            check(ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+            if (Build.VERSION.SDK_INT >= 30) {
+                var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                if (video) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                if (share) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                startForeground(Notifier.ID_ONGOING, n, type)
+            } else if (Build.VERSION.SDK_INT == 29 && share) {
+                startForeground(Notifier.ID_ONGOING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } else startForeground(Notifier.ID_ONGOING, n)
+        }.isSuccess
+        if (started) {
+            if (share) { bag.calls.onShareServiceReady(); bag.groupCalls.onShareServiceReady() }
+        } else {
+            if (share) {
+                bag.calls.onShareServiceFailed()
+                bag.groupCalls.onShareServiceFailed()
+            } else {
+                stopSelf()
+                bag.calls.onForegroundServiceFailed()
+                bag.groupCalls.onForegroundServiceFailed()
+            }
+        }
         return START_NOT_STICKY
     }
 
@@ -59,7 +84,10 @@ class CallService : Service() {
         const val ACTION_STOP_SHARE = "app.bag.messenger.STOP_SHARE"
         const val ACTION_HANGUP = "app.bag.messenger.HANGUP"
         fun start(ctx: Context, video: Boolean, share: Boolean = false) =
-            runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, CallService::class.java).putExtra(EXTRA_VIDEO, video).putExtra(EXTRA_SHARE, share)) }
+            runCatching {
+                ContextCompat.startForegroundService(ctx, Intent(ctx, CallService::class.java).putExtra(EXTRA_VIDEO, video).putExtra(EXTRA_SHARE, share))
+                    ?: error("Call service unavailable")
+            }
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, CallService::class.java)) }
     }
 }

@@ -6,49 +6,104 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Версия релиза (например v0.1.0)
-        default: v0.1.0
+        description: Стабильный Android-тег, совпадающий с versionName (например v0.9.4)
+        required: true
+        type: string
       notes:
-        description: Описание релиза (показывается в приложении при обновлении)
+        description: Описание релиза (показывается в приложении)
         default: ""
+        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: android-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      EXPECTED_CERT_SHA256: 1765dadccc82a1cc1801cb59c06fa6b50c7082922ce604233dcfaf7faf92f976
     steps:
       - uses: actions/checkout@v4
+      - name: Validate Android tag
+        run: |
+          set -eu
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid Android tag"; exit 1; }
+          remote_tag="$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG")"
+          if [[ -n "$remote_tag" ]]; then
+            git fetch --tags origin
+            [[ "$(git rev-list -n1 "$RELEASE_TAG")" == "$GITHUB_SHA" ]] || { echo "::error::Tag points to another commit"; exit 1; }
+          fi
+      - name: Refuse to overwrite a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if result=$(gh api --include "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" 2>&1); then
+            echo "::error::Release already published"
+            exit 1
+          fi
+          # Only a real not-found response permits creating a new release. API outage is not approval.
+          if ! grep -Eq 'HTTP/[0-9.]+ 404|HTTP 404' <<< "$result"; then
+            echo "::error::Unable to verify that release is unpublished"
+            exit 1
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - name: Подпись постоянным ключом (если задан секрет BAG_KEYSTORE_B64)
+      - name: Подпись постоянным ключом
         env:
           KS_B64: ${{ secrets.BAG_KEYSTORE_B64 }}
+          BAG_KEYSTORE_PASSWORD: ${{ secrets.BAG_KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$KS_B64" ]; then
-            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/bag.jks"
-            echo "BAG_KEYSTORE=$RUNNER_TEMP/bag.jks" >> "$GITHUB_ENV"
-            echo "BAG_KEYSTORE_PASSWORD=${{ secrets.BAG_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
-            echo "Подпись: постоянный ключ"
-          else
-            echo "::warning::Секрет BAG_KEYSTORE_B64 не задан — APK подписан временным ключом, обновление поверх прошлых версий не сработает"
-          fi
-      - name: Build APK
-        run: ./gradlew --no-daemon assembleDebug
-      - name: Name APK
+          set -eu
+          [[ -n "$KS_B64" && -n "$BAG_KEYSTORE_PASSWORD" ]] || { echo "::error::BAG signing secrets missing. Refusing unsafe release."; exit 1; }
+          umask 077
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/bag.jks"
+          [[ -s "$RUNNER_TEMP/bag.jks" ]]
+          printf 'BAG_KEYSTORE=%s\n' "$RUNNER_TEMP/bag.jks" >> "$GITHUB_ENV"
+      - name: Test and build signed release
+        env:
+          BAG_KEYSTORE_PASSWORD: ${{ secrets.BAG_KEYSTORE_PASSWORD }}
+        run: ./gradlew --no-daemon testReleaseUnitTest lintRelease assembleRelease
+      - name: Verify release APK and write metadata
         run: |
-          VER="${{ inputs.tag || github.ref_name }}"
-          cp app/build/outputs/apk/debug/app-debug.apk "BAG-${VER}.apk"
-      - name: Publish release
+          set -eu
+          APK="BAG-${RELEASE_TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          python3 scripts/verify_android_release.py "$APK" "$RELEASE_TAG" "$EXPECTED_CERT_SHA256"
+      - name: Upload checked Android release as draft
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: BAG ${{ inputs.tag || github.ref_name }}
-          files: BAG-*.apk
-          make_latest: true
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: BAG ${{ env.RELEASE_TAG }}
+          files: |
+            BAG-${{ env.RELEASE_TAG }}.apk
+            BAG-${{ env.RELEASE_TAG }}.json
+            BAG-${{ env.RELEASE_TAG }}.sha256
+          fail_on_unmatched_files: true
+          draft: true
+          prerelease: false
+          make_latest: false
           body: ${{ inputs.notes }}
           generate_release_notes: ${{ inputs.notes == '' }}
+      - name: Publish only after successful artifact upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq ".assets[].name" > "$RUNNER_TEMP/release-assets.txt"
+          for suffix in apk json sha256; do
+            grep -Fxq "BAG-$RELEASE_TAG.$suffix" "$RUNNER_TEMP/release-assets.txt"
+          done
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/bag.jks"

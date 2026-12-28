@@ -3,21 +3,31 @@ package app.bag.messenger.net
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.StatFs
 import app.bag.messenger.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-
-data class UpdateInfo(val version: String, val notes: String, val apkUrl: String, val size: Long)
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 sealed interface UpdateState {
     data object Idle : UpdateState
@@ -25,169 +35,336 @@ sealed interface UpdateState {
     data object UpToDate : UpdateState
     data class Available(val info: UpdateInfo) : UpdateState
     data class Downloading(val info: UpdateInfo, val progress: Float) : UpdateState
-    data class Installing(val info: UpdateInfo) : UpdateState
+    data class Installing(val info: UpdateInfo, val confirmAvailable: Boolean = false) : UpdateState
     data class Error(val message: String) : UpdateState
 }
 
-/** Проверка и установка обновлений из GitHub Releases (репозиторий borizzzru-dot/BAG). */
 class Updater(private val ctx: Context, private val scope: CoroutineScope) {
-    private val http = OkHttpClient()
+    private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(40, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.MINUTES).build()
     private val prefs = ctx.getSharedPreferences("updater", Context.MODE_PRIVATE)
-
+    private val installer get() = ctx.packageManager.packageInstaller
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state
-
+    private var watchdog: Job? = null
+    private var confirmation: Intent? = null
+    @Volatile private var operation: Job? = null
+    @Volatile private var activeCall: okhttp3.Call? = null
     private val busy get() = _state.value.let { it is UpdateState.Checking || it is UpdateState.Downloading || it is UpdateState.Installing }
+    private val dir get() = File(ctx.cacheDir, "update")
 
-    /** Ручная проверка (кнопка). */
-    fun check() {
-        if (busy) return
-        _state.value = UpdateState.Checking
-        scope.launch {
-            _state.value = withContext(Dispatchers.IO) {
-                runCatching { fetchLatest() }.fold(
-                    onSuccess = { it?.let { i -> UpdateState.Available(i) } ?: UpdateState.UpToDate },
-                    onFailure = { UpdateState.Error(it.message ?: "Не удалось проверить обновления") },
-                )
+    init {
+        val old = prefs.getInt("session", -1)
+        val pendingVersion = prefs.getLong("sessionVersionCode", -1)
+        val started = prefs.getLong("sessionStarted", 0)
+        if (old >= 0) {
+            val session = runCatching { installer.getSessionInfo(old) }.getOrNull()
+            when {
+                pendingVersion in 1..BuildConfig.VERSION_CODE.toLong() -> installed()
+                session == null -> {
+                    clearSession()
+                    _state.value = UpdateState.Error("Предыдущая установка не завершилась. Повторите проверку обновления.")
+                }
+                System.currentTimeMillis() - started > 10 * 60 * 1000L -> fail("Предыдущая установка не завершилась")
+                else -> {
+                    // Preserve Android's already committed confirmation across a process restart.
+                    val info = UpdateInfo(prefs.getString("sessionVersion", "") ?: "", "", "",
+                        0, pendingVersion, "")
+                    _state.value = UpdateState.Installing(info)
+                    startWatchdog()
+                }
             }
-            prefs.edit().putLong("last", System.currentTimeMillis()).apply()
+        }
+        cleanup()
+    }
+
+    private fun startWatchdog() {
+        watchdog?.cancel()
+        watchdog = scope.launch {
+            delay(10 * 60 * 1000L)
+            if (_state.value is UpdateState.Installing) fail("Установка не завершена. Повторите проверку обновления.")
         }
     }
 
-    /** Автоматическая проверка при запуске: не чаще раза в 6 часов, без показа ошибок. */
+    fun check() = startCheck(false)
+
     fun autoCheck() {
-        if (busy) return
         if (System.currentTimeMillis() - prefs.getLong("last", 0) < 6 * 3600_000L) return
-        scope.launch {
-            val r = withContext(Dispatchers.IO) { runCatching { fetchLatest() }.getOrNull() }
-            prefs.edit().putLong("last", System.currentTimeMillis()).apply()
-            if (r != null && !busy) _state.value = UpdateState.Available(r)
+        startCheck(true)
+    }
+
+    private fun startCheck(automatic: Boolean) {
+        if (busy) return
+        _state.value = UpdateState.Checking
+        operation = null
+        operation = scope.launch {
+            try {
+                val info = withContext(Dispatchers.IO) { fetchLatest() }
+                prefs.edit().putLong("last", System.currentTimeMillis()).apply()
+                _state.value = info?.let { UpdateState.Available(it) } ?: if (automatic) UpdateState.Idle else UpdateState.UpToDate
+            } catch (e: CancellationException) {
+                _state.value = UpdateState.Idle
+                throw e
+            } catch (e: Exception) {
+                _state.value = if (automatic) UpdateState.Idle else UpdateState.Error(e.message ?: "Не удалось проверить обновления")
+            } finally {
+                activeCall = null
+            }
         }
     }
 
     fun dismiss() { if (_state.value is UpdateState.Available) _state.value = UpdateState.Idle }
 
-    private fun fetchLatest(): UpdateInfo? =
-        // API GitHub без токена ограничен по числу запросов с одного адреса (мобильные сети делят адрес) и отвечает 403/429:
-        // тогда берём версию с обычной страницы релизов без API
-        try { fetchViaApi() } catch (e: ApiLimited) { fetchViaRedirect() } catch (e: java.io.IOException) { fetchViaRedirect() }
+    private fun allowed(url: HttpUrl) = url.isHttps && url.port == 443 &&
+        url.username.isEmpty() && url.password.isEmpty() && url.host in setOf("github.com", "api.github.com",
+        "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com")
 
-    private class ApiLimited : Exception()
-
-    private fun fetchViaRedirect(): UpdateInfo? {
-        val c = http.newBuilder().followRedirects(false).build()
-        c.newCall(Request.Builder().url("https://github.com/$REPO/releases/latest").build()).execute().use { r ->
-            val loc = r.header("Location") ?: error("Не удалось проверить обновления (код ${r.code})")
-            val tag = loc.substringAfterLast("/tag/", "").substringBefore('?')
-            if (!Regex("^v[0-9]+(\\.[0-9]+)*$").matches(tag)) error("Не удалось определить последнюю версию")
-            if (!isNewer(tag, BuildConfig.VERSION_NAME)) return null
-            return UpdateInfo(tag.removePrefix("v"), "", "https://github.com/$REPO/releases/download/$tag/BAG-$tag.apk", 0L)
+    /** Redirects are limited to GitHub HTTPS asset hosts; never forward credentials. */
+    private fun response(url: String): Response {
+        var next = url.toHttpUrl()
+        repeat(6) {
+            if (operation?.isCancelled == true) throw CancellationException()
+            check(allowed(next)) { "Недоверенный адрес обновления" }
+            val call = http.newCall(Request.Builder().url(next).header("Accept", "application/vnd.github+json").build())
+            activeCall = call
+            val r = call.execute()
+            if (!r.isRedirect) return r
+            r.use {
+                val location = it.header("Location") ?: error("Недействительное перенаправление")
+                next = next.resolve(location) ?: error("Недействительный адрес обновления")
+            }
         }
+        error("Слишком много перенаправлений")
     }
 
-    private fun fetchViaApi(): UpdateInfo? {
-        // /releases/latest может указывать на релиз Windows (win-v…), поэтому берём список и ищем свежий релиз Android (тег vX.Y.Z)
-        val req = Request.Builder().url("https://api.github.com/repos/$REPO/releases?per_page=30")
-            .header("Accept", "application/vnd.github+json").build()
-        http.newCall(req).execute().use { r ->
-            if (r.code == 404) error("Релизы не найдены")
-            if (r.code == 403 || r.code == 429) throw ApiLimited()
-            if (!r.isSuccessful) error("Сервер обновлений вернул ошибку ${r.code}")
-            val arr = org.json.JSONArray(r.body!!.string())
-            val tagRe = Regex("^v[0-9]+(\\.[0-9]+)*$")
-            var best: JSONObject? = null
-            for (i in 0 until arr.length()) {
-                val j = arr.getJSONObject(i)
-                val t = j.optString("tag_name")
-                if (j.optBoolean("draft") || !tagRe.matches(t)) continue
-                if (best == null || isNewer(t, best.getString("tag_name"))) best = j
+    private fun readLimited(url: String, max: Int): String = response(url).use { r ->
+        if (r.code in listOf(403, 429)) error("GitHub временно ограничил проверку. Попробуйте позже.")
+        check(r.isSuccessful) { "Сервер обновлений вернул ошибку ${r.code}" }
+        val body = checkNotNull(r.body)
+        check(body.contentLength() <= max) { "Слишком большой ответ сервера обновлений" }
+        val data = java.io.ByteArrayOutputStream()
+        body.byteStream().use { src ->
+            val buf = ByteArray(8192)
+            while (true) {
+                if (operation?.isCancelled == true) throw CancellationException()
+                val n = src.read(buf)
+                if (n < 0) break
+                check(data.size().toLong() + n <= max) { "Слишком большой ответ сервера обновлений" }
+                data.write(buf, 0, n)
             }
-            val j = best ?: error("Релизы Android не найдены")
-            val tag = j.getString("tag_name")
-            if (!isNewer(tag, BuildConfig.VERSION_NAME)) return null
-            val assets = j.getJSONArray("assets")
-            for (i in 0 until assets.length()) {
-                val a = assets.getJSONObject(i)
-                if (a.getString("name").endsWith(".apk")) {
-                    return UpdateInfo(tag.removePrefix("v"), j.optString("body").trim().take(600), a.getString("browser_download_url"), a.optLong("size"))
-                }
-            }
-            error("В релизе $tag нет APK-файла")
         }
+        data.toString(Charsets.UTF_8.name())
     }
 
-    /** Скачивает APK и передаёт его системному установщику. */
+    private fun fetchLatest(): UpdateInfo? {
+        // GitHub /latest is also used by Windows; select only stable Android releases and metadata.
+        // Bound the API scan to 500 releases. A GitHub outage is not a reason to skip verification.
+        val candidates = mutableListOf<UpdateMetadata.Candidate>()
+        for (page in 1..5) {
+            val arr = JSONArray(readLimited("https://api.github.com/repos/$REPO/releases?per_page=100&page=$page", 8 * 1024 * 1024))
+            candidates += UpdateMetadata.candidates(arr, BuildConfig.VERSION_NAME)
+            if (arr.length() < 100) break
+        }
+        if (candidates.isEmpty()) return null
+        val sorted = candidates.sortedWith { a, b ->
+            when { isNewer(a.tag, b.tag) -> -1; isNewer(b.tag, a.tag) -> 1; else -> 0 }
+        }
+        // The versionCode is authoritative for Android's installation policy.
+        // Inspect a bounded set of recent stable manifests; invalid metadata fails closed.
+        return sorted.take(20).map { candidate ->
+            val metadata = JSONObject(readLimited(candidate.meta, 32768))
+            UpdateMetadata.parse(candidate, metadata, BuildConfig.VERSION_CODE.toLong())
+        }.maxByOrNull { it.versionCode }
+    }
+
     fun install(info: UpdateInfo) {
-        if (busy) return
-        _state.value = UpdateState.Downloading(info, 0f)
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { download(info) } }
-            result.onSuccess { file ->
-                _state.value = UpdateState.Installing(info)
-                runCatching { withContext(Dispatchers.IO) { commit(file) } }
-                    .onFailure { _state.value = UpdateState.Error(it.message ?: "Не удалось начать установку") }
-            }.onFailure { _state.value = UpdateState.Error(it.message ?: "Не удалось скачать обновление") }
+        if (busy || (_state.value as? UpdateState.Available)?.info != info) return
+        if (!ctx.packageManager.canRequestPackageInstalls()) {
+            fail("Разрешите установку обновлений для BAG в настройках Android и повторите проверку.")
+            return
         }
+        _state.value = UpdateState.Downloading(info, 0f)
+        operation = null
+        operation = scope.launch {
+            var file: File? = null
+            try {
+                val downloaded = withContext(Dispatchers.IO) { download(info) }
+                file = downloaded
+                _state.value = UpdateState.Installing(info)
+                withContext(Dispatchers.IO) { commit(downloaded, info) }
+                if (_state.value is UpdateState.Installing) startWatchdog()
+            } catch (e: CancellationException) {
+                abandon()
+                _state.value = UpdateState.Idle
+                throw e
+            } catch (e: Exception) {
+                fail(e.message ?: "Не удалось загрузить или установить обновление")
+            } finally {
+                file?.delete()
+                cleanup()
+                activeCall = null
+            }
+        }
+    }
+
+    fun cancel() {
+        // During download, stop the transport and coroutine. Confirmation is controlled by Android.
+        if (_state.value is UpdateState.Downloading || _state.value is UpdateState.Checking) {
+            operation?.cancel()
+            activeCall?.cancel()
+        }
+    }
+
+    fun ownsSession(id: Int): Boolean = id >= 0 && prefs.getInt("session", -1) == id
+
+    fun receiveConfirmation(intent: Intent, foreground: Boolean) {
+        confirmation = intent
+        val current = _state.value as? UpdateState.Installing
+        if (current != null) _state.value = current.copy(confirmAvailable = true)
+        if (foreground) openConfirmation()
+    }
+
+    fun openConfirmation() {
+        val confirm = confirmation ?: return
+        runCatching { ctx.startActivity(Intent(confirm).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure {
+                // About screen retains its confirmation button; system restrictions are not bypassed.
+                val current = _state.value as? UpdateState.Installing
+                if (current != null) _state.value = current.copy(confirmAvailable = true)
+            }
+    }
+
+    fun installed() {
+        confirmation = null
+        clearSession()
+        watchdog?.cancel()
+        cleanup()
+        _state.value = UpdateState.UpToDate
     }
 
     fun fail(message: String?) {
-        _state.value = UpdateState.Error(message?.takeIf { it.isNotBlank() }
-            ?: "Установка не удалась. Если приложение было установлено из другого источника, удалите его и поставьте новую версию вручную.")
+        confirmation = null
+        watchdog?.cancel()
+        abandon()
+        cleanup()
+        _state.value = UpdateState.Error((message?.takeIf { it.isNotBlank() }?.take(400)
+            ?: "Установка не удалась. Повторите загрузку") + ". Не удаляйте BAG: это может привести к потере данных.")
     }
+
+    private fun abandon() {
+        val id = prefs.getInt("session", -1)
+        if (id >= 0) {
+            runCatching { installer.abandonSession(id) }
+            clearSession()
+        }
+    }
+
+    private fun clearSession() {
+        prefs.edit().remove("session").remove("sessionVersion").remove("sessionVersionCode")
+            .remove("sessionStarted").commit()
+    }
+
+    private fun cleanup() { dir.listFiles()?.forEach { it.delete() } }
 
     private fun download(info: UpdateInfo): File {
-        val dir = File(ctx.cacheDir, "update").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
-        val file = File(dir, "BAG-${info.version}.apk")
-        http.newCall(Request.Builder().url(info.apkUrl).build()).execute().use { r ->
-            if (!r.isSuccessful) error("Ошибка загрузки: ${r.code}")
-            val body = r.body!!
-            val total = body.contentLength().takeIf { it > 0 } ?: info.size.coerceAtLeast(1)
-            var sum = 0L; var last = -1
-            body.byteStream().use { input ->
-                file.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf); if (n < 0) break
-                        out.write(buf, 0, n); sum += n
-                        val p = (sum.toFloat() / total).coerceIn(0f, 1f)
-                        if ((p * 100).toInt() != last) { last = (p * 100).toInt(); _state.value = UpdateState.Downloading(info, p) }
+        check(info.size in 1..UpdateMetadata.APK_MAX) { "Недопустимый размер обновления" }
+        check(info.versionCode > BuildConfig.VERSION_CODE) { "Обновление не новее установленной версии" }
+        check(info.apkUrl == "https://github.com/$REPO/releases/download/v${info.version}/BAG-v${info.version}.apk") { "Недоверенный APK" }
+        check(dir.mkdirs() || dir.isDirectory) { "Не удалось подготовить папку обновления" }
+        cleanup()
+        check(StatFs(dir.absolutePath).availableBytes >= info.size * 2 + 32L * 1024 * 1024) { "Недостаточно свободного места" }
+        val file = File(dir, "verified.apk")
+        val digest = MessageDigest.getInstance("SHA-256")
+        try {
+            response(info.apkUrl).use { r ->
+                check(r.isSuccessful) { "Ошибка загрузки: ${r.code}" }
+                val body = checkNotNull(r.body)
+                check(body.contentLength() == -1L || body.contentLength() == info.size) { "Размер APK не совпадает" }
+                var sum = 0L; var last = -1
+                body.byteStream().use { input ->
+                    file.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            if (operation?.isCancelled == true) throw CancellationException()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            sum += n
+                            check(sum <= info.size) { "APK превышает заявленный размер" }
+                            digest.update(buf, 0, n)
+                            out.write(buf, 0, n)
+                            val p = sum.toFloat() / info.size
+                            if ((p * 100).toInt() != last) {
+                                last = (p * 100).toInt()
+                                _state.value = UpdateState.Downloading(info, p)
+                            }
+                        }
+                        out.fd.sync()
                     }
                 }
+                check(sum == info.size) { "APK загружен не полностью" }
             }
+            check(hex(digest.digest()) == info.sha256) { "Контрольная сумма APK не совпадает" }
+            verifyArchive(file, info)
+            return file
+        } catch (e: Exception) {
+            file.delete()
+            throw e
         }
-        return file
     }
 
-    private fun commit(file: File) {
-        val installer = ctx.packageManager.packageInstaller
+    @Suppress("DEPRECATION")
+    private fun signatures(info: PackageInfo): Set<String> =
+        (if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures)
+            ?.map { hex(MessageDigest.getInstance("SHA-256").digest(it.toByteArray())) }?.toSet().orEmpty()
+
+    @Suppress("DEPRECATION")
+    private fun verifyArchive(file: File, info: UpdateInfo) {
+        val pm = ctx.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, flags)
+            ?: error("Не удалось проверить APK")
+        val installed = pm.getPackageInfo(ctx.packageName, flags)
+        val code = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+        val expected = setOf(UpdateMetadata.CERT)
+        check(archive.packageName == ctx.packageName && archive.versionName == info.version && code == info.versionCode &&
+            code > BuildConfig.VERSION_CODE && signatures(archive) == expected && signatures(installed) == expected) {
+            "Пакет, версия или сертификат APK не совпадают с установленным BAG"
+        }
+        check((archive.applicationInfo?.flags ?: 0) and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) {
+            "Отладочная сборка не подходит для обновления"
+        }
+    }
+
+    private fun commit(file: File, info: UpdateInfo) {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        // Android 12+: обновление без подтверждения, если приложение само установлено этим же способом
-        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        params.setAppPackageName(ctx.packageName)
+        params.setSize(file.length())
+        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
         val id = installer.createSession(params)
+        if (!prefs.edit().putInt("session", id).putString("sessionVersion", info.version)
+                .putLong("sessionVersionCode", info.versionCode).putLong("sessionStarted", System.currentTimeMillis()).commit()) {
+            installer.abandonSession(id)
+            error("Не удалось сохранить состояние установки")
+        }
         installer.openSession(id).use { session ->
             file.inputStream().use { input ->
-                session.openWrite("bag", 0, file.length()).use { out -> input.copyTo(out); session.fsync(out) }
+                session.openWrite("bag.apk", 0, file.length()).use { out ->
+                    input.copyTo(out)
+                    session.fsync(out)
+                }
             }
-            val pending = PendingIntent.getBroadcast(
-                ctx, id, Intent(ctx, InstallReceiver::class.java).setPackage(ctx.packageName),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-            )
+            val pending = PendingIntent.getBroadcast(ctx, id,
+                Intent(ctx, InstallReceiver::class.java).setPackage(ctx.packageName)
+                    .setAction(InstallReceiver.ACTION_RESULT).putExtra(InstallReceiver.EXPECTED_SESSION, id),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
             session.commit(pending.intentSender)
         }
     }
 
     companion object {
-        const val REPO = "borizzzru-dot/BAG"
-
-        /** "v0.10.1" новее "0.9.0"? */
-        fun isNewer(remote: String, local: String): Boolean {
-            fun parts(v: String) = v.removePrefix("v").split('.', '-').map { it.toIntOrNull() ?: 0 }
-            val a = parts(remote); val b = parts(local)
-            for (i in 0 until maxOf(a.size, b.size)) {
-                val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
-                if (x != y) return x > y
-            }
-            return false
-        }
+        const val REPO = UpdateMetadata.REPO
+        fun isNewer(remote: String, local: String) = UpdateMetadata.isNewer(remote, local)
+        private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 }

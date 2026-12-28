@@ -21,6 +21,7 @@ object Notifier {
     const val ID_ONLINE = 7003
     const val ID_CALL = 7001
     const val ID_ONGOING = 7002
+    private const val ID_WAKE_PENDING = 7004
     const val EXTRA_CHAT = "chat"
     const val EXTRA_CALL_ACTION = "call_action"
 
@@ -34,9 +35,9 @@ object Notifier {
         nm.createNotificationChannel(NotificationChannel(CH_ONLINE, "Соединение в фоне", NotificationManager.IMPORTANCE_LOW))
     }
 
-    private fun allowed(ctx: Context) =
-        Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    private fun allowed(ctx: Context) = NotificationManagerCompat.from(ctx).areNotificationsEnabled() &&
+        (Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
     fun openIntent(ctx: Context, chat: String?, requestCode: Int = 0): PendingIntent {
         val i = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -77,6 +78,18 @@ object Notifier {
         .setContentIntent(openIntent(ctx, null, 5))
         .build()
 
+    /** Generic fallback only; the wake payload contains no conversation or call content. */
+    fun wakePending(ctx: Context) {
+        if (!allowed(ctx)) return
+        val n = NotificationCompat.Builder(ctx, CH_MESSAGES)
+            .setSmallIcon(R.drawable.ic_stat_bag)
+            .setContentTitle("BAG")
+            .setContentText("Откройте BAG для подключения и получения событий")
+            .setContentIntent(openIntent(ctx, null, 6)).setAutoCancel(true).setOnlyAlertOnce(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(ID_WAKE_PENDING, n) }
+    }
+
     fun incomingCall(ctx: Context, name: String, video: Boolean, group: Boolean = false) {
         if (!allowed(ctx)) return
         val n = NotificationCompat.Builder(ctx, CH_CALLS)
@@ -84,7 +97,13 @@ object Notifier {
             .setContentTitle(name).setContentText(if (group) (if (video) "Входящий групповой видеозвонок" else "Входящий групповой звонок") else if (video) "Входящий видеозвонок" else "Входящий звонок")
             .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true).setOnlyAlertOnce(true)
-            .setFullScreenIntent(openIntent(ctx, null, 4), true)
+            .apply {
+                // Android 14+ can prohibit full-screen intents independently of notification permission.
+                // An ordinary high-priority call notification remains the safe fallback.
+                val fullScreenAllowed = Build.VERSION.SDK_INT < 34 ||
+                    ctx.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
+                if (fullScreenAllowed) setFullScreenIntent(openIntent(ctx, null, 4), true)
+            }
             .setContentIntent(openIntent(ctx, null, 1))
             .build()
         runCatching { NotificationManagerCompat.from(ctx).notify(ID_CALL, n) }

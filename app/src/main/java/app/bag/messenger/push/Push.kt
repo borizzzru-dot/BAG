@@ -7,6 +7,10 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import app.bag.messenger.net.ConnState
+import app.bag.messenger.Notifier
 
 /** Токен FCM хранится локально и уходит серверу в приветствии (hello) и отдельным сообщением при смене. */
 object Push {
@@ -25,7 +29,8 @@ object Push {
     fun onToken(ctx: Context, t: String?) {
         if (t.isNullOrBlank() || t == token(ctx)) return
         save(ctx, t)
-        runCatching { (ctx.applicationContext as BagApp).repo.sendPushToken(t) }
+        val app = ctx.applicationContext as? BagApp ?: return
+        app.scope.launch { runCatching { app.repo.sendPushToken(t) } }
     }
 }
 
@@ -36,7 +41,18 @@ class BagMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         if (message.data["k"] != "wake") return
         val app = applicationContext as? BagApp ?: return
-        runCatching { ConnectionService.start(applicationContext) }
-        app.repo.connectIfReady()
+        app.scope.launch {
+            // Only high-priority FCM can justify starting a background foreground
+            // service on recent Android; Firebase may downgrade delivered priority.
+            if (message.priority == RemoteMessage.PRIORITY_HIGH || app.repo.state.value.settings.keepAlive) {
+                runCatching { ConnectionService.start(applicationContext) }
+            }
+            app.repo.connectIfReady()
+            delay(6000)
+            if (app.repo.connection.value != ConnState.ONLINE && !app.repo.appInForeground &&
+                app.repo.state.value.profile != null && app.repo.state.value.settings.notifyMessages) {
+                Notifier.wakePending(applicationContext)
+            }
+        }
     }
 }

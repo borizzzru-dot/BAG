@@ -42,13 +42,15 @@ import app.bag.messenger.ui.common.Avatar
 import app.bag.messenger.ui.common.ConfirmDialog
 import app.bag.messenger.ui.common.LocalRepo
 
-/** Состав группы: переименовать, добавить, убрать участника, выйти. Менять состав может любой участник. */
+/** Состав группы: переименовать, добавить, убрать участника, выйти. Новые группы управляются владельцем; история при выходе сохраняется. */
 @Composable
 fun GroupInfoSheet(gid: String, onDismiss: () -> Unit, onLeft: () -> Unit) {
     val repo = LocalRepo.current
     val state by repo.state.collectAsStateWithLifecycle()
     val chat = state.chats.find { it.id == gid }
     if (chat == null) { onDismiss(); return }
+    val departed = gid in state.departedGroups
+    val canManage = !departed && (chat.groupOwner.isBlank() || chat.groupOwner == repo.myId)
     var title by remember(chat.title) { mutableStateOf(chat.title) }
     var adding by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
@@ -58,9 +60,11 @@ fun GroupInfoSheet(gid: String, onDismiss: () -> Unit, onLeft: () -> Unit) {
         Column(Modifier.padding(bottom = 24.dp)) {
             Text("О группе", Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), style = MaterialTheme.typography.titleLarge)
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(title, { title = it.take(40) }, label = { Text("Название") }, singleLine = true, modifier = Modifier.weight(1f))
-                TextButton({ repo.renameGroup(gid, title) }, enabled = title.isNotBlank() && title.trim() != chat.title) { Text("Сохранить") }
+                OutlinedTextField(title, { title = it.take(40) }, label = { Text("Название") }, singleLine = true, enabled = canManage, modifier = Modifier.weight(1f))
+                TextButton({ repo.renameGroup(gid, title) }, enabled = canManage && title.isNotBlank() && title.trim() != chat.title) { Text("Сохранить") }
             }
+            if (departed) Text("Вы больше не участник этой группы. История доступна для чтения.", Modifier.padding(16.dp))
+            else if (!canManage) Text("Название и состав может изменить владелец группы.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
             Text("Участники: ${chat.members.size}", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp), style = MaterialTheme.typography.labelLarge)
             LazyColumn(Modifier.heightIn(max = 320.dp)) {
                 items(chat.members, key = { it }) { id ->
@@ -71,18 +75,18 @@ fun GroupInfoSheet(gid: String, onDismiss: () -> Unit, onLeft: () -> Unit) {
                             Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                             Text("@$id" + (chat.tags[id]?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (id != repo.myId) IconButton({ removing = id }) { Icon(Icons.Default.Close, "Убрать") }
+                        if (canManage && id != repo.myId) IconButton({ removing = id }) { Icon(Icons.Default.Close, "Убрать") }
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().clickable { tagging = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!departed) Row(Modifier.fillMaxWidth().clickable { tagging = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Edit, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(16.dp))
                 Text("Моя метка в группе" + (chat.tags[repo.myId.orEmpty()]?.let { ": $it" } ?: ""))
             }
-            Row(Modifier.fillMaxWidth().clickable { adding = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (canManage) Row(Modifier.fillMaxWidth().clickable { adding = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.PersonAdd, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(16.dp)); Text("Добавить участников")
             }
-            Row(Modifier.fillMaxWidth().clickable { confirmLeave = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!departed) Row(Modifier.fillMaxWidth().clickable { confirmLeave = true }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.ExitToApp, null, tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(16.dp)); Text("Выйти из группы", color = MaterialTheme.colorScheme.error)
             }
         }
@@ -122,6 +126,6 @@ fun GroupInfoSheet(gid: String, onDismiss: () -> Unit, onLeft: () -> Unit) {
         ConfirmDialog("Убрать участника?", "${repo.nameOf(id)} будет исключён(а) из группы.", "Убрать",
             { repo.removeGroupMember(gid, id); removing = null }, { removing = null })
     }
-    if (confirmLeave) ConfirmDialog("Выйти из группы?", "Чат будет удалён с ваших устройств, остальные получат уведомление.", "Выйти",
+    if (confirmLeave) ConfirmDialog("Выйти из группы?", "Вы больше не сможете отправлять сообщения в группу. Существующая переписка останется в архиве устройства.", "Выйти",
         { repo.leaveGroup(gid); confirmLeave = false; onDismiss(); onLeft() }, { confirmLeave = false })
 }

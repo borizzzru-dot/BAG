@@ -26,7 +26,7 @@ class QrLoginTest {
 
     @Test fun toleratesCaseSpacesDashesAndLocalServers() {
         assertEquals("I6L2EWYVHGV3J32HYM6S", parseQrLogin("  BAG://login?c=i6l2-ewyv-hgv3-j32h-ym6s&s=wss%3A%2F%2Fx.test  ")!!.code)
-        assertEquals("ws://127.0.0.1:19616", parseQrLogin("bag://login?c=I6L2EWYVHGV3J32HYM6S&s=ws%3A%2F%2F127.0.0.1%3A19616")!!.serverUrl)
+        assertNull(parseQrLogin("bag://login?c=I6L2EWYVHGV3J32HYM6S&s=ws%3A%2F%2F127.0.0.1%3A19616"))
         assertEquals("wss://x.test", parseQrLogin("bag://login?s=https%3A%2F%2Fx.test%2F&c=I6L2EWYVHGV3J32HYM6S")!!.serverUrl)
     }
 
@@ -45,6 +45,8 @@ class QrLoginTest {
         assertTrue(sameServer("wss://Bag.Example.com/", "https://bag.example.com"))
         assertTrue(sameServer("bag.example.com", "wss://bag.example.com"))
         assertFalse(sameServer("wss://bag.example.com", "wss://other.example.com"))
+        assertFalse(sameServer("wss://bag.example.com/Abc", "wss://bag.example.com/abc"))
+        assertFalse(sameServer("ws://bag.example.com", "ws://bag.example.com"))
     }
 
     @Test fun errorTextsAreHumanReadable() {

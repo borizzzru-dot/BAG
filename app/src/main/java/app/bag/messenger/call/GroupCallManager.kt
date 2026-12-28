@@ -1,5 +1,8 @@
 package app.bag.messenger.call
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjection
@@ -29,6 +32,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -92,7 +97,7 @@ private open class GSdp : SdpObserver {
     override fun onSetFailure(e: String?) {}
 }
 
-private suspend fun PeerConnection.makeOffer(iceRestart: Boolean = false): SessionDescription = suspendCancellableCoroutine { c ->
+internal suspend fun PeerConnection.makeOffer(iceRestart: Boolean = false): SessionDescription = suspendCancellableCoroutine { c ->
     val cs = MediaConstraints()
     if (iceRestart) cs.mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
     createOffer(object : GSdp() {
@@ -101,21 +106,21 @@ private suspend fun PeerConnection.makeOffer(iceRestart: Boolean = false): Sessi
     }, cs)
 }
 
-private suspend fun PeerConnection.makeAnswer(): SessionDescription = suspendCancellableCoroutine { c ->
+internal suspend fun PeerConnection.makeAnswer(): SessionDescription = suspendCancellableCoroutine { c ->
     createAnswer(object : GSdp() {
         override fun onCreateSuccess(d: SessionDescription) { c.resume(d) }
         override fun onCreateFailure(e: String?) { c.resumeWithException(IllegalStateException(e ?: "createAnswer")) }
     }, MediaConstraints())
 }
 
-private suspend fun PeerConnection.setLocal(d: SessionDescription) = suspendCancellableCoroutine<Unit> { c ->
+internal suspend fun PeerConnection.setLocal(d: SessionDescription) = suspendCancellableCoroutine<Unit> { c ->
     setLocalDescription(object : GSdp() {
         override fun onSetSuccess() { c.resume(Unit) }
         override fun onSetFailure(e: String?) { c.resumeWithException(IllegalStateException(e ?: "setLocal")) }
     }, d)
 }
 
-private suspend fun PeerConnection.setRemote(d: SessionDescription) = suspendCancellableCoroutine<Unit> { c ->
+internal suspend fun PeerConnection.setRemote(d: SessionDescription) = suspendCancellableCoroutine<Unit> { c ->
     setRemoteDescription(object : GSdp() {
         override fun onSetSuccess() { c.resume(Unit) }
         override fun onSetFailure(e: String?) { c.resumeWithException(IllegalStateException(e ?: "setRemote")) }
@@ -136,6 +141,10 @@ class GroupCallManager(
     private val scope: CoroutineScope,
     private val calls: CallManager,
 ) {
+    private val memberId = Regex("[a-z0-9_]{4,20}")
+    private val groupId = Regex("[A-Za-z0-9_-]{1,128}")
+    private val completed = LinkedHashMap<String, Long>()
+    private val inviteJobs = HashMap<String, Job>()
     private val _session = MutableStateFlow<GroupSession?>(null)
     val session: StateFlow<GroupSession?> = _session.asStateFlow()
     private val _localVideo = MutableStateFlow<VideoTrack?>(null)
@@ -154,12 +163,17 @@ class GroupCallManager(
         var startedAt: Long? = null
         var micOn = true
         var speakerOn = true
+        var speakerWanted: Boolean? = null
+        val earlyIce = HashMap<String, MutableList<IceCandidate>>()
+        val invitedEver = LinkedHashSet(members)
     }
 
     private class Leg(val id: Long, val peer: String, val pc: PeerConnection, val polite: Boolean) {
         val neg = Mutex()
         var remoteSet = false
         val iceQ = mutableListOf<IceCandidate>()
+        val outgoingIce = mutableListOf<IceCandidate>()
+        var localSdpSent = false
         var restarted = false
         var state = LegState.CONNECTING
         var remoteVideo: VideoTrack? = null
@@ -202,6 +216,11 @@ class GroupCallManager(
 
     private var ringtone: Ringtone? = null
     private var focusRequest: AudioFocusRequest? = null
+    private var focused = true
+    private var deviceCb: android.media.AudioDeviceCallback? = null
+    private var communicationListener: AudioManager.OnCommunicationDeviceChangedListener? = null
+    private var cameraRestart: Job? = null
+    private var captureEpoch = 0L
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     init {
@@ -210,6 +229,42 @@ class GroupCallManager(
     }
 
     private fun me() = repo.myId ?: ""
+    private fun cameraAllowed() = ContextCompat.checkSelfPermission(app, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    private fun micAllowed() = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun rememberRoom(gid: String) {
+        val now = System.currentTimeMillis()
+        completed.entries.removeAll { now - it.value > 3 * 60_000 }
+        completed[gid] = now
+        while (completed.size > 256) completed.remove(completed.keys.first())
+    }
+
+    private fun cancelInvite(cur: G, peer: String) {
+        cur.pending.remove(peer)
+        inviteJobs.remove(peer)?.cancel()
+        cur.earlyIce.remove(peer)
+    }
+
+    private fun checkEmpty(cur: G, note: String = "Никто не присоединился") {
+        if (g === cur && cur.phase == GPhase.ACTIVE && cur.pending.isEmpty() && legs.isEmpty()) leave(note)
+        else publish()
+    }
+
+    private fun armInvite(cur: G, peer: String, timeout: Long = RING_MS) {
+        inviteJobs.remove(peer)?.cancel()
+        cur.pending.add(peer)
+        inviteJobs[peer] = scope.launch {
+            delay(timeout)
+            if (g !== cur || peer !in cur.pending) return@launch
+            inviteJobs.remove(peer)
+            cur.pending.remove(peer)
+            cur.earlyIce.remove(peer)
+            cur.members.remove(peer)
+            repo.sendCall(JSONObject().put("type", "call-end").put("to", peer).put("gid", cur.gid))
+            notice("Нет ответа: " + repo.nameOf(peer))
+            checkEmpty(cur)
+        }
+    }
     private fun notice(t: String) { _notices.tryEmit(t) }
     private fun newGid(): String {
         val b = ByteArray(9).also { SecureRandom().nextBytes(it) }
@@ -239,32 +294,39 @@ class GroupCallManager(
     fun start(ids: List<String>, video: Boolean) {
         if (g != null || calls.session.value != null) { notice("Уже идёт звонок"); return }
         if (!repo.state.value.settings.webrtcCalls) { notice("Звонки по WebRTC отключены в настройках"); return }
-        val list = ids.map { it.trim() }.filter { it.isNotEmpty() && it != me() }.distinct().take(GROUP_MAX - 1)
+        val list = ids.map { it.trim() }.filter { memberId.matches(it) && it != me() }.distinct().take(GROUP_MAX - 1)
         if (list.isEmpty()) { notice("Выберите участников"); return }
         val cur = G(newGid(), false, me(), video, GPhase.ACTIVE, LinkedHashSet(list), LinkedHashSet(list))
         g = cur
-        if (!openLocalMedia(video)) { g = null; releaseMedia(); notice("Не удалось включить микрофон"); return }
-        CallService.start(app, video)
+        val cam = video && repo.state.value.settings.vidStartCam && cameraAllowed()
+        if (!micAllowed() || CallService.start(app, cam).isFailure || !openLocalMedia(cam)) {
+            teardown(); notice("Не удалось запустить звонок: проверьте доступ к микрофону"); return
+        }
         prepareAudio()
         publish()
         val room = JSONArray(listOf(me()) + list)
         var sent = 0
         for (id in list) {
-            if (repo.sendCall(JSONObject().put("type", "call-offer").put("to", id).put("gid", cur.gid).put("g", "inv").put("members", room).put("video", video))) sent++
+            if (repo.sendCall(JSONObject().put("type", "call-offer").put("to", id).put("gid", cur.gid).put("g", "inv").put("members", room).put("video", video))) {
+                sent++; armInvite(cur, id)
+            } else cur.pending.remove(id)
         }
         if (sent == 0) { teardown(); notice("Нет соединения с сервером"); return }
-        ringJob?.cancel()
-        ringJob = scope.launch { delay(RING_MS); if (g === cur && legs.isEmpty()) leave("Никто не ответил") }
+        publish()
     }
 
     /** Пригласить ещё одного человека в идущий звонок. */
     fun invite(id: String): Boolean {
         val cur = g ?: return false
-        if (cur.phase != GPhase.ACTIVE || cur.members.size + 1 >= GROUP_MAX || id in cur.members || id == me()) return false
-        cur.members.add(id); cur.pending.add(id)
+        if (cur.phase != GPhase.ACTIVE || cur.members.size + 1 >= GROUP_MAX || !memberId.matches(id) || id in cur.members || id == me()) return false
+        cur.members.add(id)
+        cur.invitedEver.add(id)
         val room = JSONArray(listOf(me()) + cur.members.toList())
         for (peer in legs.keys) repo.sendCall(JSONObject().put("type", "call-sdp").put("to", peer).put("gid", cur.gid).put("g", "add").put("who", JSONArray(listOf(id))))
-        repo.sendCall(JSONObject().put("type", "call-offer").put("to", id).put("gid", cur.gid).put("g", "inv").put("members", room).put("video", cur.video))
+        if (!repo.sendCall(JSONObject().put("type", "call-offer").put("to", id).put("gid", cur.gid).put("g", "inv").put("members", room).put("video", cur.video))) {
+            cur.members.remove(id); return false
+        }
+        armInvite(cur, id)
         publish()
         return true
     }
@@ -273,14 +335,17 @@ class GroupCallManager(
         val cur = g ?: return
         if (cur.phase != GPhase.RINGING) return
         stopRingtone(); Notifier.cancelIncomingCall(app); ringJob?.cancel()
-        if (!openLocalMedia(cur.video && withCam)) { notice("Не удалось включить микрофон"); decline(); return }
+        val cam = cur.video && withCam && repo.state.value.settings.vidStartCam && cameraAllowed()
+        if (!micAllowed() || CallService.start(app, cam).isFailure || !openLocalMedia(cam)) {
+            notice("Не удалось запустить звонок: проверьте доступ к микрофону"); decline(); return
+        }
         cur.phase = GPhase.ACTIVE
         repo.sendCall(JSONObject().put("type", "call-taken").put("to", me()).put("gid", cur.gid).put("peer", cur.from))
-        for (id in cur.members) if (id != me()) repo.sendCall(JSONObject().put("type", "call-sdp").put("to", id).put("gid", cur.gid).put("g", "join"))
-        CallService.start(app, cur.video)
+        for (id in cur.members) if (id != me()) {
+            if (repo.sendCall(JSONObject().put("type", "call-sdp").put("to", id).put("gid", cur.gid).put("g", "join"))) armInvite(cur, id, CONNECT_MS)
+        }
         prepareAudio()
-        publish()
-        ringJob = scope.launch { delay(CONNECT_MS); if (g === cur && legs.isEmpty()) leave("Никого нет в звонке") }
+        checkEmpty(cur, "Никого нет в звонке")
     }
 
     fun decline() {
@@ -296,7 +361,7 @@ class GroupCallManager(
     fun leave(note: String? = null) {
         val cur = g ?: return
         if (cur.phase == GPhase.RINGING) { decline(); return }
-        for (id in (legs.keys + cur.pending).toSet()) repo.sendCall(JSONObject().put("type", "call-end").put("to", id).put("gid", cur.gid))
+        for (id in (legs.keys + cur.pending + cur.members).toSet()) repo.sendCall(JSONObject().put("type", "call-end").put("to", id).put("gid", cur.gid))
         // исходящий звонок, на который никто не ответил, записывается как «нет ответа»
         logCall(cur, if (!cur.incoming && cur.startedAt == null) CallResult.MISSED else CallResult.DONE)
         teardown()
@@ -306,14 +371,19 @@ class GroupCallManager(
     fun toggleMic() {
         val cur = g ?: return
         cur.micOn = !cur.micOn
-        audioTrack?.setEnabled(cur.micOn)
+        audioTrack?.setEnabled(cur.micOn && focused)
         publish()
     }
 
     fun toggleCamera() {
         val cur = g ?: return
         if (cur.phase != GPhase.ACTIVE) return
-        if (videoTrack != null) stopCamera() else startCamera()
+        if (videoTrack != null) {
+            stopCamera()
+            CallService.start(app, false, share = screenTrack != null)
+        } else if (!cameraAllowed() || CallService.start(app, true, share = screenTrack != null).isFailure) {
+            notice("Нет доступа к камере")
+        } else runCatching { startCamera() }.onFailure { stopCamera(); notice("Камера недоступна") }
         publish()
     }
 
@@ -342,8 +412,23 @@ class GroupCallManager(
         if (cur.phase != GPhase.ACTIVE || screenTrack != null || pendingShare != null) return
         pendingShare = resultCode to data
         // MediaProjection можно получить только из сервиса переднего плана нужного типа: ждём, пока он поднимется
-        CallService.start(app, cur.video, share = true)
-        scope.launch { delay(3000); if (pendingShare != null) onShareServiceReady() }
+        if (CallService.start(app, videoTrack != null, share = true).isFailure) {
+            onShareServiceFailed(); return
+        }
+        val request = pendingShare
+        scope.launch { delay(3000); if (pendingShare === request) onShareServiceFailed() }
+    }
+
+    fun onForegroundServiceFailed() {
+        val cur = g ?: return
+        if (cur.phase == GPhase.ACTIVE) leave("Не удалось запустить службу звонка: проверьте разрешения")
+    }
+
+    fun onShareServiceFailed() {
+        if (pendingShare == null) return
+        pendingShare = null
+        notice("Не удалось запустить службу показа экрана")
+        if (g != null) CallService.start(app, videoTrack != null)
     }
 
     fun onShareServiceReady() {
@@ -390,14 +475,14 @@ class GroupCallManager(
         val cur = g
         if (cur != null) {
             for (peer in legs.keys) sendShare(peer, false)
-            if (refreshService) CallService.start(app, cur.video)   // тип сервиса снова без mediaProjection
+            if (refreshService) CallService.start(app, videoTrack != null)   // тип сервиса снова без mediaProjection
             publish()
         }
     }
 
     fun toggleSpeaker() {
         val cur = g ?: return
-        cur.speakerOn = !cur.speakerOn
+        cur.speakerWanted = !cur.speakerOn
         applyRoute()
         publish()
     }
@@ -417,29 +502,35 @@ class GroupCallManager(
         }.getOrDefault(false)
     }
 
-    private val camEvents = object : CameraVideoCapturer.CameraEventsHandler {
-        override fun onCameraError(e: String?) { scope.launch { delay(500); restartCapture() } }
-        override fun onCameraDisconnected() { scope.launch { delay(500); restartCapture() } }
-        override fun onCameraFreezed(e: String?) { scope.launch { restartCapture() } }
+    private fun camEvents(epoch: Long) = object : CameraVideoCapturer.CameraEventsHandler {
+        private fun failed() { scope.launch {
+            if (epoch != captureEpoch || g == null || capturer == null) return@launch
+            stopCamera()
+            CallService.start(app, false, share = screenTrack != null)
+            publish(); notice("Камера недоступна")
+        } }
+        override fun onCameraError(e: String?) { failed() }
+        override fun onCameraDisconnected() { failed() }
+        override fun onCameraFreezed(e: String?) { failed() }
         override fun onCameraOpening(name: String?) {}
         override fun onFirstFrameAvailable() {}
         override fun onCameraClosed() {}
     }
 
-    private fun createCapturer(): CameraVideoCapturer? {
+    private fun createCapturer(epoch: Long): CameraVideoCapturer? {
         val en = Camera2Enumerator(app)
         val wantBack = repo.state.value.settings.vidFacing == "back"
         val name = en.deviceNames.firstOrNull { if (wantBack) en.isBackFacing(it) else en.isFrontFacing(it) }
             ?: en.deviceNames.firstOrNull() ?: return null
         _front.value = en.isFrontFacing(name)
-        return en.createCapturer(name, camEvents)
+        return en.createCapturer(name, camEvents(epoch))
     }
 
     // В группе исходящее видео уходит каждому участнику отдельно, поэтому оно скромнее, чем в обычном звонке
     private fun startCamera() {
-        if (videoTrack != null) return
+        if (videoTrack != null || !cameraAllowed()) return
         val f = calls.sharedFactory()
-        val cap = createCapturer() ?: run { notice("Камера недоступна"); return }
+        val cap = createCapturer(++captureEpoch) ?: run { notice("Камера недоступна"); return }
         capturer = cap
         surfaceHelper = SurfaceTextureHelper.create("bag-gcapture", calls.eglBase.eglBaseContext)
         val src = f.createVideoSource(cap.isScreencast)
@@ -455,6 +546,8 @@ class GroupCallManager(
     }
 
     private fun stopCamera() {
+        captureEpoch++
+        cameraRestart?.cancel(); cameraRestart = null
         if (screenTrack == null) for (leg in legs.values) runCatching { leg.videoTx?.sender?.setTrack(null, false) }
         runCatching { capturer?.stopCapture() }
         runCatching { capturer?.dispose() }
@@ -467,8 +560,15 @@ class GroupCallManager(
 
     private fun restartCapture() {
         val cap = capturer ?: return
+        cameraRestart?.cancel()
+        val epoch = captureEpoch
         runCatching { cap.stopCapture() }
-        scope.launch { delay(250); runCatching { if (videoTrack != null && capturer === cap) cap.startCapture(640, 360, 24) } }
+        cameraRestart = scope.launch {
+            delay(250)
+            if (g != null && epoch == captureEpoch && videoTrack != null && capturer === cap && cameraAllowed()) {
+                runCatching { cap.startCapture(640, 360, 24) }.onFailure { stopCamera(); publish(); notice("Камера недоступна") }
+            }
+        }
     }
 
     private fun tuneSenders(leg: Leg) {
@@ -520,14 +620,17 @@ class GroupCallManager(
         val id = ++legSeq
         val obs = object : PeerConnection.Observer {
             override fun onIceCandidate(c: IceCandidate) {
-                repo.sendCall(
-                    JSONObject().put("type", "ice").put("to", peer).put("gid", cur.gid).put("sdpMid", c.sdpMid)
-                        .put("sdpMLineIndex", c.sdpMLineIndex).put("candidate", c.sdp)
-                )
+                scope.launch {
+                    val leg = legs[peer]?.takeIf { it.id == id } ?: return@launch
+                    if (g !== cur) return@launch
+                    if (leg.localSdpSent) sendIce(cur.gid, peer, c)
+                    else if (leg.outgoingIce.size < 256) leg.outgoingIce.add(c)
+                }
             }
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) { scope.launch { onIce(peer, id, state) } }
             override fun onTrack(t: RtpTransceiver) {
                 val tr = t.receiver.track()
+                if (tr is AudioTrack) scope.launch { if (g === cur && legs[peer]?.id == id) tr.setEnabled(focused) }
                 if (tr is VideoTrack) scope.launch { legs[peer]?.takeIf { it.id == id }?.let { it.remoteVideo = tr; publish() } }
             }
             override fun onRenegotiationNeeded() { scope.launch { legs[peer]?.takeIf { it.id == id }?.let { negotiate(it) } } }
@@ -543,6 +646,8 @@ class GroupCallManager(
         val pc = f.createPeerConnection(rtcConfig(), obs) ?: return null
         val leg = Leg(id, peer, pc, polite = me() > peer)
         legs[peer] = leg
+        cur.earlyIce.remove(peer)?.let { leg.iceQ.addAll(it) }
+        cancelInvite(cur, peer)
         leg.timer = scope.launch {
             delay(CONNECT_MS + 15_000)
             if (legs[peer]?.id == id && legs[peer]?.state != LegState.CONNECTED) { notice("Не удалось соединиться с ${repo.nameOf(peer)}"); dropLeg(peer) }
@@ -553,7 +658,7 @@ class GroupCallManager(
 
     /** Мы уже в комнате, а собеседник сообщил «я вошёл»: создаём соединение и предлагаем SDP первыми. */
     private fun ensureLegAsOfferer(peer: String) {
-        legs[peer]?.let { dropLeg(peer, quiet = true) }
+        if (legs.containsKey(peer)) return // duplicate join is idempotent
         val leg = makeLeg(peer) ?: return
         val init = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
         // добавление трансиверов запускает onRenegotiationNeeded → negotiate → offer
@@ -574,24 +679,34 @@ class GroupCallManager(
                     val offer = leg.pc.makeOffer(iceRestart)
                     if (leg.pc.signalingState() != PeerConnection.SignalingState.STABLE) return@withLock   // чужое предложение успело раньше
                     leg.pc.setLocal(offer)
-                    sendSdp(leg.peer, cur.gid, offer)
+                    if (g !== cur || legs[leg.peer] !== leg) return@withLock
+                    sendSdp(leg, cur.gid, offer)
                 } catch (e: Exception) { /* согласование повторится при следующем событии */ }
             }
         }
     }
 
-    private fun sendSdp(to: String, gid: String, d: SessionDescription) {
-        repo.sendCall(
-            JSONObject().put("type", "call-sdp").put("to", to).put("gid", gid).put("g", "sdp")
+    private fun sendIce(gid: String, peer: String, c: IceCandidate) {
+        repo.sendCall(JSONObject().put("type", "ice").put("to", peer).put("gid", gid).put("sdpMid", c.sdpMid)
+            .put("sdpMLineIndex", c.sdpMLineIndex).put("candidate", c.sdp))
+    }
+
+    private fun sendSdp(leg: Leg, gid: String, d: SessionDescription) {
+        if (repo.sendCall(
+            JSONObject().put("type", "call-sdp").put("to", leg.peer).put("gid", gid).put("g", "sdp")
                 .put("d", JSONObject().put("type", d.type.canonicalForm()).put("sdp", d.description))
-        )
+        )) {
+            leg.localSdpSent = true
+            leg.outgoingIce.forEach { sendIce(gid, leg.peer, it) }
+            leg.outgoingIce.clear()
+        } else notice("Нет соединения для согласования звонка")
     }
 
     private suspend fun onDescription(from: String, m: JSONObject) {
         val d = m.optJSONObject("d") ?: return
         val type = d.optString("type")
         val sdp = d.optString("sdp")
-        if (sdp.isEmpty() || (type != "offer" && type != "answer")) return
+        if (sdp.isEmpty() || sdp.length > 262144 || (type != "offer" && type != "answer")) return
         var leg = legs[from]
         if (leg == null) {
             if (type != "offer") return
@@ -602,19 +717,23 @@ class GroupCallManager(
             val cur = g ?: return
             if (legs[from] !== lg) return
             val pc = lg.pc
+            if (type == "answer" && pc.signalingState() != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) return
             val collision = type == "offer" && pc.signalingState() != PeerConnection.SignalingState.STABLE
             if (!lg.polite && collision) return                       // невежливая сторона игнорирует встречное предложение
             try {
                 if (collision) pc.setLocal(SessionDescription(SessionDescription.Type.ROLLBACK, ""))   // вежливая уступает
                 pc.setRemote(SessionDescription(if (type == "offer") SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER, sdp))
+                if (g !== cur || legs[from] !== lg) return
                 lg.remoteSet = true
                 for (c in lg.iceQ.toList()) runCatching { pc.addIceCandidate(c) }
                 lg.iceQ.clear()
                 if (type == "offer") {
                     attachLocalToAnswerer(lg)
                     val ans = pc.makeAnswer()
+                    if (g !== cur || legs[from] !== lg) return
                     pc.setLocal(ans)
-                    sendSdp(from, cur.gid, ans)
+                    if (g !== cur || legs[from] !== lg) return
+                    sendSdp(lg, cur.gid, ans)
                 }
             } catch (e: Exception) { /* неудачное согласование: соединение либо восстановится, либо будет закрыто по таймеру */ }
         }
@@ -643,7 +762,7 @@ class GroupCallManager(
                 leg.timer?.cancel(); leg.weakJob?.cancel()
                 leg.state = LegState.CONNECTED
                 if (cur.startedAt == null) { cur.startedAt = System.currentTimeMillis(); applyRoute() }
-                cur.pending.remove(peer)
+                cancelInvite(cur, peer)
                 if (screenTrack != null) sendShare(peer, true)   // присоединившийся позже должен узнать, что идёт показ экрана
                 publish()
             }
@@ -671,7 +790,7 @@ class GroupCallManager(
         if (quiet) return
         publish()
         val cur = g ?: return
-        if (cur.phase == GPhase.ACTIVE && legs.isEmpty() && cur.pending.isEmpty() && cur.startedAt != null) leave("Все участники вышли")
+        checkEmpty(cur, if (cur.startedAt != null) "Все участники вышли" else "Никто не присоединился")
     }
 
     /** Раз в 2 секунды смотрим, идут ли кадры от собеседника: если нет (камеру выключили), показываем аватар, а не застывший кадр. */
@@ -711,62 +830,95 @@ class GroupCallManager(
         if (type == "call-offer" && m.optString("g") == "inv") { onInvite(m); return }
         if (type == "call-taken" && from == me()) {
             val c = g
-            if (c != null && c.gid == gid && c.phase == GPhase.RINGING) { stopRingtone(); Notifier.cancelIncomingCall(app); ringJob?.cancel(); teardown() }
+            if (c != null && c.gid == gid && c.from == m.optString("peer") && c.phase == GPhase.RINGING) teardown()
             return
         }
         val cur = g ?: return
         if (gid != cur.gid) return
+        if (type == "undelivered") {
+            val target = m.optString("to")
+            if (target in cur.pending) {
+                cancelInvite(cur, target)
+                cur.members.remove(target)
+                notice(repo.nameOf(target) + " недоступен")
+                checkEmpty(cur)
+            }
+            return
+        }
+        // All room updates, including add/end/reject, must originate from a member.
+        if (from !in cur.members) return
         when (type) {
             "call-reject" -> {
-                cur.pending.remove(from)
+                if (from !in cur.pending) return
+                cancelInvite(cur, from)
+                cur.members.remove(from)
                 notice(repo.nameOf(from) + if (m.optString("reason") == "busy") " занят" else " отклонил(а) звонок")
-                publish()
-                if (cur.phase == GPhase.ACTIVE && legs.isEmpty() && cur.pending.isEmpty()) leave("Никто не присоединился")
+                checkEmpty(cur)
             }
             "call-end" -> {
-                cur.pending.remove(from)
-                if (legs.containsKey(from)) { notice(repo.nameOf(from) + " вышел(а) из звонка"); dropLeg(from) } else publish()
+                if (cur.phase == GPhase.RINGING && from == cur.from) {
+                    logCall(cur, CallResult.MISSED)
+                    teardown()
+                    return
+                }
+                cancelInvite(cur, from)
+                // Reject subsequent stale join/SDP from a departed participant until invited again.
+                cur.members.remove(from)
+                if (legs.containsKey(from)) { notice(repo.nameOf(from) + " вышел(а) из звонка"); dropLeg(from) }
+                else checkEmpty(cur)
             }
             "ice" -> {
-                val leg = legs[from] ?: return
-                val c = IceCandidate(m.optString("sdpMid"), m.optInt("sdpMLineIndex"), m.optString("candidate"))
-                if (!leg.remoteSet) leg.iceQ.add(c) else runCatching { leg.pc.addIceCandidate(c) }
+                val candidate = m.optString("candidate").takeIf { it.isNotEmpty() && it.length <= 8192 } ?: return
+                val index = m.optInt("sdpMLineIndex", -1)
+                if (index < 0) return
+                val c = IceCandidate(m.optString("sdpMid"), index, candidate)
+                val leg = legs[from]
+                if (leg == null) {
+                    val q = cur.earlyIce.getOrPut(from) { mutableListOf() }
+                    if (q.size < 128) q.add(c)
+                } else if (!leg.remoteSet) {
+                    if (leg.iceQ.size < 256) leg.iceQ.add(c)
+                } else runCatching { leg.pc.addIceCandidate(c) }
             }
             "call-sdp" -> onGroupSdp(cur, from, m)
         }
     }
 
     private suspend fun onGroupSdp(cur: G, from: String, m: JSONObject) {
-        if (cur.phase != GPhase.ACTIVE) return
+        if (cur.phase != GPhase.ACTIVE || from !in cur.members) return
         when (m.optString("g")) {
             "add" -> {
-                val who = m.optJSONArray("who")
-                if (who != null) for (i in 0 until who.length()) who.getString(i).takeIf { it != me() }?.let { cur.members.add(it) }
+                // Invited (not yet joined) users cannot expand the room.
+                if (legs[from] == null) return
+                val who = m.optJSONArray("who") ?: return
+                if (who.length() > GROUP_MAX - 1) return
+                val ids = (0 until who.length()).map { who.optString(it) }.distinct()
+                if (ids.any { !memberId.matches(it) }) return
+                val added = ids.filter { it != me() && it !in cur.members }
+                if (cur.members.size + 1 + added.size > GROUP_MAX) return
+                for (id in added) { cur.members.add(id); cur.invitedEver.add(id); armInvite(cur, id) }
                 publish()
             }
-            else -> {
-                if (from !in cur.members) return
-                when (m.optString("g")) {
-                    "join" -> { cur.pending.remove(from); ringJob?.cancel(); ensureLegAsOfferer(from); publish() }
-                    "share" -> { legs[from]?.let { it.sharing = m.optBoolean("on"); publish() } }
-                    "sdp" -> onDescription(from, m)
-                }
-            }
+            "join" -> { if (from in cur.pending || legs.containsKey(from)) ensureLegAsOfferer(from); publish() }
+            "share" -> { legs[from]?.let { it.sharing = m.optBoolean("on"); publish() } }
+            "sdp" -> onDescription(from, m)
         }
     }
 
     private fun onInvite(m: JSONObject) {
         val from = m.optString("from")
         val gid = m.optString("gid")
-        if (gid.isEmpty()) return
+        if (!groupId.matches(gid) || !memberId.matches(from) || from == me() || gid in completed) return
         fun reject(reason: String) { repo.sendCall(JSONObject().put("type", "call-reject").put("to", from).put("gid", gid).put("reason", reason)) }
         val cur = g
         if (cur != null) { if (cur.gid != gid && repo.devices.value.size <= 1) reject("busy"); return }
         if (calls.session.value != null) { if (repo.devices.value.size <= 1) reject("busy"); return }
         if (!repo.state.value.settings.webrtcCalls) { if (repo.devices.value.size <= 1) reject("disabled"); return }
-        val members = LinkedHashSet<String>()
-        m.optJSONArray("members")?.let { arr -> for (i in 0 until arr.length()) arr.getString(i).takeIf { it != me() }?.let { members.add(it) } }
-        members.add(from)
+        val arr = m.optJSONArray("members") ?: return
+        if (arr.length() !in 2..GROUP_MAX) return
+        val ids = (0 until arr.length()).map { arr.optString(it) }
+        if (ids.any { !memberId.matches(it) } || from !in ids || me() !in ids || ids.distinct().size != ids.size) return
+        val members = LinkedHashSet(ids.filter { it != me() })
         val video = m.optBoolean("video")
         val c = G(gid, true, from, video, GPhase.RINGING, members, LinkedHashSet())
         g = c
@@ -787,14 +939,16 @@ class GroupCallManager(
         val dur = c.startedAt?.let { ((System.currentTimeMillis() - it) / 1000).toInt() } ?: 0
         // в журнале групповой звонок записывается на групповой чат (имя и аватар группы, по нажатию — повторный звонок всем);
         // если подходящего чата нет, то на того, кто начал звонок (для исходящего — на первого приглашённого)
-        val set = c.members.toSet() + me()
+        val set = c.invitedEver.toSet() + me()
         val chatId = repo.state.value.chats.firstOrNull { it.isGroup && it.members.toSet() == set }?.id
-        val peer = chatId ?: if (c.incoming) c.from else c.members.firstOrNull { it != me() } ?: return
+        val peer = chatId ?: if (c.incoming) c.from else c.invitedEver.firstOrNull { it != me() } ?: return
         repo.addCallLog(CallLog(peer, c.incoming, c.video, result, System.currentTimeMillis(), dur))
     }
 
     private fun teardown() {
+        g?.let { rememberRoom(it.gid) }
         ringJob?.cancel(); statsJob?.cancel(); statsJob = null
+        inviteJobs.values.forEach { it.cancel() }; inviteJobs.clear()
         stopRingtone(); Notifier.cancelIncomingCall(app)
         for (peer in legs.keys.toList()) dropLeg(peer, quiet = true)
         _quality.value = emptyMap()
@@ -815,16 +969,43 @@ class GroupCallManager(
 
     @Suppress("DEPRECATION")
     private fun prepareAudio() {
+        val cur = g ?: return
+        focused = true
         runCatching {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .build()
+                .setOnAudioFocusChangeListener({ change ->
+                    if (g === cur) onFocusChanged(change == AudioManager.AUDIOFOCUS_GAIN)
+                }, Handler(Looper.getMainLooper())).build()
             focusRequest = req
-            audioManager.requestAudioFocus(req)
+            if (audioManager.requestAudioFocus(req) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                onFocusChanged(false)
+                notice("Звуковой канал занят другим приложением")
+            }
         }
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        g?.speakerOn = true
+        cur.speakerWanted = null
         applyRoute()
+        val cb = object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { if (g === cur) { applyRoute(); publish() } }
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { if (g === cur) { applyRoute(); publish() } }
+        }
+        deviceCb = cb
+        runCatching { audioManager.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper())) }
+        if (android.os.Build.VERSION.SDK_INT >= 31) runCatching {
+            val listener = AudioManager.OnCommunicationDeviceChangedListener {
+                if (g === cur) { refreshActualRoute(); publish() }
+            }
+            communicationListener = listener
+            audioManager.addOnCommunicationDeviceChangedListener(java.util.concurrent.Executor { Handler(Looper.getMainLooper()).post(it) }, listener)
+        }
+    }
+
+    private fun onFocusChanged(gain: Boolean) {
+        focused = gain
+        val cur = g ?: return
+        audioTrack?.setEnabled(cur.micOn && gain)
+        for (leg in legs.values) leg.pc.receivers.forEach { (it.track() as? AudioTrack)?.setEnabled(gain) }
     }
 
     /** Гарнитура (Bluetooth или проводная) важнее; иначе громкая связь или разговорный динамик. */
@@ -838,13 +1019,24 @@ class GroupCallManager(
                     it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_HEARING_AID
                 }
                 val wired = list.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
-                val target = bt ?: wired
-                    ?: if (cur.speakerOn) list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                val target = if (cur.speakerWanted == true) list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    else bt ?: wired ?: if (cur.speakerWanted != false) list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     else list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
                 if (target != null) audioManager.setCommunicationDevice(target) else audioManager.clearCommunicationDevice()
             } else {
-                audioManager.isSpeakerphoneOn = cur.speakerOn
+                audioManager.isSpeakerphoneOn = cur.speakerWanted ?: !audioManager.isWiredHeadsetOn
             }
+        }
+        refreshActualRoute()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun refreshActualRoute() {
+        val cur = g ?: return
+        runCatching {
+            cur.speakerOn = if (android.os.Build.VERSION.SDK_INT >= 31)
+                audioManager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            else audioManager.isSpeakerphoneOn
         }
     }
 
@@ -852,6 +1044,11 @@ class GroupCallManager(
     private fun restoreAudio() {
         runCatching { focusRequest?.let { audioManager.abandonAudioFocusRequest(it) } }
         focusRequest = null
+        runCatching { deviceCb?.let { audioManager.unregisterAudioDeviceCallback(it) } }
+        deviceCb = null
+        if (android.os.Build.VERSION.SDK_INT >= 31) runCatching { communicationListener?.let { audioManager.removeOnCommunicationDeviceChangedListener(it) } }
+        communicationListener = null
+        focused = true
         runCatching { if (android.os.Build.VERSION.SDK_INT >= 31) audioManager.clearCommunicationDevice() }
         audioManager.isSpeakerphoneOn = false
         audioManager.mode = AudioManager.MODE_NORMAL

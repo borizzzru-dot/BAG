@@ -7,19 +7,30 @@ import android.content.pm.PackageInstaller
 import android.os.Build
 import app.bag.messenger.BagApp
 
-/** Получает результат установки от системы; при необходимости показывает окно подтверждения. */
+/** Installation permission and final confirmation are handled by Android, never bypassed. */
 class InstallReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)) {
+        if (intent.action != ACTION_RESULT) return
+        val app = ctx.applicationContext as? BagApp ?: return
+        val updater = app.updater
+        val id = intent.getIntExtra(EXPECTED_SESSION, -1)
+        if (!updater.ownsSession(id) || intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, id) != id) return
+        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirm: Intent? = if (Build.VERSION.SDK_INT >= 33)
                     intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                 else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_INTENT)
-                confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (confirm != null) ctx.startActivity(confirm)
+                if (confirm == null) updater.fail("Android не предоставил окно установки")
+                else updater.receiveConfirmation(confirm, app.repo.appInForeground)
             }
-            PackageInstaller.STATUS_SUCCESS -> {}
-            else -> (ctx.applicationContext as BagApp).updater.fail(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
+            PackageInstaller.STATUS_SUCCESS -> updater.installed()
+            PackageInstaller.STATUS_FAILURE_ABORTED -> updater.fail("Установка отменена")
+            else -> updater.fail(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
         }
+    }
+
+    companion object {
+        const val ACTION_RESULT = "app.bag.messenger.UPDATE_RESULT"
+        const val EXPECTED_SESSION = "expected_session"
     }
 }

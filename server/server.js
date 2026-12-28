@@ -19,6 +19,19 @@ const { WebSocketServer } = require('ws');
 const PORT = Number(process.env.PORT || 8080);
 const USERS_FILE = process.env.USERS_FILE || path.join(__dirname, 'users.json');
 const ID_RE = /^[a-z0-9_]{4,20}$/;
+const FIELD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const str = (v, n, min = 1) => typeof v === 'string' && v.length >= min && v.length <= n;
+const idOf = (v) => typeof v === 'string' && ID_RE.test(v.toLowerCase()) ? v.toLowerCase() : null;
+const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const own = (obj, key) => Object.hasOwn(obj, key);
+function validPublicKey(pub) {
+  if (!str(pub, 512, 80) || !/^[A-Za-z0-9+/]+={0,2}$/.test(pub)) return false;
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(pub, 'base64'), format: 'der', type: 'spki' });
+    return key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails?.namedCurve === 'prime256v1';
+  } catch (_) { return false; }
+}
+const dict = (obj = {}) => Object.assign(Object.create(null), obj);
 const MAX_FRAME = Number(process.env.MAX_FRAME || 6 * 1024 * 1024); // вложения идут base64 внутри сообщения
 const RELAY_TYPES = new Set([
   'msg', 'ack', 'typing', 'vote', 'sync',
@@ -34,8 +47,17 @@ async function wakeDevice(id, d, kind) {
   const k = id + '#' + d.h, now = Date.now();
   if (kind !== 'call' && now - (lastWake.get(k) || 0) < 15000) return true;
   lastWake.set(k, now);
-  fcm.wake(d.fcm, kind).then((r) => { if (r === 'gone') { delete d.fcm; saveUsers(); } });
-  return true;
+  try {
+    const token = d.fcm;
+    const r = await fcm.wake(token, kind);
+    if (r === 'gone' && d.fcm === token) { delete d.fcm; saveUsers(); }
+    if (r !== 'ok') lastWake.delete(k);
+    return r === 'ok';
+  } catch (e) {
+    lastWake.delete(k);
+    console.error('FCM wake failed:', e.code || e.name);
+    return false;
+  }
 }
 const CALL_QUEUE_MS = 45 * 1000;  // вызов, пришедший пока устройство спало, доставляется только если ему меньше 45 с
 const LINK_TTL_MS = 10 * 60 * 1000;
@@ -52,59 +74,166 @@ function turnCredentials(id) {
   return { urls, username, credential };
 }
 
-// ---- реестр пользователей (id -> {name, tokenHash}) ----
-let users = {};
-try { users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { users = {}; }
-// миграция: раньше у аккаунта был один tokenHash, теперь список устройств
-for (const rec of Object.values(users)) {
-  if (!rec.devices) {
-    rec.devices = rec.tokenHash ? [{ h: rec.tokenHash, name: 'Устройство', added: Date.now(), seen: 0 }] : [];
-    delete rec.tokenHash;
+// ---- устойчивое хранение: существующие JSON сохраняются в том же формате ----
+function readMap(file) {
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!object(value)) throw new Error('ожидался объект JSON: ' + path.basename(file));
+    return dict(value);
+  } catch (e) {
+    if (e.code === 'ENOENT') return dict();
+    // Не подменять повреждённый реестр пустым: иначе можно заново захватить чужой ID.
+    throw e;
   }
 }
-let saveTimer = null;
-function saveUsers() {
-  if (saveTimer) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    fs.writeFile(USERS_FILE, JSON.stringify(users), () => {});
-  }, 300);
+function writeAtomic(file, value) {
+  const tmp = file + '.tmp-' + process.pid;
+  let fd;
+  try {
+    fd = fs.openSync(tmp, 'w', 0o600);
+    fs.writeFileSync(fd, JSON.stringify(value), 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd); fd = undefined;
+    fs.renameSync(tmp, file);
+    // Синхронизация каталога фиксирует rename при аварийной остановке.
+    try {
+      const dir = fs.openSync(path.dirname(file), 'r');
+      try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+    } catch (e) { console.error('directory fsync:', e.code || e.name); }
+  } catch (e) {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {}
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    throw e;
+  }
 }
-// ---- очередь для тех, кто не в сети (msg/ack/vote доставляются при следующем входе) ----
+function loadUsers() {
+  const map = readMap(USERS_FILE);
+  for (const [id, rec] of Object.entries(map)) {
+    if (!ID_RE.test(id) || !object(rec)) throw new Error('повреждённая запись аккаунта');
+    if (!rec.devices) {
+      rec.devices = rec.tokenHash ? [{ h: rec.tokenHash, name: 'Устройство', added: Date.now(), seen: 0 }] : [];
+      delete rec.tokenHash;
+    }
+    if (!Array.isArray(rec.devices) || rec.devices.some((d) => !object(d) || !str(d.h, 128))) throw new Error('повреждённый список устройств');
+    if (rec.stories) {
+      if (!Array.isArray(rec.stories)) throw new Error('повреждённые статусы');
+      for (const st of rec.stories) {
+        if (!object(st)) throw new Error('повреждённый статус');
+        if (st.views) st.views = dict(st.views);
+        if (st.reacts) st.reacts = dict(st.reacts);
+      }
+    }
+  }
+  return map;
+}
+let users = loadUsers();
+let storageFault = false;
+function saveUsers() {
+  try { writeAtomic(USERS_FILE, users); }
+  catch (e) {
+    // Не открывать регистрацию при сбое хранилища: старым ID нельзя завладеть заново.
+    storageFault = true;
+    try { users = loadUsers(); } catch (_) {}
+    throw e;
+  }
+}
+// ---- очередь для всех устройств, включая онлайн-клиентов с durableAck ----
 const PENDING_FILE = process.env.PENDING_FILE || (USERS_FILE + '.pending');
 const QUEUE_TYPES = new Set(['msg', 'ack', 'vote', 'sync']);
 const QUEUE_MAX_ITEMS = 300;
 const QUEUE_MAX_BYTES = 12 * 1024 * 1024;
+const QUEUE_GLOBAL_MAX = Number(process.env.QUEUE_GLOBAL_MAX) || 128 * 1024 * 1024;
 const QUEUE_TTL_MS = 3 * 24 * 3600 * 1000;
-let pending = {};                // id -> [{ ts, bytes, out }]
-try { pending = JSON.parse(fs.readFileSync(PENDING_FILE, 'utf8')); } catch (_) { pending = {}; }
-let pendingTimer = null;
-function savePending() {
-  if (pendingTimer) return;
-  pendingTimer = setTimeout(() => {
-    pendingTimer = null;
-    fs.writeFile(PENDING_FILE, JSON.stringify(pending), () => {});
-  }, 2000);
-}
-function enqueue(to, out) {
-  const list = pending[to] || (pending[to] = []);
-  const now = Date.now();
-  while (list.length && now - list[0].ts > QUEUE_TTL_MS) list.shift();
-  const bytes = JSON.stringify(out).length;
-  list.push({ ts: now, bytes, out });
-  let total = list.reduce((a, x) => a + x.bytes, 0);
-  while (list.length > QUEUE_MAX_ITEMS || total > QUEUE_MAX_BYTES) total -= list.shift().bytes;
-  savePending();
-}
 const qkey = (id, h) => id + '#' + h;
-function flushPending(ws) {
-  const key = qkey(ws.id, ws.dev);
+const queueTtl = (it) => it.out.type === 'call-offer' ? CALL_QUEUE_MS : QUEUE_TTL_MS;
+function validPending(value) {
+  for (const list of Object.values(value)) {
+    if (!Array.isArray(list) || list.some((it) => !object(it) || !object(it.out) || !Number.isFinite(it.ts))) throw new Error('повреждённая очередь доставки');
+    // Старые очереди не содержали deliveryId; миграция выполняется без удаления.
+    for (const it of list) {
+      if (!str(it.deliveryId, 128)) it.deliveryId = crypto.randomUUID();
+      it.bytes = Buffer.byteLength(JSON.stringify(it.out));
+    }
+  }
+  return value;
+}
+const originalPending = readMap(PENDING_FILE);
+const migratePending = Object.values(originalPending).some((list) => Array.isArray(list) && list.some((it) => !str(it?.deliveryId, 128)));
+let pending = validPending(originalPending);
+if (migratePending) writeAtomic(PENDING_FILE, pending);
+const pendingBytes = (list) => (list || []).reduce((a, it) => a + it.bytes, 0);
+function commitPending(next) {
+  writeAtomic(PENDING_FILE, next);
+  pending = next;
+}
+function prunePending() {
+  const next = dict(pending), now = Date.now();
+  let changed = false;
+  for (const [key, list] of Object.entries(next)) {
+    const fresh = list.filter((it) => now - it.ts <= queueTtl(it));
+    if (fresh.length === list.length) continue;
+    changed = true;
+    if (fresh.length) next[key] = fresh; else delete next[key];
+  }
+  if (changed) commitPending(next);
+}
+function removePending(key, predicate) {
   const list = pending[key];
-  if (!list || !list.length) return;
-  delete pending[key];
-  savePending();
+  if (!list) return;
+  const rest = list.filter((it) => !predicate(it));
+  if (rest.length === list.length) return;
+  const next = dict(pending);
+  if (rest.length) next[key] = rest; else delete next[key];
+  commitPending(next);
+}
+function enqueueMany(keys, out, senderDevice) {
+  prunePending();
+  const next = dict(pending), accepted = [], rejected = [];
+  let total = Object.values(next).reduce((n, list) => n + pendingBytes(list), 0);
+  const bytes = Buffer.byteLength(JSON.stringify(out));
+  const stable = out.opId || (['msg', 'sync', 'ack'].includes(out.type) ? out.id : null);
+  let changed = false;
+  for (const key of keys) {
+    const list = next[key] || [];
+    const deliveryId = stable
+      ? hash(JSON.stringify([key, out.from, senderDevice, out.type, stable]))
+      : crypto.randomUUID();
+    if (list.some((it) => it.deliveryId === deliveryId)) { accepted.push(key); continue; }
+    // Никакой тихой потери уже поставленных сообщений при переполнении.
+    if (list.length >= QUEUE_MAX_ITEMS || pendingBytes(list) + bytes > QUEUE_MAX_BYTES || total + bytes > QUEUE_GLOBAL_MAX) {
+      rejected.push(key); continue;
+    }
+    next[key] = list.concat([{ ts: Date.now(), bytes, out, deliveryId }]);
+    total += bytes; accepted.push(key); changed = true;
+  }
+  if (changed) commitPending(next);
+  return { accepted, rejected };
+}
+const inFlightLimit = 4;
+function flushPending(ws) {
+  if (!ws.id || ws.readyState !== 1) return;
+  const key = qkey(ws.id, ws.dev);
+  const list = pending[key] || [];
   const now = Date.now();
-  for (const it of list) if (now - it.ts <= (it.out.type === 'call-offer' ? CALL_QUEUE_MS : QUEUE_TTL_MS)) send(ws, it.out);
+  // Сначала звонки, потом последовательные сообщения; ограничить буфер сокета.
+  const ordered = list.filter((it) => it.out.type === 'call-offer').concat(list.filter((it) => it.out.type !== 'call-offer'));
+  for (const it of ordered) {
+    if (ws.inFlight.size >= inFlightLimit || ws.bufferedAmount > MAX_FRAME) break;
+    if (ws.inFlight.has(it.deliveryId) || now - it.ts > queueTtl(it)) continue;
+    const waitForAck = ws.durableAck && QUEUE_TYPES.has(it.out.type);
+    ws.inFlight.set(it.deliveryId, now);
+    const out = waitForAck ? { ...it.out, deliveryId: it.deliveryId } : it.out;
+    const sent = send(ws, out, (err) => {
+      if (err) { ws.inFlight.delete(it.deliveryId); try { ws.terminate(); } catch (_) {} return; }
+      if (waitForAck) return;
+      // Старый клиент: только подтверждение успешной отправки WebSocket (не сохранения).
+      try { removePending(key, (x) => x.deliveryId === it.deliveryId); }
+      catch (e) { console.error('legacy queue persist:', e.code || e.name); ws.terminate(); return; }
+      ws.inFlight.delete(it.deliveryId);
+      flushPending(ws);
+    });
+    if (!sent) { ws.inFlight.delete(it.deliveryId); break; }
+  }
 }
 
 const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
@@ -116,8 +245,11 @@ const links = new Map();         // lid -> { id, blob, exp }  одноразов
 const qrWaiters = new Map();     // lid -> { ws, h, device, ip, exp }  новые устройства, которые показывают QR и ждут подтверждения с телефона
 const qrSweep = () => { const t = Date.now(); for (const [k, v] of qrWaiters) if (v.exp < t || v.ws.readyState !== 1) { qrWaiters.delete(k); if (v.ws.qrLid === k) v.ws.qrLid = null; } };
 
-function send(ws, obj) {
-  if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+function send(ws, obj, callback) {
+  if (!ws || ws.readyState !== 1) return false;
+  if (ws.bufferedAmount > 2 * MAX_FRAME) { try { ws.close(1013, 'backpressure'); } catch (_) {} return false; }
+  try { ws.send(JSON.stringify(obj), callback); return true; }
+  catch (_) { return false; }
 }
 const conns = (id) => Array.from((online.get(id) || new Map()).values());
 // ---- статусы: комментарии, реакции, просмотры ----
@@ -125,20 +257,50 @@ const STORY_COMMENTS_MAX = 200, COMMENT_MAX = 300;
 const storyDay = () => Date.now() - 24 * 3600 * 1000;
 const findStory = (aid, sid) => { const r = users[aid]; return r && r.stories ? r.stories.find((x) => x.sid === sid && x.time >= storyDay()) || null : null; };
 // статус видит автор и те, кто на него подписан (так же, как сам статус)
-const canSeeStory = (viewer, aid) => viewer === aid || Array.from(watchers.get(aid) || []).some((w) => w.id === viewer);
+const audienceAllows = (viewer, aid) => viewer === aid || (users[aid]?.storyAudience !== 'contacts' || (users[aid]?.storyContacts || []).includes(viewer));
+const canSeeStory = (viewer, aid) => viewer === aid || (audienceAllows(viewer, aid) && Array.from(watchers.get(aid) || []).some((w) => w.id === viewer));
 function storyMsg(id, s) {
   return { type: 'status', from: id, sid: s.sid, text: s.text, color: s.color, time: s.time, ...(s.img ? { img: s.img } : {}), ...(s.rf ? { rf: s.rf, rt: s.rt } : {}) };
 }
 // комментарии получают автор (на всех его устройствах) и все подписчики
 function storyFanout(aid, obj) {
   const done = new Set();
-  for (const w of watchers.get(aid) || []) { done.add(w); send(w, obj); }
+  for (const w of watchers.get(aid) || []) if (audienceAllows(w.id, aid)) { done.add(w); send(w, obj); }
   for (const w of conns(aid)) if (!done.has(w)) send(w, obj);
 }
 function sendStoryExtras(ws, aid, s, forAuthor) {
   // снимок комментариев целиком: клиент заменяет им свой список, поэтому удалённые, пока он был офлайн, тоже исчезают
-  if ((s.comments || []).length || forAuthor) send(ws, { type: 'status-comments', author: aid, sid: s.sid, list: (s.comments || []).map((c) => ({ cid: c.cid, from: c.from, text: c.text, time: c.time })) });
+  send(ws, { type: 'status-comments', author: aid, sid: s.sid, revision: s.commentsRevision || 0, list: (s.comments || []).map((c) => ({ cid: c.cid, from: c.from, text: c.text, time: c.time })) });
   if (forAuthor && (s.views || s.reacts)) send(ws, { type: 'status-stats', sid: s.sid, views: s.views || {}, reacts: s.reacts || {} });
+}
+function sendStorySnapshot(ws, aid) {
+  const stories = audienceAllows(ws.id, aid) ? (users[aid]?.stories || []).filter((s) => s.time >= storyDay()) : [];
+  send(ws, { type: 'statuses-snapshot', from: aid, ids: stories.map((s) => s.sid) });
+  for (const s of stories) { send(ws, storyMsg(aid, s)); sendStoryExtras(ws, aid, s, ws.id === aid); }
+}
+function updateAudience(id, m, initial = false) {
+  const rec = users[id];
+  // Reconnecting another device must not reset an account-wide private audience.
+  const changeAudience = initial ? !rec.storyAudience : m.storyAudienceUpdate === true;
+  const changeContacts = !initial && m.storyContactsUpdate === true;
+  if (!changeAudience && !changeContacts) return false;
+  const next = changeAudience ? m.storyAudience : rec.storyAudience;
+  if (next !== 'contacts' && next !== 'public') return false;
+  if (next === 'contacts' && !Array.isArray(m.storyContacts)) return false;
+  const oldAllowed = new Map(Array.from(watchers.get(id) || [], (w) => [w, audienceAllows(w.id, id)]));
+  rec.storyAudience = next;
+  rec.storyContacts = next === 'contacts' ? [...new Set(m.storyContacts.map(idOf).filter(Boolean))].slice(0, 1000) : [];
+  return oldAllowed;
+}
+function fanoutAudience(id, oldAllowed) {
+  if (!oldAllowed) return;
+  for (const [w, hadAccess] of oldAllowed) {
+    const maySee = audienceAllows(w.id, id);
+    if (hadAccess && !maySee) {
+      for (const s of users[id]?.stories || []) send(w, { type: 'status-del', from: id, sid: s.sid });
+      send(w, { type: 'statuses-snapshot', from: id, ids: [] });
+    } else if (!hadAccess && maySee) sendStorySnapshot(w, id);
+  }
 }
 // «в сети» — если хотя бы одно устройство в сети и не скрыло присутствие
 const visibleOnline = (id) => conns(id).some((w) => !w.hidden);
@@ -160,29 +322,71 @@ const server = process.env.TLS_CERT && process.env.TLS_KEY
   ? require('https').createServer({ cert: fs.readFileSync(process.env.TLS_CERT), key: fs.readFileSync(process.env.TLS_KEY) }, handler)
   : http.createServer(handler);
 const wss = new WebSocketServer({ server, maxPayload: MAX_FRAME });
+const ipRate = new Map(), accountRate = new Map();
+function overRate(map, key, now, limit, window) {
+  let r = map.get(key);
+  if (!r || now - r.start >= window) { r = { start: now, count: 0 }; map.set(key, r); }
+  return ++r.count > limit;
+}
+function relayValid(m) {
+  if (!idOf(m.to)) return false;
+  if (QUEUE_TYPES.has(m.type) && (!str(m.id, 128) || !FIELD_ID_RE.test(m.id))) return false;
+  if (own(m, 'opId') && (!str(m.opId, 128) || !FIELD_ID_RE.test(m.opId))) return false;
+  for (const key of ['cid', 'gid']) if (own(m, key) && (!str(m[key], 128) || !FIELD_ID_RE.test(m[key]))) return false;
+  if (own(m, 'toDevice') && (typeof m.toDevice !== 'string' || !/^[a-f0-9]{12}$/.test(m.toDevice) || !(m.type.startsWith('call-') || m.type === 'ice'))) return false;
+  if (own(m, 'enc') && !str(m.enc, MAX_FRAME)) return false;
+  if (['msg', 'vote', 'sync'].includes(m.type) && !m.enc && !str(m.text, MAX_FRAME, 0)) return false;
+  if (m.type === 'call-offer' || m.type === 'call-answer') {
+    if (!m.enc && !str(m.sdp, 1024 * 1024) && !(m.type === 'call-offer' && m.g === 'inv' && Array.isArray(m.members))) return false;
+  }
+  return true;
+}
+function acceptStatus(ws, m, to) {
+  if (ws.durableAck && str(m.opId, 128) && FIELD_ID_RE.test(m.opId)) send(ws, { type: 'accepted', kind: m.type, id: m.sid, to, opId: m.opId });
+}
+function rejectStatus(ws, m, to, reason) {
+  if (ws.durableAck && str(m.opId, 128) && FIELD_ID_RE.test(m.opId)) {
+    send(ws, { type: 'undelivered', kind: m.type, id: m.sid, to, opId: m.opId, reason });
+  }
+}
+function undelivered(ws, m, to, reason) {
+  send(ws, { type: 'undelivered', to, kind: m.type, id: m.id, ...(m.opId ? { opId: m.opId } : {}), ...(m.cid ? { cid: m.cid } : {}), ...(m.gid ? { gid: m.gid } : {}), ...(reason ? { reason } : {}) });
+}
 
 wss.on('connection', (ws, req) => {
   ws.id = null;
-  ws.ip = String((req && req.headers && req.headers['x-forwarded-for']) || '').split(',')[0].trim().slice(0, 64) || (req && req.socket && req.socket.remoteAddress) || '';
+  // Заголовки прокси не являются доверенными автоматически.
+  const remote = (req && req.socket && req.socket.remoteAddress) || '';
+  ws.ip = process.env.TRUST_PROXY === '1'
+    ? String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim().slice(0, 64) || remote
+    : remote;
+  if (wss.clients.size > 5000 || overRate(ipRate, 'conn:' + ws.ip, Date.now(), 300, 60000)) { ws.close(1013, 'rate limit'); return; }
   ws.subs = new Set();
+  ws.inFlight = new Map();
   ws.alive = true;
   ws.on('pong', () => { ws.alive = true; });
 
   ws.on('message', (raw) => {
-    // простой лимит: не более 100 сообщений за 10 секунд с одного соединения
+    // Ограничения сообщений на соединение, IP и аккаунт.
     const now = Date.now();
     if (!ws.win || now - ws.win > 10000) { ws.win = now; ws.cnt = 0; }
-    if (++ws.cnt > 100) return;
+    if (overRate(ipRate, 'msg:' + ws.ip, now, 10000, 10000) || (ws.id && overRate(accountRate, ws.id, now, 3000, 10000))) { ws.close(1013, 'rate limit'); return; }
     let m;
     try { m = JSON.parse(raw.toString()); } catch (_) { return; }
-    if (!m || typeof m.type !== 'string') return;
-
+    if (!object(m) || !str(m.type, 40)) return;
+    // ACK поступают пачкой после восстановления соединения, лимит отправки применяется отдельно.
+    if (m.type !== 'delivery-ack' && ++ws.cnt > 150) { send(ws, { type: 'error', code: 'rate-limit' }); ws.close(1013, 'rate limit'); return; }
+    try {
+    if (storageFault) { send(ws, { type: 'error', code: 'storage-unavailable' }); ws.close(1013, 'storage unavailable'); return; }
     if (m.type === 'hello') {
-      const id = String(m.id || '').toLowerCase();
-      if (!ID_RE.test(id) || !m.token) { send(ws, { type: 'error', code: 'bad-id' }); return; }
+      if (ws.id) { send(ws, { type: 'error', code: 'already-hello' }); return; }
+      const id = idOf(m.id);
+      if (!id || !str(m.token, 256)) { send(ws, { type: 'error', code: 'bad-id' }); return; }
+      if (m.pub && !validPublicKey(m.pub)) { send(ws, { type: 'error', code: 'bad-key' }); return; }
       const h = hash(m.token);
       let rec = users[id];
       if (!rec) {
+        if (m.token.length < 16 || overRate(ipRate, 'register:' + ws.ip, now, 120, 60000)) { send(ws, { type: 'error', code: 'bad-token' }); return; }
         rec = users[id] = { name: String(m.name || id).slice(0, 40), devices: [{ h, name: String(m.device || 'Устройство').slice(0, 40), added: Date.now(), seen: Date.now(), ...(typeof m.fcm === 'string' && m.fcm.length > 20 && m.fcm.length < 400 ? { fcm: m.fcm } : {}) }] };
       } else {
         const dev = rec.devices.find((d) => d.h === h);
@@ -192,18 +396,22 @@ wss.on('connection', (ws, req) => {
         if (m.name) rec.name = String(m.name).slice(0, 40);
       }
       // открытый ключ аккаунта фиксируется первым устройством и дальше не меняется
-      if (!rec.pub && typeof m.pub === 'string' && m.pub.length >= 80 && m.pub.length <= 200) rec.pub = m.pub;
+      if (!rec.pub && m.pub) rec.pub = m.pub;
+      const audience = updateAudience(id, m, true);
       saveUsers();
+      fanoutAudience(id, audience);
       const devs = online.get(id) || new Map();
       const prev = devs.get(h);
       if (prev && prev !== ws) { try { prev.close(4000, 'replaced'); } catch (_) {} }
       devs.set(h, ws);
       online.set(id, devs);
       ws.id = id; ws.dev = h;
-      ws.hidden = !!m.hidden;
-      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null });
+      ws.hidden = m.hidden === true || m.hideOnline === true;
+      ws.storyViews = m.storyViews !== false;
+      ws.durableAck = m.durableAck === true;
+      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null, durableAck: ws.durableAck, storyAudience: rec.storyAudience || 'public', storyContacts: rec.storyContacts || [] });
       flushPending(ws);
-      if (rec.stories) for (const s of rec.stories) if (s.time >= storyDay()) sendStoryExtras(ws, id, s, true);   // свои статусы: просмотры, реакции, комментарии
+      if (rec.stories) sendStorySnapshot(ws, id); // свои статусы и статистика на всех устройствах
       notifyPresence(id);
       return;
     }
@@ -211,8 +419,9 @@ wss.on('connection', (ws, req) => {
     if (m.type === 'link-join') {
       // новое устройство (ещё без авторизации) присоединяется по коду, созданному на старом устройстве
       ws.badLinks = ws.badLinks || 0;
+      if (ws.id) { send(ws, { type: 'link-fail', code: 'already-hello' }); return; }
       const link = links.get(String(m.lid || ''));
-      if (!link || link.exp < Date.now() || !m.token) {
+      if (!link || link.exp < Date.now() || !str(m.token, 256, 16)) {
         if (++ws.badLinks >= 5) { try { ws.close(4002, 'too many attempts'); } catch (_) {} return; }
         send(ws, { type: 'link-fail', code: 'bad-code' });
         return;
@@ -232,8 +441,9 @@ wss.on('connection', (ws, req) => {
     if (m.type === 'link-wait') {
       // новое устройство (без авторизации) показывает QR и ждёт, пока уже вошедшее устройство его подтвердит
       ws.badLinks = ws.badLinks || 0;
-      const lid = String(m.lid || ''), token = String(m.token || '');
-      if (!/^[a-f0-9]{64}$/.test(lid) || token.length < 16 || token.length > 100) {
+      if (ws.id) { send(ws, { type: 'link-fail', code: 'already-hello' }); return; }
+      const lid = typeof m.lid === 'string' ? m.lid : '', token = m.token;
+      if (!/^[a-f0-9]{64}$/.test(lid) || !str(token, 100, 16)) {
         if (++ws.badLinks >= 5) { try { ws.close(4002, 'too many attempts'); } catch (_) {} return; }
         send(ws, { type: 'link-fail', code: 'bad-code' });
         return;
@@ -248,25 +458,48 @@ wss.on('connection', (ws, req) => {
     }
 
     if (!ws.id) { send(ws, { type: 'error', code: 'no-hello' }); return; }
+    // Не принимать события от уже заменённого/отозванного сокета.
+    if (online.get(ws.id)?.get(ws.dev) !== ws || !users[ws.id]?.devices.some((d) => d.h === ws.dev)) { ws.close(4001, 'revoked'); return; }
 
     switch (m.type) {
+      case 'delivery-ack': {
+        if (!ws.durableAck || !str(m.deliveryId, 128) || !ws.inFlight.has(m.deliveryId)) return;
+        removePending(qkey(ws.id, ws.dev), (it) => it.deliveryId === m.deliveryId && QUEUE_TYPES.has(it.out.type));
+        ws.inFlight.delete(m.deliveryId);
+        flushPending(ws);
+        return;
+      }
       case 'lookup': {
-        const id = String(m.id || '').toLowerCase();
+        const id = idOf(m.id);
+        if (!id) { send(ws, { type: 'error', code: 'bad-id' }); return; }
         const rec = users[id];
         send(ws, { type: 'lookup-result', id, found: !!rec, name: rec ? rec.name : null, online: visibleOnline(id), pub: rec ? rec.pub || null : null });
         return;
       }
       case 'subscribe': {
-        const ids = Array.isArray(m.ids) ? m.ids.slice(0, 500) : [];
-        for (const raw of ids) {
-          const id = String(raw).toLowerCase();
+        const ids = new Set((Array.isArray(m.ids) ? m.ids.slice(0, 1000) : []).map(idOf).filter(Boolean));
+        if (m.replace === true) for (const id of ws.subs) if (!ids.has(id)) {
+          watchers.get(id)?.delete(ws); if (!watchers.get(id)?.size) watchers.delete(id); ws.subs.delete(id);
+        }
+        for (const id of ids) {
+          if (!ws.subs.has(id) && ws.subs.size >= 1000) break;
           if (!watchers.has(id)) watchers.set(id, new Set());
           watchers.get(id).add(ws);
           ws.subs.add(id);
           send(ws, { type: 'presence', id, online: visibleOnline(id) });
           if (users[id] && users[id].pub) send(ws, { type: 'pubkey', id, pub: users[id].pub });
           if (users[id] && users[id].avatar) send(ws, { type: 'avatar', id, data: users[id].avatar });
-          if (users[id] && users[id].stories) { const day = storyDay(); for (const s of users[id].stories) if (s.time >= day) { send(ws, storyMsg(id, s)); sendStoryExtras(ws, id, s, id === ws.id); } }
+          sendStorySnapshot(ws, id);
+        }
+        return;
+      }
+      case 'unsubscribe': {
+        const ids = (Array.isArray(m.ids) ? m.ids.slice(0, 1000) : []).map(idOf).filter(Boolean);
+        for (const id of ids) {
+          watchers.get(id)?.delete(ws);
+          if (!watchers.get(id)?.size) watchers.delete(id);
+          ws.subs.delete(id);
+          send(ws, { type: 'statuses-snapshot', from: id, ids: [] });
         }
         return;
       }
@@ -278,7 +511,7 @@ wss.on('connection', (ws, req) => {
         for (const [k, v] of links) if (v.exp < nowMs || (v.id === ws.id && links.size > 50)) links.delete(k);
         let mine = 0;
         for (const v of links.values()) if (v.id === ws.id) mine++;
-        if (mine >= 3) { send(ws, { type: 'link-fail', code: 'too-many-codes' }); return; }
+        if (mine >= 3 || links.size >= 2000 || links.has(lid)) { send(ws, { type: 'link-fail', code: 'too-many-codes' }); return; }
         links.set(lid, { id: ws.id, blob, exp: nowMs + LINK_TTL_MS });
         send(ws, { type: 'link-opened', lid, ttl: LINK_TTL_MS });
         return;
@@ -332,9 +565,10 @@ wss.on('connection', (ws, req) => {
         const rec = users[ws.id];
         const d = rec.devices.find((x) => shortId(x.h) === String(m.d || ''));
         if (!d) return;
+        if (rec.devices.length <= 1) { send(ws, { type: 'error', code: 'last-device' }); return; }
         rec.devices = rec.devices.filter((x) => x !== d);
-        delete pending[qkey(ws.id, d.h)];
-        savePending(); saveUsers();
+        saveUsers();
+        removePending(qkey(ws.id, d.h), () => true);
         const target = online.get(ws.id) && online.get(ws.id).get(d.h);
         if (target) {
           send(target, { type: 'revoked' });
@@ -344,19 +578,26 @@ wss.on('connection', (ws, req) => {
         return;
       }
       case 'privacy': {
-        ws.hidden = !!m.hideOnline;
+        if (typeof m.hideOnline === 'boolean') ws.hidden = m.hideOnline;
+        const audience = updateAudience(ws.id, m);
+        if (audience) {
+          saveUsers(); fanoutAudience(ws.id, audience);
+          send(ws, { type: 'privacy-ok', storyAudience: users[ws.id].storyAudience, storyContacts: users[ws.id].storyContacts || [],
+            storyAudienceUpdate: m.storyAudienceUpdate === true, storyContactsUpdate: m.storyContactsUpdate === true });
+        }
+        if (typeof m.storyViews === 'boolean') ws.storyViews = m.storyViews;
         notifyPresence(ws.id);
         return;
       }
       case 'push-token': {
         const rec = users[ws.id], dev = rec && rec.devices.find((x) => x.h === ws.dev);
         if (dev && typeof m.token === 'string' && m.token.length > 20 && m.token.length < 400) { dev.fcm = m.token; saveUsers(); }
-        else if (dev && !m.token && dev.fcm) { delete dev.fcm; saveUsers(); }
+        else if (dev && m.token === '' && dev.fcm) { delete dev.fcm; saveUsers(); }
         return;
       }
       case 'avatar': {
-        const d = String(m.data || '');
-        if (!d || d.length > 60000) return;
+        const d = m.data;
+        if (!str(d, 60000)) return;
         users[ws.id].avatar = d;
         saveUsers();
         const set = watchers.get(ws.id);
@@ -365,8 +606,8 @@ wss.on('connection', (ws, req) => {
       }
       case 'status': {
         // статус (stories) получают те, кто подписан на автора
-        const set = watchers.get(ws.id);
-        const out = { type: 'status', from: ws.id, sid: String(m.sid || '').slice(0, 60), text: String(m.text || '').slice(0, 500), color: m.color | 0, time: Date.now() };
+        if (!str(m.sid, 60) || !FIELD_ID_RE.test(m.sid)) { rejectStatus(ws, m, ws.id, 'bad-frame'); return; }
+        const out = { type: 'status', from: ws.id, sid: m.sid, text: String(m.text || '').slice(0, 500), color: m.color | 0, time: Date.now() };
         if (typeof m.img === 'string' && m.img.length > 100 && m.img.length <= STORY_IMG_MAX) out.img = m.img;   // фото-статус: JPEG в base64
         // репост чужого статуса: кто автор оригинала и когда он был опубликован
         if (typeof m.rf === 'string' && ID_RE.test(m.rf) && Number(m.rt) > 0) { out.rf = m.rf; out.rt = Number(m.rt); }
@@ -374,90 +615,134 @@ wss.on('connection', (ws, req) => {
         const rec = users[ws.id];
         if (rec && out.sid) {
           const day = Date.now() - 24 * 3600 * 1000;
+          const existing = (rec.stories || []).find((st) => st.sid === out.sid && st.time >= day);
+          if (existing) { acceptStatus(ws, m, ws.id); return; }
           rec.stories = (rec.stories || []).filter((x) => x.time >= day && x.sid !== out.sid).concat([{ sid: out.sid, text: out.text, color: out.color, time: out.time, ...(out.img ? { img: out.img } : {}), ...(out.rf ? { rf: out.rf, rt: out.rt } : {}) }]).slice(-8);
           saveUsers();
         }
-        if (set) for (const w of set) send(w, out);
+        if (out.sid) storyFanout(ws.id, out);
+        acceptStatus(ws, m, ws.id);
         return;
       }
       case 'status-comment': {
         const aid = String(m.author || '').toLowerCase(), sid = String(m.sid || '').slice(0, 60);
         const text = String(m.text || '').trim().slice(0, COMMENT_MAX);
         const st = findStory(aid, sid);
-        if (!st || !text || !canSeeStory(ws.id, aid)) return;
+        if (!st) { rejectStatus(ws, m, aid, 'status-unavailable'); return; }
+        if (!canSeeStory(ws.id, aid)) { rejectStatus(ws, m, aid, 'forbidden'); return; }
+        if (!text) { rejectStatus(ws, m, aid, 'bad-frame'); return; }
         const cid = String(m.cid || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || crypto.randomUUID();
         st.comments = st.comments || [];
-        if (st.comments.some((c) => c.cid === cid)) return;
-        if (st.comments.length >= STORY_COMMENTS_MAX) st.comments.shift();
+        if (st.comments.some((c) => c.cid === cid && c.from === ws.id)) { acceptStatus(ws, m, aid); return; }
+        if (st.comments.some((c) => c.cid === cid)) { rejectStatus(ws, m, aid, 'forbidden'); return; }
+        const removed = st.comments.length >= STORY_COMMENTS_MAX ? st.comments.shift() : null;
         const c = { cid, from: ws.id, text, time: Date.now() };
-        st.comments.push(c); saveUsers();
-        storyFanout(aid, { type: 'status-comment', author: aid, sid, cid, from: c.from, text, time: c.time });
+        st.comments.push(c); st.commentsRevision = (st.commentsRevision || 0) + 1; saveUsers();
+        if (removed) storyFanout(aid, { type: 'status-comment-del', author: aid, sid, cid: removed.cid, revision: st.commentsRevision });
+        storyFanout(aid, { type: 'status-comment', author: aid, sid, cid, from: c.from, text, time: c.time, revision: st.commentsRevision });
+        acceptStatus(ws, m, aid);
         return;
       }
       case 'status-comment-del': {
         const aid = String(m.author || '').toLowerCase(), sid = String(m.sid || '').slice(0, 60), cid = String(m.cid || '');
         const st = findStory(aid, sid);
         const c = st && (st.comments || []).find((x) => x.cid === cid);
-        if (!c || (c.from !== ws.id && aid !== ws.id)) return;     // удалить может автор комментария или автор статуса
-        st.comments = st.comments.filter((x) => x.cid !== cid); saveUsers();
-        storyFanout(aid, { type: 'status-comment-del', author: aid, sid, cid });
+        if (!st) { rejectStatus(ws, m, aid, 'status-unavailable'); return; }
+        if (!c) { if (canSeeStory(ws.id, aid)) acceptStatus(ws, m, aid); else rejectStatus(ws, m, aid, 'forbidden'); return; }
+        if (c.from !== ws.id && aid !== ws.id) { rejectStatus(ws, m, aid, 'forbidden'); return; }     // удалить может автор комментария или автор статуса
+        st.comments = st.comments.filter((x) => x.cid !== cid); st.commentsRevision = (st.commentsRevision || 0) + 1; saveUsers();
+        storyFanout(aid, { type: 'status-comment-del', author: aid, sid, cid, revision: st.commentsRevision });
+        acceptStatus(ws, m, aid);
         return;
       }
       case 'status-react': {
         const aid = String(m.author || '').toLowerCase(), sid = String(m.sid || '').slice(0, 60);
         const st = findStory(aid, sid);
-        if (!st || aid === ws.id || !canSeeStory(ws.id, aid)) return;
+        if (!st) { rejectStatus(ws, m, aid, 'status-unavailable'); return; }
+        if (aid === ws.id || !canSeeStory(ws.id, aid)) { rejectStatus(ws, m, aid, 'forbidden'); return; }
         const emoji = String(m.emoji || '').slice(0, 8);
-        st.reacts = st.reacts || {}; st.views = st.views || {};
+        st.reacts = st.reacts || dict(); st.views = st.views || dict();
         if (emoji) st.reacts[ws.id] = emoji; else delete st.reacts[ws.id];
-        if (!st.views[ws.id]) st.views[ws.id] = Date.now();     // реакция тоже считается просмотром
+        if (ws.storyViews !== false && !st.views[ws.id]) st.views[ws.id] = Date.now();
         saveUsers();
-        for (const w of conns(aid)) send(w, { type: 'status-react', from: ws.id, sid, emoji, time: st.views[ws.id] });
+        for (const w of conns(aid)) send(w, { type: 'status-react', from: ws.id, sid, emoji, time: st.views[ws.id] || 0 });
+        acceptStatus(ws, m, aid);
         return;
       }
       case 'status-view': {
         const aid = String(m.author || '').toLowerCase(), sid = String(m.sid || '').slice(0, 60);
         const st = findStory(aid, sid);
-        if (!st || aid === ws.id || !canSeeStory(ws.id, aid)) return;
-        st.views = st.views || {};
-        if (st.views[ws.id]) return;
+        if (!st) { rejectStatus(ws, m, aid, 'status-unavailable'); return; }
+        if (aid === ws.id || !canSeeStory(ws.id, aid)) { rejectStatus(ws, m, aid, 'forbidden'); return; }
+        if (ws.storyViews === false) { acceptStatus(ws, m, aid); return; }
+        st.views = st.views || dict();
+        if (st.views[ws.id]) { acceptStatus(ws, m, aid); return; }
         st.views[ws.id] = Date.now(); saveUsers();
         for (const w of conns(aid)) send(w, { type: 'status-view', from: ws.id, sid, time: st.views[ws.id] });
+        acceptStatus(ws, m, aid);
         return;
       }
       case 'status-del': {
         const sid = String(m.sid || ''), rec = users[ws.id];
         if (rec && rec.stories) { rec.stories = rec.stories.filter((x) => x.sid !== sid); saveUsers(); }
-        const set = watchers.get(ws.id);
-        if (set) for (const w of set) send(w, { type: 'status-del', from: ws.id, sid });
+        storyFanout(ws.id, { type: 'status-del', from: ws.id, sid });
+        acceptStatus(ws, m, ws.id);
         return;
       }
       default: {
         if (!RELAY_TYPES.has(m.type)) return;
-        const to = String(m.to || '').toLowerCase();
-        const self = to === ws.id;               // «себе» = другим своим устройствам (синхронизация)
-        const out = Object.assign({}, m, { from: ws.id, to });
-        delete out.token;
+        if (!relayValid(m)) { send(ws, { type: 'error', code: 'bad-frame' }); return; }
+        const to = idOf(m.to);
+        const self = to === ws.id;
+        // Не позволять клиенту подменять отправителя, устройство, метки очереди и время.
+        const out = { ...m, from: ws.id, fromDevice: shortId(ws.dev), to };
+        delete out.token; delete out.deliveryId; delete out.ts; delete out.__proto__; delete out.constructor; delete out.prototype;
         if (QUEUE_TYPES.has(m.type)) out.ts = Date.now();
         const rec = users[to];
-        if (!rec) { send(ws, { type: 'undelivered', to, kind: m.type, id: m.id }); return; }
+        if (!rec) { undelivered(ws, m, to, 'unknown-account'); return; }
         const live = online.get(to) || new Map();
-        let delivered = 0, queued = 0, pushed = 0;
+        const targets = rec.devices.filter((d) => (!self || d.h !== ws.dev) && (!m.toDevice || shortId(d.h) === m.toDevice));
         const isCall = m.type === 'call-offer';
-        for (const d of rec.devices) {
-          if (self && d.h === ws.dev) continue;
-          const w = live.get(d.h);
-          if (w) { send(w, out); delivered++; }
-          else if (QUEUE_TYPES.has(m.type)) { enqueue(qkey(to, d.h), out); queued++; if (m.type === 'msg') wakeDevice(to, d, 'msg'); }
-          else if (isCall && d.fcm) { out.ts = Date.now(); enqueue(qkey(to, d.h), out); pushed++; wakeDevice(to, d, 'call'); }
-          else if (m.type === 'call-end' || m.type === 'call-taken') {   // вызов отменён, пока устройство спало: убираем его из очереди
-            const key = qkey(to, d.h), l = pending[key];
-            if (l) { pending[key] = l.filter((x) => !(x.out.type === 'call-offer' && x.out.from === ws.id)); if (!pending[key].length) delete pending[key]; savePending(); }
+        if (QUEUE_TYPES.has(m.type)) {
+          let result;
+          try { result = enqueueMany(targets.map((d) => qkey(to, d.h)), out, ws.dev); }
+          catch (e) { console.error('queue persist:', e.code || e.name); undelivered(ws, m, to, 'storage'); return; }
+          for (const d of targets) if (result.accepted.includes(qkey(to, d.h))) {
+            const w = live.get(d.h);
+            if (w) flushPending(w);
+            else if (m.type === 'msg') void wakeDevice(to, d, 'msg');
           }
+          if (result.rejected.length || (!targets.length && !self)) { undelivered(ws, m, to, 'queue-full'); return; }
+          if (ws.durableAck) send(ws, { type: 'accepted', to, kind: m.type, id: m.id, ...(m.opId ? { opId: m.opId } : {}) });
+          if (!targets.some((d) => live.has(d.h)) && targets.length) send(ws, { type: 'queued', to, kind: m.type, id: m.id });
+          return;
         }
-        if (!delivered && !queued && !pushed && !self) { send(ws, { type: 'undelivered', to, kind: m.type, id: m.id }); return; }
-        if (!delivered && queued) send(ws, { type: 'queued', to, kind: m.type, id: m.id });
+        let delivered = 0;
+        const wake = [];
+        for (const d of targets) {
+          const w = live.get(d.h), key = qkey(to, d.h);
+          if (m.type === 'call-end' || m.type === 'call-taken' || m.type === 'call-reject') {
+            const from = m.type === 'call-taken' && self && idOf(m.peer) ? idOf(m.peer) : ws.id;
+            removePending(key, (it) => it.out.type === 'call-offer' && it.out.from === from
+              && (!m.cid || it.out.cid === m.cid) && (!m.gid || it.out.gid === m.gid));
+          }
+          if (w && send(w, out)) delivered++;
+          else if (isCall && fcm && d.fcm) wake.push(d);
+        }
+        if (wake.length) {
+          out.ts = Date.now();
+          const result = enqueueMany(wake.map((d) => qkey(to, d.h)), out, ws.dev);
+          Promise.all(wake.filter((d) => result.accepted.includes(qkey(to, d.h))).map((d) => wakeDevice(to, d, 'call')))
+            .then((sent) => { if (!delivered && !sent.some(Boolean) && !self && !wake.some((d) => online.get(to)?.get(d.h)?.readyState === 1)) undelivered(ws, m, to, 'push-failed'); })
+            .catch(() => { if (!delivered && !self) undelivered(ws, m, to, 'push-failed'); });
+          return;
+        }
+        if (!delivered && !self) undelivered(ws, m, to, 'offline');
       }
+    }
+    } catch (e) {
+      console.error('frame rejected:', e.code || e.name); // не логировать личные данные
+      send(ws, { type: 'error', code: 'request-failed' });
     }
   });
 
@@ -478,8 +763,23 @@ wss.on('connection', (ws, req) => {
 
 // keep-alive: рвём «мёртвые» соединения
 const hb = setInterval(() => {
+  const now = Date.now();
+  try {
+    prunePending();
+    let changed = false;
+    for (const rec of Object.values(users)) if (rec.stories) {
+      const fresh = rec.stories.filter((st) => st.time >= storyDay());
+      if (fresh.length !== rec.stories.length) { rec.stories = fresh; changed = true; }
+    }
+    if (changed) saveUsers();
+  } catch (e) { console.error('storage maintenance:', e.code || e.name); }
+  for (const [key, r] of ipRate) if (now - r.start > 120000) ipRate.delete(key);
+  for (const [key, r] of accountRate) if (now - r.start > 120000) accountRate.delete(key);
+  for (const [key, ts] of lastWake) if (now - ts > 60000) lastWake.delete(key);
+  for (const [key, link] of links) if (link.exp < now) links.delete(key);
+  qrSweep();
   for (const ws of wss.clients) {
-    if (!ws.alive) { ws.terminate(); continue; }
+    if (!ws.alive || Array.from(ws.inFlight || []).some(([, ts]) => now - ts > 60000)) { ws.terminate(); continue; }
     ws.alive = false;
     try { ws.ping(); } catch (_) {}
   }

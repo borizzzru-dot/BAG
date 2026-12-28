@@ -41,10 +41,20 @@ class StateJsonTest {
         assertEquals("Фото: подпись", back.messages["a"]!![1].preview())
     }
 
-    @Test fun sendingMessagesBecomeFailedAfterRestart() {
+    @Test fun pendingMessagesRemainPendingAfterRestart() {
         val s = AppState(messages = mapOf("a" to listOf(Message("1", "a", true, "t", 1L, MsgStatus.SENDING))), settings = settings)
         val back = appStateFromJson(JSONObject(s.toJson().toString()), "d")
-        assertEquals(MsgStatus.FAILED, back.messages["a"]!!.single().status)
+        assertEquals(MsgStatus.SENDING, back.messages["a"]!!.single().status)
+    }
+
+    @Test fun historyAndOutboxAreNotSilentlyTruncated() {
+        val messages = (1..601).map { Message("m$it", "a", true, "text", it.toLong(), MsgStatus.SENDING) }
+        val calls = (1..220).map { CallLog("a", true, false, CallResult.DONE, it.toLong(), 1) }
+        val ops = listOf(PendingOp("o1", "vote", "a", "m1", "{}"))
+        val group = Chat("g-abc", members = listOf("a", "b"), groupOwner = "a", groupRevision = 3)
+        val s = AppState(chats = listOf(group), messages = mapOf("a" to messages), calls = calls,
+            settings = settings, pendingOps = ops, deliveredOps = setOf("d1"), departedGroups = setOf("g-old"))
+        assertEquals(s, appStateFromJson(JSONObject(s.toJson().toString()), "d"))
     }
 
     @Test fun emptyStateUsesDefaultServer() {
@@ -58,7 +68,7 @@ class ServerUrlTest {
     @Test fun normalizes() {
         assertEquals("wss://bag.onrender.com", normalizeServerUrl(" bag.onrender.com "))
         assertEquals("wss://bag.onrender.com", normalizeServerUrl("https://bag.onrender.com/"))
-        assertEquals("ws://192.168.1.5:8080", normalizeServerUrl("http://192.168.1.5:8080"))
+        assertEquals("", normalizeServerUrl("http://192.168.1.5:8080"))
         assertEquals("wss://x.test", normalizeServerUrl("wss://x.test"))
         assertEquals("", normalizeServerUrl("  "))
     }

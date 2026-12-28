@@ -1,19 +1,25 @@
 package app.bag.messenger.data
 
-/**
- * Приводит введённый пользователем адрес к виду ws:// или wss://.
- *  "bag.onrender.com"        -> "wss://bag.onrender.com"
- *  "https://bag.onrender.com/" -> "wss://bag.onrender.com"
- *  "http://192.168.1.5:8080" -> "ws://192.168.1.5:8080"
- */
+import java.net.URI
+import java.util.Locale
+
+/** Only authenticated TLS transport is supported. The path remains case-sensitive. */
 fun normalizeServerUrl(input: String): String {
-    var u = input.trim().trimEnd('/')
-    if (u.isEmpty()) return ""
-    u = when {
-        u.startsWith("wss://", true) || u.startsWith("ws://", true) -> u
-        u.startsWith("https://", true) -> "wss://" + u.substring(8)
-        u.startsWith("http://", true) -> "ws://" + u.substring(7)
-        else -> "wss://$u"
+    val raw = input.trim()
+    if (raw.isEmpty() || raw.length > 2048) return ""
+    val url = when {
+        raw.startsWith("https://", true) -> "wss://" + raw.substring(8)
+        raw.startsWith("wss://", true) -> "wss://" + raw.substring(6)
+        raw.contains("://") -> return ""
+        else -> "wss://$raw"
     }
-    return u
+    return runCatching {
+        val uri = URI(url)
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return ""
+        if (uri.userInfo != null || uri.fragment != null || uri.port !in -1..65535 || uri.port == 0) return ""
+        val port = if (uri.port == -1 || uri.port == 443) "" else ":${uri.port}"
+        val path = uri.rawPath.orEmpty().let { if (it == "/") "" else it }
+        val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+        "wss://$host$port$path$query"
+    }.getOrDefault("")
 }

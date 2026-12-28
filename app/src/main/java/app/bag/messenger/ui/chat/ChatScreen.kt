@@ -61,6 +61,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
@@ -77,7 +78,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
-import android.graphics.BitmapFactory
+import app.bag.messenger.data.BoundedImages
 import androidx.core.content.FileProvider
 import app.bag.messenger.data.Attachment
 import app.bag.messenger.data.forwarded
@@ -169,6 +170,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val typing by repo.typing.collectAsStateWithLifecycle()
     val self = peerId == repo.myId
     val isGroup = peerId.startsWith("g-")
+    val departed = isGroup && peerId in state.departedGroups
     val name = repo.nameOf(peerId)
     val msgs = state.messages[peerId].orEmpty()
     val chat = state.chats.find { it.id == peerId }
@@ -197,11 +199,25 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var favList by remember(peerId) { mutableStateOf(false) }      // сейчас показан список разделов, а не лента
     var wallRev by remember { mutableStateOf(0) }
     val wallPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) runCatching {
-            ctx.contentResolver.openInputStream(uri)?.use { input -> app.bag.messenger.ui.theme.customWallFile(ctx).outputStream().use { input.copyTo(it) } }
-            wallRev++
-            repo.updateSettings { it.copy(wall = "custom") }
-        }.onFailure { actions.toast("Не удалось загрузить картинку") }
+        if (uri != null) scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                    val sample = BoundedImages.sampleSize(bounds.outWidth, bounds.outHeight, 1600) ?: error("Фото слишком большое")
+                    val bmp = ctx.contentResolver.openInputStream(uri)?.use {
+                        android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                    } ?: error("Невозможно прочитать фото")
+                    try {
+                        val buf = java.io.ByteArrayOutputStream()
+                        check(bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, buf))
+                        app.bag.messenger.crypto.KeyVault.atomicWrite(android.util.AtomicFile(app.bag.messenger.ui.theme.customWallFile(ctx)), buf.toByteArray())
+                    } finally { bmp.recycle() }
+                }
+                wallRev++
+                repo.updateSettings { it.copy(wall = "custom") }
+            }.onFailure { actions.toast("Не удалось загрузить картинку") }
+        }
     }
     fun pinShortcut() {
         if (!androidx.core.content.pm.ShortcutManagerCompat.isRequestPinShortcutSupported(ctx)) { actions.toast("Лаунчер не поддерживает ярлыки"); return }
@@ -329,7 +345,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         IconButton({ actions.startCall(peerId, false) }) { Icon(Icons.Default.Call, "Звонок") }
                         IconButton({ actions.startCall(peerId, true) }) { Icon(Icons.Default.Videocam, "Видеозвонок") }
                     }
-                    if (isGroup && webrtc) {
+                    if (isGroup && !departed && webrtc) {
                         val others = chat?.members.orEmpty().filter { it != repo.myId }
                         if (others.isNotEmpty()) {
                             IconButton({ if (others.size < GROUP_MAX) actions.startGroupCall(others, false) else gcPick = false }) { Icon(Icons.Default.Call, "Групповой звонок") }
@@ -359,7 +375,9 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         },
         bottomBar = {
             val glassOn = app.bag.messenger.ui.theme.LocalGlass.current != null
-            Column(
+            if (departed) {
+                Text("Вы покинули группу. История доступна для чтения.", Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else Column(
                 Modifier.imePadding().navigationBarsPadding().then(
                     if (glassOn) Modifier.padding(horizontal = 8.dp, vertical = 4.dp).glassPanel(RoundedCornerShape(30.dp)) else Modifier.background(MaterialTheme.colorScheme.surface)
                 )
@@ -407,7 +425,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     if (showAttach) {
                         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton({ attach = false }, Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Закрыть", Modifier.size(20.dp)) }
-                            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 AttachItem(Icons.Outlined.Image, "Фото") { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                                 AttachItem(Icons.Outlined.Description, "Файл") { filePicker.launch(arrayOf("*/*")) }
                                 AttachItem(Icons.Outlined.Poll, "Опрос") { attach = false; dialog = "poll" }
@@ -764,11 +782,13 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
     val repo = LocalRepo.current
     when (a.kind) {
         "photo" -> {
-            val bmp = remember(a.path) {
-                a.path?.let { p -> runCatching { BitmapFactory.decodeFile(p, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap() }.getOrNull() }
+            val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, a.path) {
+                value = null
+                value = withContext(Dispatchers.IO) { a.path?.let { BoundedImages.decodeFile(it, 800)?.asImageBitmap() } }
             }
-            if (bmp != null) Image(
-                bmp, "Фото", Modifier.width(240.dp).heightIn(max = 320.dp).clip(RoundedCornerShape(12.dp)).clickable { openAttachment(ctx, a, actions.toast) },
+            val photo = bmp
+            if (photo != null) Image(
+                photo, "Фото", Modifier.width(240.dp).heightIn(max = 320.dp).clip(RoundedCornerShape(12.dp)).clickable { openAttachment(ctx, a, actions.toast) },
                 contentScale = ContentScale.Crop,
             ) else Text("Фото недоступно", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
