@@ -2,6 +2,7 @@
 // Самопроверка: два клиента, регистрация, занятость ID, присутствие, ретрансляция сообщения и SDP.
 process.env.USERS_FILE = require('path').join(require('os').tmpdir(), `bag-users-${process.pid}.json`);
 process.env.PORT = '0';
+process.env.QR_TTL_MS = '1500';   // QR-код входа в тестах живёт 1,5 с, чтобы проверить истечение
 const assert = require('assert');
 const WebSocket = require('ws');
 const { server } = require('./server');
@@ -213,6 +214,90 @@ server.listen(0, async () => {
     // реакцию можно снять
     sb.j({ type: 'status-react', author: 'story_a', sid: 's2', emoji: '' });
     assert.strictEqual((await sa2.next((m) => m.type === 'status-react')).emoji, '');
+
+
+    // ---- вход по QR: новое устройство показывает код и ждёт, телефон сканирует и подтверждает ----
+    const owner = await client(port);
+    owner.j({ type: 'hello', id: 'qr_owner', name: 'Владелец', token: 'tok-owner-0123456789', pub: PUB });
+    await owner.next((m) => m.type === 'hello-ok');
+    const qlid = 'c'.repeat(64);
+    const pc = await client(port);
+    pc.j({ type: 'link-wait', lid: qlid, token: 'tok-pc-0123456789abcdef', device: 'Windows' });
+    const waiting = await pc.next((m) => m.type === 'link-waiting');
+    assert(waiting.lid === qlid && waiting.ttl === 1500);
+    // тот же код нельзя занять второй раз (чужое устройство не подменит ожидающее)
+    const thief = await client(port);
+    thief.j({ type: 'link-wait', lid: qlid, token: 'tok-thief-0123456789abcd', device: 'Чужой' });
+    assert.strictEqual((await thief.next((m) => m.type === 'link-fail')).code, 'busy');
+    // плохой код и короткий токен отклоняются
+    const junk = await client(port);
+    junk.j({ type: 'link-wait', lid: 'zz', token: 'tok-pc-0123456789abcdef' });
+    assert.strictEqual((await junk.next((m) => m.type === 'link-fail')).code, 'bad-code');
+    junk.j({ type: 'link-wait', lid: 'd'.repeat(64), token: 'short' });
+    assert.strictEqual((await junk.next((m) => m.type === 'link-fail')).code, 'bad-code');
+    // без входа в аккаунт подтвердить нельзя
+    const anon = await client(port);
+    anon.j({ type: 'link-approve', lid: qlid, blob: 'X' });
+    assert.strictEqual((await anon.next((m) => m.type === 'error')).code, 'no-hello');
+    // телефон видит, кто просит вход
+    owner.j({ type: 'link-peek', lid: qlid });
+    const peek = await owner.next((m) => m.type === 'link-peek-result');
+    assert(peek.found && peek.device === 'Windows' && peek.ttl > 0 && peek.ttl <= 1500 && typeof peek.ip === 'string');
+    owner.j({ type: 'link-peek', lid: 'e'.repeat(64) });
+    assert.strictEqual((await owner.next((m) => m.type === 'link-peek-result')).found, false);
+    // подтверждение: ПК получает зашифрованный пакет и становится устройством аккаунта
+    owner.j({ type: 'link-approve', lid: qlid, blob: 'SEALED-FOR-PC' });
+    const pcOk = await pc.next((m) => m.type === 'link-ok');
+    assert(pcOk.id === 'qr_owner' && pcOk.blob === 'SEALED-FOR-PC' && pcOk.pub === PUB);
+    assert.strictEqual((await owner.next((m) => m.type === 'link-approved')).lid, qlid);
+    await owner.next((m) => m.type === 'devices-changed');
+    const pcHello = await client(port);
+    pcHello.j({ type: 'hello', id: 'qr_owner', name: 'Владелец', token: 'tok-pc-0123456789abcdef', device: 'Windows' });
+    await pcHello.next((m) => m.type === 'hello-ok');
+    // код одноразовый
+    owner.j({ type: 'link-approve', lid: qlid, blob: 'AGAIN' });
+    assert.strictEqual((await owner.next((m) => m.type === 'link-fail')).code, 'expired');
+
+    // отказ на телефоне доходит до ПК
+    const pc2 = await client(port), lid2 = 'f'.repeat(64);
+    pc2.j({ type: 'link-wait', lid: lid2, token: 'tok-pc2-0123456789abcdef' });
+    await pc2.next((m) => m.type === 'link-waiting');
+    owner.j({ type: 'link-deny', lid: lid2 });
+    assert.strictEqual((await pc2.next((m) => m.type === 'link-fail')).code, 'denied');
+    owner.j({ type: 'link-approve', lid: lid2, blob: 'LATE' });
+    assert.strictEqual((await owner.next((m) => m.type === 'link-fail')).code, 'expired');
+
+    // ПК закрыл окно — код пропадает
+    const pc3 = await client(port), lid3 = '1'.repeat(64);
+    pc3.j({ type: 'link-wait', lid: lid3, token: 'tok-pc3-0123456789abcdef' });
+    await pc3.next((m) => m.type === 'link-waiting');
+    pc3.close(); await new Promise((r) => setTimeout(r, 150));
+    owner.j({ type: 'link-peek', lid: lid3 });
+    assert.strictEqual((await owner.next((m) => m.type === 'link-peek-result')).found, false);
+
+    // код живёт ограниченное время
+    const pc4 = await client(port), lid4 = '2'.repeat(64);
+    pc4.j({ type: 'link-wait', lid: lid4, token: 'tok-pc4-0123456789abcdef' });
+    await pc4.next((m) => m.type === 'link-waiting');
+    await new Promise((r) => setTimeout(r, 1700));
+    owner.j({ type: 'link-approve', lid: lid4, blob: 'TOO-LATE' });
+    assert.strictEqual((await owner.next((m) => m.type === 'link-fail')).code, 'expired');
+
+    // лимит устройств: 5 уже занято — шестое не добавляется
+    for (let i = 0; i < 3; i++) {   // владелец + ПК = 2 устройства, добавим ещё три
+      const w = await client(port), l = String(i + 3).repeat(64);
+      w.j({ type: 'link-wait', lid: l, token: 'tok-fill-' + i + '-0123456789abc' });
+      await w.next((m) => m.type === 'link-waiting');
+      owner.j({ type: 'link-approve', lid: l, blob: 'B' });
+      await w.next((m) => m.type === 'link-ok');
+      await owner.next((m) => m.type === 'link-approved');
+    }
+    const pc6 = await client(port), lid6 = '6'.repeat(64);
+    pc6.j({ type: 'link-wait', lid: lid6, token: 'tok-pc6-0123456789abcdef' });
+    await pc6.next((m) => m.type === 'link-waiting');
+    owner.j({ type: 'link-approve', lid: lid6, blob: 'B' });
+    assert.strictEqual((await pc6.next((m) => m.type === 'link-fail')).code, 'too-many');
+    assert.strictEqual((await owner.next((m) => m.type === 'link-fail')).code, 'too-many');
 
     console.log('OK: все проверки сервера пройдены');
     process.exit(0);

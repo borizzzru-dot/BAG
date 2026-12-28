@@ -39,6 +39,7 @@ async function wakeDevice(id, d, kind) {
 }
 const CALL_QUEUE_MS = 45 * 1000;  // вызов, пришедший пока устройство спало, доставляется только если ему меньше 45 с
 const LINK_TTL_MS = 10 * 60 * 1000;
+const QR_TTL_MS = Number(process.env.QR_TTL_MS) || 3 * 60 * 1000;   // QR-код входа на новом устройстве живёт 3 минуты (дальше ПК показывает новый)
 
 // ---- TURN: временные учётные данные (схема coturn use-auth-secret) ----
 // TURN_SECRET и TURN_URLS ("turn:host:3478?transport=udp,turn:host:3478?transport=tcp") задаёт install-turn.sh.
@@ -112,6 +113,8 @@ const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 const online = new Map();        // id -> Map<devHash, ws>   (у аккаунта может быть несколько устройств)
 const watchers = new Map();      // id -> Set<ws>  (кто следит за этим id)
 const links = new Map();         // lid -> { id, blob, exp }  одноразовые коды привязки устройств
+const qrWaiters = new Map();     // lid -> { ws, h, device, ip, exp }  новые устройства, которые показывают QR и ждут подтверждения с телефона
+const qrSweep = () => { const t = Date.now(); for (const [k, v] of qrWaiters) if (v.exp < t || v.ws.readyState !== 1) { qrWaiters.delete(k); if (v.ws.qrLid === k) v.ws.qrLid = null; } };
 
 function send(ws, obj) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
@@ -158,8 +161,9 @@ const server = process.env.TLS_CERT && process.env.TLS_KEY
   : http.createServer(handler);
 const wss = new WebSocketServer({ server, maxPayload: MAX_FRAME });
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
   ws.id = null;
+  ws.ip = String((req && req.headers && req.headers['x-forwarded-for']) || '').split(',')[0].trim().slice(0, 64) || (req && req.socket && req.socket.remoteAddress) || '';
   ws.subs = new Set();
   ws.alive = true;
   ws.on('pong', () => { ws.alive = true; });
@@ -225,6 +229,24 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (m.type === 'link-wait') {
+      // новое устройство (без авторизации) показывает QR и ждёт, пока уже вошедшее устройство его подтвердит
+      ws.badLinks = ws.badLinks || 0;
+      const lid = String(m.lid || ''), token = String(m.token || '');
+      if (!/^[a-f0-9]{64}$/.test(lid) || token.length < 16 || token.length > 100) {
+        if (++ws.badLinks >= 5) { try { ws.close(4002, 'too many attempts'); } catch (_) {} return; }
+        send(ws, { type: 'link-fail', code: 'bad-code' });
+        return;
+      }
+      qrSweep();
+      if (ws.qrLid && qrWaiters.get(ws.qrLid)?.ws === ws) qrWaiters.delete(ws.qrLid);   // на одно соединение — один код
+      if (qrWaiters.has(lid) || qrWaiters.size >= 2000) { send(ws, { type: 'link-fail', code: 'busy' }); return; }
+      qrWaiters.set(lid, { ws, h: hash(token), device: String(m.device || 'Устройство').slice(0, 40), ip: ws.ip, exp: Date.now() + QR_TTL_MS });
+      ws.qrLid = lid;
+      send(ws, { type: 'link-waiting', lid, ttl: QR_TTL_MS });
+      return;
+    }
+
     if (!ws.id) { send(ws, { type: 'error', code: 'no-hello' }); return; }
 
     switch (m.type) {
@@ -259,6 +281,37 @@ wss.on('connection', (ws) => {
         if (mine >= 3) { send(ws, { type: 'link-fail', code: 'too-many-codes' }); return; }
         links.set(lid, { id: ws.id, blob, exp: nowMs + LINK_TTL_MS });
         send(ws, { type: 'link-opened', lid, ttl: LINK_TTL_MS });
+        return;
+      }
+      case 'link-peek': {
+        // телефон показывает, какое устройство просит вход, прежде чем человек подтвердит
+        qrSweep();
+        const lid = String(m.lid || ''), w = qrWaiters.get(lid);
+        if (!w) { send(ws, { type: 'link-peek-result', lid, found: false }); return; }
+        send(ws, { type: 'link-peek-result', lid, found: true, device: w.device, ip: w.ip, ttl: Math.max(0, w.exp - Date.now()) });
+        return;
+      }
+      case 'link-approve': {
+        qrSweep();
+        const lid = String(m.lid || ''), blob = String(m.blob || ''), w = qrWaiters.get(lid);
+        if (!/^[a-f0-9]{64}$/.test(lid) || !blob || blob.length > 200000) { send(ws, { type: 'link-fail', code: 'bad-code' }); return; }
+        if (!w) { send(ws, { type: 'link-fail', code: 'expired' }); return; }
+        const rec = users[ws.id];
+        if (!rec) { send(ws, { type: 'link-fail', code: 'bad-code' }); return; }
+        qrWaiters.delete(lid); if (w.ws.qrLid === lid) w.ws.qrLid = null;
+        if (rec.devices.length >= MAX_DEVICES && !rec.devices.some((d) => d.h === w.h)) {
+          send(w.ws, { type: 'link-fail', code: 'too-many' }); send(ws, { type: 'link-fail', code: 'too-many' }); return;
+        }
+        if (!rec.devices.some((d) => d.h === w.h)) rec.devices.push({ h: w.h, name: w.device, added: Date.now(), seen: 0 });
+        saveUsers();
+        send(w.ws, { type: 'link-ok', id: ws.id, blob, pub: rec.pub || null });
+        send(ws, { type: 'link-approved', lid });
+        for (const c of conns(ws.id)) send(c, { type: 'devices-changed' });
+        return;
+      }
+      case 'link-deny': {
+        const lid = String(m.lid || ''), w = qrWaiters.get(lid);
+        if (w) { qrWaiters.delete(lid); if (w.ws.qrLid === lid) w.ws.qrLid = null; send(w.ws, { type: 'link-fail', code: 'denied' }); }
         return;
       }
       case 'link-cancel': {
@@ -409,6 +462,7 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
+    if (ws.qrLid && qrWaiters.get(ws.qrLid)?.ws === ws) qrWaiters.delete(ws.qrLid);
     for (const id of ws.subs) { const s = watchers.get(id); if (s) { s.delete(ws); if (!s.size) watchers.delete(id); } }
     if (ws.id) {
       const devs = online.get(ws.id);

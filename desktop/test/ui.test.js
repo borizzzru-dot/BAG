@@ -394,3 +394,74 @@ test('контакт без переписки (так выглядит акка
   assert.equal(await b.ev(`__bag.client.state.profile.id`), 'ui_zhanna');
   assert.equal(await b.ev(`!!__bag.client.state.chats['ui_nobody']`), true);
 });
+
+// ---------- вход по QR ----------
+async function phone(id, name = 'Телефон', port = PORT) {
+  const { register, BagClient } = await import('../src/core/client.js');
+  const st = await register({ url: `ws://127.0.0.1:${port}`, name, id, device: 'Android', WS: globalThis.WebSocket });
+  const c = new BagClient({ state: st, WS: globalThis.WebSocket, device: 'Android' });
+  const hello = new Promise((r) => c.on('hello', r)); c.start(); await hello;
+  return c;
+}
+const qrTab = async (a, port = PORT) => { await a.until(`!!document.querySelector('.onb')`); await a.ev(`document.querySelector('.onb input').value='ws://127.0.0.1:${port}'`); await a.ev(`[...document.querySelectorAll('.onb .tabs button')].find(b=>b.textContent==='Вход по QR').click()`); await a.until(`!!document.querySelector('.qrbox svg')`, 15000); return a.ev(`document.querySelector('.qrbox').dataset.payload`); };
+const freshApp = async (n) => { const dir = mkdtempSync(join(tmpdir(), 'bagqr-')); const a = await launch(9300 + n + Math.floor(Math.random() * 50) * 10, dir); a.dir = dir; apps.push(a); return a; };
+
+test('вход по QR: ПК показывает код, телефон сканирует и подтверждает, ПК входит в тот же аккаунт и остаётся в нём после перезапуска', async () => {
+  const { parseQrLogin } = await import('../src/core/client.js');
+  const ph = await phone('qr_phone');
+  ph.state.contacts.push({ id: 'qr_friend', name: 'Друг', fav: true, pub: '', pendingPub: '', keyChanged: false });
+  const pc = await freshApp(21);
+  const payload = await qrTab(pc);
+  const q = parseQrLogin(payload);
+  assert.ok(q && q.serverUrl === `ws://127.0.0.1:${PORT}`, 'в QR адрес сервера и код: ' + payload);
+  // QR нарисован настоящий и достаточно крупный
+  const box = JSON.parse(await pc.ev(`(()=>{const r=document.querySelector('.qrbox svg').getBoundingClientRect();return JSON.stringify({w:r.width,h:r.height,paths:document.querySelector('.qrbox svg path').getAttribute('d').length})})()`));
+  assert.ok(box.w >= 200 && box.h >= 200 && box.paths > 500, JSON.stringify(box));
+  // телефон видит, что за устройство просит вход, и подтверждает
+  const peek = await ph.qrPeek(q.code);
+  assert.ok(peek.found && peek.device === 'Windows' && peek.ttl > 0, JSON.stringify(peek));
+  assert.deepEqual(await ph.qrApprove(q.code), { ok: true });
+  await pc.until(`!!document.querySelector('.app')`, 20000);
+  assert.equal(await pc.ev(`__bag.client.state.profile.id`), 'qr_phone');
+  assert.equal(await pc.ev(`__bag.client.state.profile.pub`), ph.state.profile.pub, 'тот же ключ аккаунта');
+  assert.equal(await pc.ev(`!!__bag.client.state.contacts.find(c=>c.id==='qr_friend')`), true, 'контакты перенесены');
+  await pc.until(`document.querySelector('.conn')?.textContent==='в сети'`, 20000);
+  // оба устройства в списке устройств аккаунта
+  ph.refreshDevices(); await sleep(500);
+  assert.ok(ph.devices.some((d) => d.name === 'Windows'), JSON.stringify(ph.devices));
+  // и после перезапуска входить заново не нужно
+  await sleep(1500);
+  const pc2 = await restart(pc);
+  await pc2.until(`!!document.querySelector('.app')`, 20000);
+  assert.equal(await pc2.ev(`__bag.client.state.profile.id`), 'qr_phone');
+  await pc2.until(`document.querySelector('.conn')?.textContent==='в сети'`, 20000);
+  ph.stop();
+});
+
+test('QR-код обновляется, когда истёк; старый больше не принимает подтверждение; отказ на телефоне виден на ПК', async () => {
+  const { parseQrLogin } = await import('../src/core/client.js');
+  // отдельный сервер, где QR-код живёт всего 2,5 с — иначе ждать обновления пришлось бы 3 минуты
+  const port2 = PORT + 600;
+  const srv2 = spawn(process.execPath, ['server.js'], { cwd: new URL('../../server/', import.meta.url), env: { ...process.env, PORT: String(port2), HOST: '127.0.0.1', QR_TTL_MS: '2500', USERS_FILE: join(mkdtempSync(join(tmpdir(), 'bag-')), 'u2.json') }, stdio: 'ignore' });
+  after(() => srv2.kill());
+  for (let i = 0; i < 40; i++) { try { if ((await fetch(`http://127.0.0.1:${port2}/health`)).ok) break; } catch {} await sleep(200); }
+  const ph = await phone('qr_phone2', 'Телефон', port2);
+  const pc = await freshApp(22);
+  const p1 = await qrTab(pc, port2);
+  await pc.until(`document.querySelector('.qrbox').dataset.payload !== ${JSON.stringify(p1)}`, 15000);   // сервер в тесте держит код 2,5 с
+  const p2 = await pc.ev(`document.querySelector('.qrbox').dataset.payload`);
+  assert.notEqual(parseQrLogin(p1).code, parseQrLogin(p2).code);
+  assert.deepEqual(await ph.qrApprove(parseQrLogin(p1).code), { ok: false, code: 'expired' });
+  // отказ
+  await ph.qrDeny(parseQrLogin(p2).code);
+  await pc.until(`document.querySelector('.err')?.textContent.includes('отклонён')`, 5000);
+  assert.equal(await pc.ev(`document.querySelectorAll('.qrbox svg').length`), 0);
+  await pc.ev(`[...document.querySelectorAll('.onb .btn')].find(b=>b.textContent==='Показать QR-код снова').click()`);
+  await pc.until(`!!document.querySelector('.qrbox svg')`, 15000);
+  // уход с вкладки останавливает ожидание: код пропадает с сервера
+  const p3 = await pc.ev(`document.querySelector('.qrbox').dataset.payload`);
+  await pc.ev(`[...document.querySelectorAll('.onb .tabs button')].find(b=>b.textContent==='Регистрация').click()`);
+  await sleep(400);
+  assert.equal((await ph.qrPeek(parseQrLogin(p3).code)).found, false);
+  ph.stop();
+});

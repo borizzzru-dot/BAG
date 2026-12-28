@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bag.messenger.R
+import app.bag.messenger.data.QrLoginTarget
+import app.bag.messenger.data.parseQrLogin
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.LocalRepo
 import com.google.zxing.BarcodeFormat
@@ -74,13 +76,15 @@ fun parseProfileQr(raw: String?): String? {
     return id.takeIf { Regex("^[a-z0-9_]{4,20}$").matches(it) }
 }
 
-/** Системный сканер Google (камера и разрешение не нужны приложению). */
-fun startQrScan(ctx: Context, onId: (String) -> Unit, onFail: (String) -> Unit) {
+/** Системный сканер Google (камера и разрешение не нужны приложению). QR входа нового устройства уходит в onLogin. */
+fun startQrScan(ctx: Context, onId: (String) -> Unit, onLogin: ((QrLoginTarget) -> Unit)? = null, onFail: (String) -> Unit) {
     val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
     GmsBarcodeScanning.getClient(ctx, opts).startScan()
         .addOnSuccessListener { b ->
+            val login = parseQrLogin(b.rawValue)
+            if (login != null && onLogin != null) { onLogin(login); return@addOnSuccessListener }
             val id = parseProfileQr(b.rawValue)
-            if (id != null) onId(id) else onFail("Это не QR-код профиля BAG")
+            if (id != null) onId(id) else onFail(if (login != null) "Это QR-код входа. Откройте Настройки → Устройства и отсканируйте его там" else "Это не QR-код профиля BAG")
         }
         .addOnFailureListener { e ->
             val msg = e.message.orEmpty()
@@ -92,19 +96,21 @@ fun startQrScan(ctx: Context, onId: (String) -> Unit, onFail: (String) -> Unit) 
 @Composable
 fun QrScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
     var scanned by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var loginTarget by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<QrLoginTarget?>(null) }
     val repo = LocalRepo.current
     val actions = LocalActions.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val st by repo.state.collectAsStateWithLifecycle()
     val me = st.profile ?: return
     scanned?.let { ScannedContactDialog(it, { scanned = null }, onOpenChat) }
+    loginTarget?.let { QrLoginDialog(it) { loginTarget = null } }
     val link = profileLink(me.id)
     val logo = ImageBitmap.imageResource(R.drawable.bag_logo)
     Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color(0xFF2E2E36), Color(0xFF0E0E12))))) {
         Box(Modifier.statusBarsPadding().padding(12.dp).fillMaxWidth()) {
             IconButton(onBack, Modifier.align(Alignment.CenterStart).background(Color.White.copy(alpha = 0.12f), CircleShape)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Color.White) }
             OutlinedButton(
-                { startQrScan(ctx, { scanned = it }) { actions.toast(it) } }, Modifier.align(Alignment.CenterEnd),
+                { startQrScan(ctx, { scanned = it }, { loginTarget = it }) { actions.toast(it) } }, Modifier.align(Alignment.CenterEnd),
                 colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
             ) { Icon(Icons.Filled.QrCodeScanner, null, Modifier.size(20.dp)); Spacer(Modifier.size(8.dp)); Text("Сканировать QR-код") }
         }

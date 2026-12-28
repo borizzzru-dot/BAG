@@ -163,7 +163,7 @@ export async function openSettings(tab = 'profile') {
         const tick = () => { const s = Math.max(0, Math.round((until - Date.now()) / 1000)); left.textContent = `Действует ещё ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; if (!s) { clearInterval(tmr); clear(codeBox); code = null; } };
         tick(); tmr = setInterval(tick, 1000);
         codeBox.append(h('div', { class: 'big-code' }, cd), h('div', { class: 'row' }, left, h('div', { class: 'grow' }), h('button', { class: 'btn', onclick: () => navigator.clipboard.writeText(cd).then(() => toast('Код скопирован')) }, 'Копировать'), h('button', { class: 'btn', onclick: () => { stopCode(); clear(codeBox); } }, 'Отменить')),
-          h('p', { class: 'hint' }, 'На другом устройстве: «Уже есть аккаунт» → введите код. Код одноразовый. Он передаёт ключ шифрования, поэтому не показывайте его посторонним.'));
+          h('p', { class: 'hint' }, 'На новом устройстве выберите вход по коду (на ПК — вкладка «По коду») и введите его. Код одноразовый. Он передаёт ключ шифрования, поэтому не показывайте его посторонним.'));
       } }, 'Подключить новое устройство');
       p.append(h('p', { class: 'hint' }, 'До 5 устройств на аккаунт. Сообщения и контакты видны на всех.'), list, h('div', { style: { marginTop: '14px' } }, gen), codeBox);
     },

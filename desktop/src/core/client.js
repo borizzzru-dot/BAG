@@ -54,15 +54,8 @@ export async function register({ url, name, id, bio = '', device = 'Windows', WS
   return st;
 }
 
-/** Присоединить это устройство к существующему аккаунту по коду с другого устройства (Android или ПК). */
-export async function linkJoin({ url, code, device = 'Windows', WS = globalThis.WebSocket }) {
-  const u = normalizeServerUrl(url);
-  if (!u) throw new Error('no-url');
-  if (!C.isValidCode(code)) throw new Error('bad-code');
-  const lk = await C.linkKeys(code);
-  const token = crypto.randomUUID();
-  const r = await oneShot(u, WS, { type: 'link-join', lid: lk.lid, token, device }, (m) => m.type === 'link-ok' || m.type === 'link-fail');
-  if (r.type !== 'link-ok') throw new Error(r.code || 'bad-code');
+/** Разбирает пакет, который старое устройство запечатало кодом, и собирает состояние нового устройства. */
+async function stateFromLink({ u, lk, token, r }) {
   const plain = await C.openText(lk.key, 'bag-link', r.blob);
   if (!plain) throw new Error('bad-code');
   let b; try { b = JSON.parse(plain); } catch { throw new Error('bad-code'); }
@@ -78,6 +71,66 @@ export async function linkJoin({ url, code, device = 'Windows', WS = globalThis.
   return st;
 }
 
+/** Присоединить это устройство к существующему аккаунту по коду с другого устройства (Android или ПК). */
+export async function linkJoin({ url, code, device = 'Windows', WS = globalThis.WebSocket }) {
+  const u = normalizeServerUrl(url);
+  if (!u) throw new Error('no-url');
+  if (!C.isValidCode(code)) throw new Error('bad-code');
+  const lk = await C.linkKeys(code);
+  const token = crypto.randomUUID();
+  const r = await oneShot(u, WS, { type: 'link-join', lid: lk.lid, token, device }, (m) => m.type === 'link-ok' || m.type === 'link-fail');
+  if (r.type !== 'link-ok') throw new Error(r.code || 'bad-code');
+  return stateFromLink({ u, lk, token, r });
+}
+
+/** Содержимое QR-кода входа: код из 20 знаков (из него считаются и «адрес» на сервере, и ключ шифрования) и адрес сервера. */
+export const qrLoginPayload = (serverUrl, code) => `bag://login?c=${encodeURIComponent(C.normalizeCode(code))}&s=${encodeURIComponent(serverUrl)}`;
+export function parseQrLogin(text) {
+  const m = /^bag:\/\/login\?(.+)$/.exec(String(text || '').trim()); if (!m) return null;
+  const q = new URLSearchParams(m[1]); const code = C.normalizeCode(q.get('c') || ''), s = normalizeServerUrl(q.get('s') || '');
+  return code.length === 20 && s ? { code, serverUrl: s } : null;
+}
+
+/**
+ * Вход по QR-коду. Это устройство показывает QR (onCode получает текст для QR), а телефон, где аккаунт уже открыт,
+ * сканирует его и подтверждает вход. Ключ аккаунта приходит запечатанным кодом из QR: сервер его прочитать не может.
+ * QR действует 3 минуты — потом автоматически выдаётся новый. Возвращает { done: Promise<state>, cancel() }.
+ */
+export function qrLogin({ url, device = 'Windows', WS = globalThis.WebSocket, onCode = () => {} }) {
+  const u = normalizeServerUrl(url);
+  let cancelled = false, cur = null, rejectAll = () => {};
+  const done = new Promise((resolve, reject) => {
+    rejectAll = reject;
+    if (!u) { reject(new Error('no-url')); return; }
+    const round = async () => {
+      if (cancelled) return;
+      const code = C.newLinkCode(), lk = await C.linkKeys(code), token = crypto.randomUUID();
+      if (cancelled) return;
+      let finished = false, gotOk = false, timer = null, sock;
+      const end = (fn, v) => { if (finished) return; finished = true; clearTimeout(timer); try { sock.close(); } catch {} fn(v); };
+      try { sock = new WS(u); } catch { reject(new Error('network')); return; }
+      cur = sock;
+      sock.onopen = () => sock.send(JSON.stringify({ type: 'link-wait', lid: lk.lid, token, device }));
+      sock.onmessage = async (ev) => {
+        let m; try { m = JSON.parse(ev.data); } catch { return; }
+        if (m.type === 'link-waiting') {
+          onCode({ code, payload: qrLoginPayload(u, code), ttl: m.ttl });
+          timer = setTimeout(() => end(round), (m.ttl || 180000) + 1000);   // истёк — показываем новый
+        } else if (m.type === 'link-ok') {
+          gotOk = true;
+          try { const st = await stateFromLink({ u, lk, token, r: m }); end(resolve, st); } catch (e) { end(reject, e); }
+        } else if (m.type === 'link-fail') {
+          if (m.code === 'busy') end(round); else end(reject, new Error(m.code || 'bad-code'));
+        }
+      };
+      sock.onerror = () => { if (!gotOk) end(reject, new Error('network')); };
+      sock.onclose = () => { if (!gotOk) end(reject, new Error('network')); };
+    };
+    round().catch(reject);
+  });
+  return { done, cancel() { cancelled = true; try { cur?.close(); } catch {} rejectAll(new Error('cancelled')); } };
+}
+
 export class BagClient extends Emitter {
   constructor({ state, WS = globalThis.WebSocket, device = 'Windows', onChange = () => {} }) {
     super();
@@ -87,7 +140,7 @@ export class BagClient extends Emitter {
     this.turn = null; this.stranger = new Map(); this.lookups = new Map();
     this.#stopped = true; this.#backoff = 1000;
   }
-  #ws = null; #stopped; #backoff; #timers = {}; #lastRx = 0; #linkWaiter = null; #saveT = null;
+  #ws = null; #stopped; #backoff; #timers = {}; #lastRx = 0; #linkWaiter = null; #saveT = null; #asks = new Set();
 
   get me() { return this.state.profile?.id; }
   get priv() { return this.state.profile?.priv; }
@@ -198,6 +251,7 @@ export class BagClient extends Emitter {
 
   // ---------- события сервера ----------
   async #handle(m) {
+    for (const w of [...this.#asks]) if (w.pred(m)) { w.res(m); return; }   // ответы на разовые запросы (вход по QR)
     switch (m.type) {
       case 'hello-ok':
         this.turn = m.turn || null; this.#backoff = 1000;
@@ -597,17 +651,43 @@ export class BagClient extends Emitter {
   }
 
   // ---------- устройства / профиль ----------
+  /** Пакет для нового устройства: ключ аккаунта, имя и контакты. Запечатывается кодом, сервер его прочитать не может. */
+  async #linkBlob(lk) {
+    const p = this.state.profile;
+    const blob = JSON.stringify({ priv: p.priv, pub: p.pub, name: p.name, bio: p.bio || '', contacts: this.state.contacts.map((c) => ({ id: c.id, name: c.name, fav: !!c.fav, pub: c.pub || '' })) });
+    return C.sealText(lk.key, 'bag-link', blob);
+  }
   /** Код для подключения другого устройства (Android или ПК); действует 10 минут. null — не удалось. */
   async createLinkCode() {
-    const p = this.state.profile;
     const code = C.newLinkCode(), lk = await C.linkKeys(code);
-    const blob = JSON.stringify({ priv: p.priv, pub: p.pub, name: p.name, bio: p.bio || '', contacts: this.state.contacts.map((c) => ({ id: c.id, name: c.name, fav: !!c.fav, pub: c.pub || '' })) });
-    const sealed = await C.sealText(lk.key, 'bag-link', blob);
+    const sealed = await this.#linkBlob(lk);
     const ok = new Promise((res) => { this.#linkWaiter = res; setTimeout(() => res(false), 6000); });
     if (!this.send({ type: 'link-open', lid: lk.lid, blob: sealed })) { this.#linkWaiter = null; return null; }
     const r = await ok; this.#linkWaiter = null;
     return r ? code : null;
   }
+  /** Разовый запрос с ожиданием ответа; null — не дождались или нет связи. */
+  #ask(msg, pred, ms = 6000) {
+    return new Promise((res) => {
+      const w = { pred, res: (m) => { clearTimeout(t); this.#asks.delete(w); res(m); } };
+      const t = setTimeout(() => { this.#asks.delete(w); res(null); }, ms);
+      this.#asks.add(w);
+      if (!this.send(msg)) { clearTimeout(t); this.#asks.delete(w); res(null); }
+    });
+  }
+  /** Какое устройство показывает этот QR-код входа: { found, device, ip, ttl } (null — нет ответа сервера). */
+  async qrPeek(code) {
+    const lk = await C.linkKeys(code);
+    const r = await this.#ask({ type: 'link-peek', lid: lk.lid }, (m) => m.type === 'link-peek-result' && m.lid === lk.lid);
+    return r ? { found: !!r.found, device: r.device || '', ip: r.ip || '', ttl: r.ttl || 0 } : null;
+  }
+  /** Подтвердить вход нового устройства по его QR-коду: { ok: true } или { ok: false, code }. */
+  async qrApprove(code) {
+    const lk = await C.linkKeys(code), sealed = await this.#linkBlob(lk);
+    const r = await this.#ask({ type: 'link-approve', lid: lk.lid, blob: sealed }, (m) => (m.type === 'link-approved' && m.lid === lk.lid) || m.type === 'link-fail');
+    return r?.type === 'link-approved' ? { ok: true } : { ok: false, code: r?.code || 'timeout' };
+  }
+  async qrDeny(code) { this.send({ type: 'link-deny', lid: (await C.linkKeys(code)).lid }); }
   async cancelLinkCode(code) { this.send({ type: 'link-cancel', lid: (await C.linkKeys(code)).lid }); }
   refreshDevices() { this.send({ type: 'devices' }); }
   revokeDevice(d) { this.send({ type: 'device-revoke', d }); }

@@ -1,10 +1,11 @@
 import './stt.js';
 import './diag.js';
-import { BagClient, register, linkJoin, emptyState, normalizeServerUrl, FILE_LIMIT, isGroupId } from '../core/client.js';
+import { BagClient, register, linkJoin, qrLogin, emptyState, normalizeServerUrl, FILE_LIMIT, isGroupId } from '../core/client.js';
 import { CallManager } from '../core/call.js';
 import { isValidCode, normalizeCode } from '../core/crypto.js';
 import { h, $, clear, avatar, avatarColor, fmtClock, fmtListTime, fmtDay, fmtSize, linkify, blobToB64, downscalePhoto, badgeIcon } from './util.js';
 import { ico } from './icons.js';
+import { qrSvg } from './qr.js';
 import { ctx, toast, errText, applyTheme, open as openUrl } from './ctx.js';
 import { loadStateEx, saveState, getBlob, wipe } from './store.js';
 import { openSettings, openInfo, openPollDialog, openEventDialog, openContactPicker, confirmBox, lightbox, cmpVer, modal } from './dialogs.js';
@@ -85,7 +86,27 @@ function onboarding(notice = '') {
   const pLink = h('div', null, h('label', { class: 'field' }, h('span', null, 'Код с другого устройства'), code),
     h('p', { class: 'hint' }, 'На телефоне: Ещё → Настройки → Устройства → «Подключить устройство». Появится код на 10 минут. Переписка, контакты и ключ шифрования перейдут сюда.'));
   const tabs = h('div', { class: 'tabs' });
-  const draw = () => { clear(tabs); [['new', 'Новый аккаунт'], ['link', 'Уже есть аккаунт']].forEach(([k, l]) => tabs.append(h('button', { class: mode === k ? 'on' : '', onclick: () => { mode = k; draw(); err.textContent = ''; } }, l))); pNew.style.display = mode === 'new' ? '' : 'none'; pLink.style.display = mode === 'link' ? '' : 'none'; go.textContent = mode === 'new' ? 'Создать аккаунт' : 'Подключить к аккаунту'; };
+  // вход по QR: этот компьютер показывает код, телефон с открытым аккаунтом сканирует и подтверждает
+  const qrBox = h('div', { class: 'qrbox' }), qrStat = h('p', { class: 'hint qrstat' });
+  const qrRetry = h('button', { class: 'btn', style: { width: '100%', display: 'none' }, onclick: () => qrStart() }, 'Показать QR-код снова');
+  const pQr = h('div', null, qrBox, qrStat, qrRetry,
+    h('p', { class: 'hint' }, 'На телефоне откройте BAG: меню ⋮ → «Сканировать QR-код» (или Настройки → Устройства → «Войти по QR-коду») и наведите камеру на этот код. Аккаунт, ключ шифрования и контакты перейдут сюда.'));
+  let qrSess = null;
+  const qrStop = () => { qrSess?.cancel(); qrSess = null; };
+  const qrStart = () => {
+    qrStop(); clear(qrBox); qrRetry.style.display = 'none'; err.textContent = ''; qrStat.textContent = 'Готовлю QR-код…';
+    const sess = qrSess = qrLogin({ url: server.value, onCode: ({ payload }) => { if (qrSess !== sess) return; clear(qrBox); qrBox.dataset.payload = payload; qrBox.append(qrSvg(payload)); qrStat.textContent = 'Ждём подтверждения на телефоне…'; } });
+    sess.done.then((st) => { if (qrSess !== sess) return; qrSess = null; native.mainLogWrite?.('вход по QR выполнен'); startMain(st); },
+      (e) => { if (qrSess !== sess || e.message === 'cancelled') return; qrSess = null; clear(qrBox); qrStat.textContent = ''; err.textContent = errText(e); qrRetry.style.display = ''; });
+  };
+  const draw = () => {
+    clear(tabs);
+    [['new', 'Регистрация'], ['qr', 'Вход по QR'], ['link', 'По коду']].forEach(([k, l]) => tabs.append(h('button', { class: mode === k ? 'on' : '', onclick: () => { if (mode === k) return; mode = k; err.textContent = ''; draw(); } }, l)));
+    pNew.style.display = mode === 'new' ? '' : 'none'; pLink.style.display = mode === 'link' ? '' : 'none'; pQr.style.display = mode === 'qr' ? '' : 'none';
+    go.style.display = mode === 'qr' ? 'none' : ''; go.textContent = mode === 'new' ? 'Создать аккаунт' : 'Подключить к аккаунту';
+    if (mode === 'qr') qrStart(); else qrStop();
+  };
+  server.addEventListener('change', () => { if (mode === 'qr') qrStart(); });
   code.addEventListener('input', () => { const n = normalizeCode(code.value).slice(0, 20); code.value = (n.match(/.{1,4}/g) || []).join('-'); });
   go.onclick = async () => {
     if (busy) return; busy = true; go.disabled = true; err.textContent = '';
@@ -105,7 +126,7 @@ function onboarding(notice = '') {
   [name, id, code, server].forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') go.onclick(); }));
   draw();
   root.append(h('div', { class: 'onb' }, h('div', { class: 'card' }, h('img', { class: 'logo', src: '../assets/logo.png' }), h('h1', null, 'BAG'), h('div', { class: 'sub' }, 'Звонки и сообщения со сквозным шифрованием'),
-    tabs, h('label', { class: 'field' }, h('span', null, 'Сервер'), server), pNew, pLink, go, err)));
+    tabs, h('label', { class: 'field' }, h('span', null, 'Сервер'), server), pNew, pQr, pLink, go, err)));
 }
 
 // =============================================================== основной экран

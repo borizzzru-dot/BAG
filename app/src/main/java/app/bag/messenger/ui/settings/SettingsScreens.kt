@@ -290,7 +290,9 @@ private fun DevicesSection() {
     var code by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var revoke by remember { mutableStateOf<DeviceInfo?>(null) }
+    var loginTarget by remember { mutableStateOf<app.bag.messenger.data.QrLoginTarget?>(null) }
     androidx.compose.runtime.LaunchedEffect(conn) { if (conn == ConnState.ONLINE) repo.refreshDevices() }
+    loginTarget?.let { app.bag.messenger.ui.more.QrLoginDialog(it) { loginTarget = null } }
 
     Header("Мои устройства")
     if (devices.isEmpty()) {
@@ -312,9 +314,21 @@ private fun DevicesSection() {
             if (!d.current) TextButton({ revoke = d }) { Text("Отключить", color = MaterialTheme.colorScheme.error) }
         }
     }
+    Header("Войти по QR-коду")
+    Text(
+        "На новом устройстве (BAG для Windows) выберите вкладку «Вход по QR» и отсканируйте показанный код здесь. Аккаунт, ключ шифрования и контакты перейдут на него.",
+        Modifier.padding(16.dp, 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Button(
+        enabled = conn == ConnState.ONLINE,
+        onClick = {
+            app.bag.messenger.ui.more.startQrScan(ctx, { actions.toast("Это QR-код профиля. Для входа нужен QR со страницы входа BAG") }, { loginTarget = it }) { actions.toast(it) }
+        },
+        modifier = Modifier.padding(16.dp),
+    ) { Text("Войти по QR-коду") }
     Header("Подключить новое устройство")
     Text(
-        "Установите BAG на другом устройстве, выберите «У меня уже есть аккаунт» и введите код. Код одноразовый и действует 10 минут. Максимум 5 устройств.",
+        "Установите BAG на другом устройстве, выберите вход по коду («По коду» на компьютере) и введите его. Код одноразовый и действует 10 минут. Максимум 5 устройств.",
         Modifier.padding(16.dp, 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     val c = code

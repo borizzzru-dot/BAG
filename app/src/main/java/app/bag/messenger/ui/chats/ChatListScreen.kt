@@ -117,8 +117,10 @@ fun ChatListScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var scanned by remember { mutableStateOf<String?>(null) }
+    var loginTarget by remember { mutableStateOf<app.bag.messenger.data.QrLoginTarget?>(null) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     scanned?.let { app.bag.messenger.ui.more.ScannedContactDialog(it, { scanned = null }, onOpenChat) }
+    loginTarget?.let { app.bag.messenger.ui.more.QrLoginDialog(it) { loginTarget = null } }
 
     // истории: свёрнуты в маленькие кружки у заголовка, потянули список вниз — стали большими
     var storiesOpen by rememberSaveable { mutableStateOf(false) }
@@ -190,7 +192,7 @@ fun ChatListScreen(
                                 entry("Избранное", Icons.Default.Bookmark, onOpenFavorites)
                                 entry("Мой QR-код", Icons.Default.QrCode2, onOpenQr)
                                 entry("Сканировать QR-код", Icons.Default.QrCodeScanner) {
-                                    app.bag.messenger.ui.more.startQrScan(ctx, { scanned = it }) { actions.toast(it) }
+                                    app.bag.messenger.ui.more.startQrScan(ctx, { scanned = it }, { loginTarget = it }) { actions.toast(it) }
                                 }
                             }
                         }

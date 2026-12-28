@@ -46,6 +46,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     val devices: StateFlow<List<DeviceInfo>> = _devices.asStateFlow()
     private var linkWaiter: CompletableDeferred<Boolean>? = null
     private var joinWaiter: CompletableDeferred<JSONObject?>? = null
+    /** Разовые вопросы серверу с ожиданием ответа (вход по QR). */
+    private val asks = java.util.concurrent.CopyOnWriteArrayList<Pair<(JSONObject) -> Boolean, CompletableDeferred<JSONObject>>>()
 
     private val file = File(ctx.filesDir, "bag_state.json")
     private val _state = MutableStateFlow(load())
@@ -311,20 +313,56 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     // ---------------- несколько устройств ----------------
     /** Старое устройство: создаёт одноразовый код (действует 10 минут) для подключения нового. null — не удалось. */
     suspend fun createLinkCode(): String? {
-        val p = _state.value.profile ?: return null
-        val priv = privB64 ?: return null
-        if (p.pub.isBlank()) return null
         val code = Crypto.newLinkCode()
         val lk = Crypto.linkKeys(code)
-        val blob = JSONObject().put("priv", priv).put("pub", p.pub).put("name", p.name).put("bio", p.bio)
-            .put("contacts", JSONArray(_state.value.contacts.map { JSONObject().put("id", it.id).put("name", it.name).put("fav", it.favorite).put("pub", it.pub) }))
-        val sealed = Crypto.sealText(lk.key, "bag-link", blob.toString())
+        val sealed = sealedLinkBlob(lk) ?: return null
         val w = CompletableDeferred<Boolean>()
         linkWaiter = w
         if (!signaling.send(JSONObject().put("type", "link-open").put("lid", lk.lid).put("blob", sealed))) { linkWaiter = null; return null }
         val ok = withTimeoutOrNull(6000) { w.await() } ?: false
         linkWaiter = null
         return if (ok) code else null
+    }
+
+    /** Пакет для нового устройства (ключ аккаунта, имя, контакты), запечатанный кодом: сервер прочитать его не может. */
+    private fun sealedLinkBlob(lk: Crypto.LinkKeys): String? {
+        val p = _state.value.profile ?: return null
+        val priv = privB64 ?: return null
+        if (p.pub.isBlank()) return null
+        val blob = JSONObject().put("priv", priv).put("pub", p.pub).put("name", p.name).put("bio", p.bio)
+            .put("contacts", JSONArray(_state.value.contacts.map { JSONObject().put("id", it.id).put("name", it.name).put("fav", it.favorite).put("pub", it.pub) }))
+        return Crypto.sealText(lk.key, "bag-link", blob.toString())
+    }
+
+    private suspend fun ask(msg: JSONObject, ms: Long = 6000, match: (JSONObject) -> Boolean): JSONObject? {
+        val d = CompletableDeferred<JSONObject>()
+        val entry = match to d
+        asks.add(entry)
+        try {
+            if (!signaling.send(msg)) return null
+            return withTimeoutOrNull(ms) { d.await() }
+        } finally { asks.remove(entry) }
+    }
+
+    /** Какое устройство показывает этот QR-код входа (null — сервер не ответил). */
+    suspend fun qrPeek(code: String): QrPeek? {
+        val lk = Crypto.linkKeys(code)
+        val r = ask(JSONObject().put("type", "link-peek").put("lid", lk.lid)) { it.optString("type") == "link-peek-result" && it.optString("lid") == lk.lid } ?: return null
+        return QrPeek(r.optBoolean("found"), r.optString("device"), r.optString("ip"))
+    }
+
+    /** Подтвердить вход нового устройства по его QR-коду. null — готово, иначе код ошибки сервера или «timeout». */
+    suspend fun qrApprove(code: String): String? {
+        val lk = Crypto.linkKeys(code)
+        val sealed = sealedLinkBlob(lk) ?: return "no-profile"
+        val r = ask(JSONObject().put("type", "link-approve").put("lid", lk.lid).put("blob", sealed)) {
+            (it.optString("type") == "link-approved" && it.optString("lid") == lk.lid) || it.optString("type") == "link-fail"
+        } ?: return "timeout"
+        return if (r.optString("type") == "link-approved") null else r.optString("code", "bad-code")
+    }
+
+    fun qrDeny(code: String) {
+        signaling.send(JSONObject().put("type", "link-deny").put("lid", Crypto.linkKeys(code).lid))
     }
 
     fun cancelLinkCode(code: String) {
@@ -401,6 +439,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     @Volatile var turn: JSONObject? = null
 
     private fun handle(m: JSONObject) {
+        for (a in asks) if (a.first(m)) { a.second.complete(m); return }
         when (m.optString("type")) {
             "hello-ok" -> {
                 turn = m.optJSONObject("turn")
