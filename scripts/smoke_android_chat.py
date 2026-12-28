@@ -185,7 +185,14 @@ def main():
     adb("logcat", "-c")
     print(shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", "--es", "chat", "smoke_peer"), flush=True)
     try:
-        find("Smoke incoming")
+        try:
+            find("Smoke incoming", timeout=30)
+        except AssertionError:
+            # An isolated emulator may show a system launcher ANR on first boot.
+            # Never suppress an ANR originating from BAG itself.
+            find("Pixel Launcher isn\'t responding", timeout=4)
+            tap("Close app")
+            find("Smoke incoming", timeout=30)
         find("Smoke outgoing")
         capture("chat")
         tap("Прикрепить")
@@ -299,7 +306,9 @@ def main():
         find("Галерея")
         capture("glass-attachments")
         back()
-        back()
+        find("Прикрепить")
+        tap("Назад")
+        find("Контакты")
         find("Smoke Peer")
         capture("glass-chats")
         tap("Контакты")
