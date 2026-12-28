@@ -206,6 +206,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
     private fun resetSession(id: String = UUID.randomUUID().toString(), scoped: Boolean = false, device: String? = null) {
         generation++
+        selectedFront = null
         callId = id
         peerHasCallId = scoped
         peerDevice = device
@@ -379,6 +380,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private var restartJob: Job? = null
 
     private var captureGeneration = 0L
+    private var selectedFront: Boolean? = null
 
     private fun stopCapture() {
         captureGeneration++
@@ -443,11 +445,13 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private fun createCameraCapturer(captureEpoch: Long): CameraVideoCapturer? {
         if (!cameraAllowed()) return null
         val en = Camera2Enumerator(app)
-        val wantBack = repo.state.value.settings.vidFacing == "back"
-        val name = en.deviceNames.firstOrNull { if (wantBack) en.isBackFacing(it) else en.isFrontFacing(it) }
+        val wantFront = selectedFront ?: (repo.state.value.settings.vidFacing != "back")
+        val name = en.deviceNames.firstOrNull { if (wantFront) en.isFrontFacing(it) else en.isBackFacing(it) }
             ?: en.deviceNames.firstOrNull() ?: return null
-        _front.value = en.isFrontFacing(name)
-        return en.createCapturer(name, cameraEvents(captureEpoch))
+        val cap = en.createCapturer(name, cameraEvents(captureEpoch)) ?: return null
+        selectedFront = en.isFrontFacing(name)
+        _front.value = selectedFront == true
+        return cap
     }
 
     private fun videoCfg(): Triple<Int, Int, Int> {
@@ -465,8 +469,16 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     }
 
     fun switchCamera() {
-        capturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
-            override fun onCameraSwitchDone(isFrontCamera: Boolean) { _front.value = isFrontCamera }
+        val cap = capturer ?: return
+        val epoch = captureGeneration
+        cap.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+                scope.launch {
+                    if (capturer !== cap || captureGeneration != epoch) return@launch
+                    selectedFront = isFrontCamera
+                    _front.value = isFrontCamera
+                }
+            }
             override fun onCameraSwitchError(error: String?) {}
         })
     }
@@ -931,7 +943,8 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private fun startCamera(f: PeerConnectionFactory, peer: PeerConnection) {
         surfaceHelper = SurfaceTextureHelper.create("bag-capture", eglBase.eglBaseContext)
         val src = f.createVideoSource(false)
-        src.setVideoProcessor(MirrorFixProcessor())
+        // WebRTC Camera2Session already normalizes sensor rotation and front-camera reflection.
+        // Keep its texture transform intact for both preview and transmission.
         videoSource = src
         val (vw, vh, vf) = videoCfg()
         camW = vw; camH = vh; camFps = vf

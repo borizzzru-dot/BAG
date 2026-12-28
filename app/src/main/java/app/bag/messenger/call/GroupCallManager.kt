@@ -164,6 +164,7 @@ class GroupCallManager(
         var micOn = true
         var speakerOn = true
         var speakerWanted: Boolean? = null
+        var selectedFront: Boolean? = null
         val earlyIce = HashMap<String, MutableList<IceCandidate>>()
         val invitedEver = LinkedHashSet(members)
     }
@@ -388,8 +389,17 @@ class GroupCallManager(
     }
 
     fun switchCamera() {
-        capturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
-            override fun onCameraSwitchDone(isFrontCamera: Boolean) { _front.value = isFrontCamera }
+        val cap = capturer ?: return
+        val cur = g ?: return
+        val epoch = captureEpoch
+        cap.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+                scope.launch {
+                    if (g !== cur || capturer !== cap || captureEpoch != epoch) return@launch
+                    cur.selectedFront = isFrontCamera
+                    _front.value = isFrontCamera
+                }
+            }
             override fun onCameraSwitchError(error: String?) {}
         })
     }
@@ -519,11 +529,14 @@ class GroupCallManager(
 
     private fun createCapturer(epoch: Long): CameraVideoCapturer? {
         val en = Camera2Enumerator(app)
-        val wantBack = repo.state.value.settings.vidFacing == "back"
-        val name = en.deviceNames.firstOrNull { if (wantBack) en.isBackFacing(it) else en.isFrontFacing(it) }
+        val cur = g ?: return null
+        val wantFront = cur.selectedFront ?: (repo.state.value.settings.vidFacing != "back")
+        val name = en.deviceNames.firstOrNull { if (wantFront) en.isFrontFacing(it) else en.isBackFacing(it) }
             ?: en.deviceNames.firstOrNull() ?: return null
+        val cap = en.createCapturer(name, camEvents(epoch)) ?: return null
         _front.value = en.isFrontFacing(name)
-        return en.createCapturer(name, camEvents(epoch))
+        cur.selectedFront = _front.value
+        return cap
     }
 
     // В группе исходящее видео уходит каждому участнику отдельно, поэтому оно скромнее, чем в обычном звонке
@@ -534,7 +547,7 @@ class GroupCallManager(
         capturer = cap
         surfaceHelper = SurfaceTextureHelper.create("bag-gcapture", calls.eglBase.eglBaseContext)
         val src = f.createVideoSource(cap.isScreencast)
-        if (!cap.isScreencast) src.setVideoProcessor(MirrorFixProcessor())
+        // WebRTC already provides a camera frame in correct, unmirrored orientation.
         videoSource = src
         cap.initialize(surfaceHelper, app, src.capturerObserver)
         cap.startCapture(640, 360, 24)

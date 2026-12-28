@@ -85,11 +85,38 @@ class VoiceRecorder(private val ctx: Context) {
     private var rec: MediaRecorder? = null
     private var file: File? = null
     private var startedAt = 0L
+    private var pausedAt = 0L
+    private var pausedTotal = 0L
+    private var paused = false
+    fun elapsedMs(): Long = if (rec == null) 0L else
+        ((if (paused) pausedAt else android.os.SystemClock.elapsedRealtime()) - startedAt - pausedTotal).coerceAtLeast(0L)
+    fun pause(): Boolean {
+        val r = rec ?: return false
+        if (paused) return true
+        return runCatching {
+            r.pause()
+            pausedAt = android.os.SystemClock.elapsedRealtime()
+            paused = true
+            true
+        }.getOrDefault(false)
+    }
+    fun resume(): Boolean {
+        val r = rec ?: return false
+        if (!paused) return true
+        return runCatching {
+            r.resume()
+            pausedTotal += android.os.SystemClock.elapsedRealtime() - pausedAt
+            paused = false
+            true
+        }.getOrDefault(false)
+    }
 
     @Suppress("DEPRECATION")
     fun start(): Boolean = runCatching {
         val f = File(ctx.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
         val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else MediaRecorder()
+        rec = r; file = f
+        paused = false; pausedAt = 0L; pausedTotal = 0L
         r.setAudioSource(MediaRecorder.AudioSource.MIC)
         r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -97,22 +124,22 @@ class VoiceRecorder(private val ctx: Context) {
         r.setMaxDuration(MAX_MS.toInt())
         r.setOutputFile(f.absolutePath)
         r.prepare(); r.start()
-        rec = r; file = f; startedAt = System.currentTimeMillis()
+        startedAt = android.os.SystemClock.elapsedRealtime()
         true
-    }.getOrElse { release(); false }
+    }.getOrElse { file?.delete(); file = null; release(); false }
 
     /** Возвращает записанный файл и длительность в мс; null — отмена или слишком коротко. */
     fun stop(cancel: Boolean): Pair<File, Long>? {
         val r = rec ?: return null
         val f = file
-        val dur = System.currentTimeMillis() - startedAt
+        val dur = elapsedMs()
         val ok = runCatching { r.stop() }.isSuccess
         release()
         if (cancel || !ok || f == null || dur < 700) { f?.delete(); return null }
         return f to dur
     }
 
-    private fun release() { runCatching { rec?.release() }; rec = null }
+    private fun release() { runCatching { rec?.release() }; rec = null; paused = false; pausedTotal = 0L; pausedAt = 0L; file = null }
 
     companion object { const val MAX_MS = 120_000L }
 }
@@ -299,5 +326,60 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit, fwd: String? = null) {
             )
         }
     }
+    }
+}
+
+/** Tap switches microphone / round-video mode; hold starts recording. A left swipe cancels. */
+@Composable
+fun Modifier.pressToRecord(
+    cancelDistancePx: Float, onToggle: () -> Unit, onStart: () -> Boolean,
+    onDrag: (Float) -> Unit, onEnd: (Boolean) -> Unit,
+    onLock: () -> Boolean = { false },
+): Modifier {
+    val toggle = androidx.compose.runtime.rememberUpdatedState(onToggle)
+    val start = androidx.compose.runtime.rememberUpdatedState(onStart)
+    val drag = androidx.compose.runtime.rememberUpdatedState(onDrag)
+    val end = androidx.compose.runtime.rememberUpdatedState(onEnd)
+    val lock = androidx.compose.runtime.rememberUpdatedState(onLock)
+    return pointerInput(cancelDistancePx) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            val tapped = withTimeoutOrNull(250L) {
+                do {
+                    val e = awaitPointerEvent()
+                    if (e.changes.none { it.pressed }) return@withTimeoutOrNull true
+                } while (true)
+                @Suppress("UNREACHABLE_CODE")
+                false
+            }
+            if (tapped == true) {
+                toggle.value()
+                return@awaitEachGesture
+            }
+            if (!start.value()) {
+                do { val event = awaitPointerEvent() } while (event.changes.any { it.pressed })
+                return@awaitEachGesture
+            }
+            var dx = 0f
+            var finished = false
+            var locked = false
+            try {
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    dx = change.position.x - down.position.x
+                    drag.value(dx)
+                    change.consume()
+                    if (!locked && dx > -cancelDistancePx && change.position.y - down.position.y < -cancelDistancePx * .8f) {
+                        locked = lock.value()
+                        if (locked) break
+                    }
+                } while (event.changes.any { it.pressed })
+                finished = true
+            } finally {
+                if (!locked) end.value(!finished || dx < -cancelDistancePx)
+            }
+        }
     }
 }

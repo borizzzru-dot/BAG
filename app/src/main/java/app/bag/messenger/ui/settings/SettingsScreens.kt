@@ -89,6 +89,7 @@ private val sections = listOf(
     Section("account", "Аккаунт", Icons.Default.Person),
     Section("chats", "Настройка чатов", Icons.AutoMirrored.Filled.Chat),
     Section("privacy", "Конфиденциальность", Icons.Default.Lock),
+    Section("permissions", "Разрешения", Icons.Default.Lock),
     Section("notify", "Уведомления", Icons.Default.Notifications),
     Section("video", "Видео и звук в звонке", Icons.Default.Videocam),
     Section("data", "Данные и память", Icons.Default.Storage),
@@ -151,6 +152,7 @@ fun SettingsSectionScreen(section: String, onBack: () -> Unit, onEditProfile: ()
                 "account" -> AccountSection(onEditProfile)
                 "chats" -> ChatsSection()
                 "privacy" -> PrivacySection()
+                "permissions" -> PermissionsSection(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 "notify" -> NotifySection()
                 "video" -> VideoSection()
                 "data" -> DataSection()
@@ -456,8 +458,8 @@ private fun VideoSection() {
     val state by repo.state.collectAsStateWithLifecycle()
     val s = state.settings
     Header("Изображение")
-    SwitchRow("Отзеркалить себя", "Моё окно показывается как в зеркале (применяется сразу)", s.vidMirrorSelf) { v -> repo.updateSettingsNow { it.copy(vidMirrorSelf = v) } }
-    SwitchRow("Отзеркалить собеседника", "Картинка собеседника переворачивается слева направо (применяется сразу)", s.vidMirrorRemote) { v -> repo.updateSettingsNow { it.copy(vidMirrorRemote = v) } }
+    SwitchRow("Зеркало фронтальной камеры", "Только моё окно: собеседник всегда получает видео без этого отражения", s.vidMirrorSelf) { v -> repo.updateSettingsNow { it.copy(vidMirrorSelf = v) } }
+    SwitchRow("Зеркало видео собеседника", "Только на моём экране; демонстрация экрана не отражается", s.vidMirrorRemote) { v -> repo.updateSettingsNow { it.copy(vidMirrorRemote = v) } }
     SwitchRow("Показывать своё окно", "Маленькое окно с моим видео поверх звонка", s.vidShowSelf) { v -> repo.updateSettings { it.copy(vidShowSelf = v) } }
     Header("Камера")
     ChoiceRow("Какая камера по умолчанию", "С неё начинается видеозвонок", s.vidFacing, listOf("front" to "Фронтальная", "back" to "Основная")) { v -> repo.updateSettings { it.copy(vidFacing = v) } }

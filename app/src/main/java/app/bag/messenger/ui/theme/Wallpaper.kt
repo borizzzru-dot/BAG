@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
@@ -38,17 +39,16 @@ fun ChatWallpaper(wall: String, modifier: Modifier = Modifier.fillMaxSize()) {
     val dark = LocalChatColors.current?.dark ?: false
     val ctx = LocalContext.current
     when {
+        wall == "none" && LocalGardenChat.current -> GardenWallpaper(modifier)
+        wall == "pattern" && LocalGardenChat.current -> GardenWallpaper(modifier)
         wall == "custom" -> {
             val file = remember(wall) { customWallFile(ctx) }
-            val bmp = remember(file.lastModified()) {
-                runCatching {
-                    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(file.path, o)
-                    var sample = 1
-                    while (o.outWidth / sample > 1600 || o.outHeight / sample > 1600) sample *= 2
-                    BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
-                }.getOrNull()
+            val bitmap by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, file.lastModified()) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.bag.messenger.data.BoundedImages.decodeFile(file.path, 1600)?.asImageBitmap()
+                }
             }
+            val bmp = bitmap
             if (bmp != null) Box(modifier) {
                 Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 if (dark) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
