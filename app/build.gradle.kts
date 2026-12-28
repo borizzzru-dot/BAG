@@ -72,6 +72,8 @@ dependencies {
     implementation(libs.code.scanner)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
+    // Activity Result requires Fragment >= 1.3; older transitives still pulled 1.1.
+    implementation("androidx.fragment:fragment:1.8.9")
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.navigation.compose)

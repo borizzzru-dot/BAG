@@ -65,9 +65,10 @@ import app.bag.messenger.ui.logo.BagLogo
 @Composable
 fun EditProfileScreen(onBack: () -> Unit) {
     val repo = LocalRepo.current
-    val me = repo.state.value.profile!!
-    var name by remember { mutableStateOf(me.name) }
-    var bio by remember { mutableStateOf(me.bio) }
+    val state by repo.state.collectAsStateWithLifecycle()
+    val me = state.profile ?: return
+    var name by remember(me.id) { mutableStateOf(me.name) }
+    var bio by remember(me.id) { mutableStateOf(me.bio) }
     val changed = (name.trim() != me.name || bio.trim() != me.bio) && name.isNotBlank()
     Scaffold(topBar = { TopAppBar(title = { Text("Профиль") }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) }) { pad ->
         Column(Modifier.padding(pad).padding(16.dp).fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
