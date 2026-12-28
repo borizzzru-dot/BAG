@@ -45,25 +45,36 @@ internal fun RoundVideoOverlay(
         }
     }, contentAlignment = Alignment.Center) {
         val phase = controller.phase
-        val viewportWidth = maxWidth
         val wide = maxWidth > maxHeight * 1.4f && maxWidth >= 260.dp
         val lockVisible = holding && phase == RoundVideoPhase.CAPTURING && (wide || maxHeight >= 200.dp)
-        // The lock control and the camera are measured in disjoint slots. The
-        // circle is centered in the remaining area, not the full viewport.
-        if (lockVisible && wide) {
-            Row(Modifier.fillMaxSize().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                RoundVideoCircle(controller, owner, Modifier.weight(1f).fillMaxHeight())
-                LockRecordingPill(onLock, Modifier.widthIn(max = viewportWidth * .40f))
+        // Keep the native PreviewView at the same composition position while
+        // holding, locking or rotating; moving it between Row/Column branches
+        // detached its surface and left a black preview during locked recording.
+        androidx.compose.ui.layout.Layout(
+            content = {
+                RoundVideoCircle(controller, owner)
+                if (lockVisible) LockRecordingPill(onLock)
+            },
+            modifier = Modifier.fillMaxSize().padding(8.dp),
+        ) { children, constraints ->
+            val width = constraints.maxWidth
+            val height = constraints.maxHeight
+            val gap = 8.dp.roundToPx()
+            val pill = children.getOrNull(1)?.measure(
+                constraints.copy(minWidth = 0, minHeight = 0,
+                    maxWidth = if (wide) (width * .40f).toInt() else width,
+                    maxHeight = if (wide) height else (height * .40f).toInt())
+            )
+            val availableWidth = (width - if (wide && pill != null) pill.width + gap else 0).coerceAtLeast(0)
+            val availableHeight = (height - if (!wide && pill != null) pill.height + gap else 0).coerceAtLeast(0)
+            val camera = children[0].measure(androidx.compose.ui.unit.Constraints.fixed(availableWidth, availableHeight))
+            layout(width, height) {
+                camera.placeRelative(0, 0)
+                if (pill != null) {
+                    if (wide) pill.placeRelative(availableWidth + gap, (height - pill.height) / 2)
+                    else pill.placeRelative((width - pill.width) / 2, availableHeight + gap)
+                }
             }
-        } else if (lockVisible) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                RoundVideoCircle(controller, owner, Modifier.fillMaxWidth().weight(1f))
-                LockRecordingPill(onLock, Modifier.widthIn(max = viewportWidth - 16.dp))
-            }
-        } else {
-            RoundVideoCircle(controller, owner, Modifier.fillMaxSize())
         }
     }
 }
