@@ -128,9 +128,9 @@ def main():
                      {"id": "smoke_alice", "name": "Story Alice"},
                      {"id": "smoke_bob", "name": "Story Bob"}],
         "stories": [
-            {"sid": "smoke_story_a1", "a": "smoke_alice", "text": "Alice first story", "c": 0, "t": now-5000},
-            {"sid": "smoke_story_b1", "a": "smoke_bob", "text": "Bob only story", "c": 1, "t": now-4000},
-            {"sid": "smoke_story_a2", "a": "smoke_alice", "text": "Alice second story", "c": 2, "t": now-1000}
+            {"sid": "smoke_story_a1", "a": "smoke_alice", "text": "Alice first story. " + ("Synthetic story text for the timing regression. " * 5), "c": 0, "t": now-5000},
+            {"sid": "smoke_story_b1", "a": "smoke_bob", "text": "Bob only story. " + ("Synthetic story text for the timing regression. " * 5), "c": 1, "t": now-4000},
+            {"sid": "smoke_story_a2", "a": "smoke_alice", "text": "Alice second story. " + ("Synthetic story text for the timing regression. " * 5), "c": 2, "t": now-1000}
         ],
         "chats": [{"id": "smoke_peer", "t": now}],
         "messages": {"smoke_peer": [
@@ -213,22 +213,33 @@ def main():
         find("Smoke outgoing")
         capture("round-video-locked-cancelled")
         back()
-        tap("Меню")
-        tap("Статусы")
-        tap("Story Alice")
-        find("Alice first story")
-        capture("story-first")
-        find("Alice second story", timeout=20)
-        capture("story-second")
-        find("Bob only story", timeout=20)
-        capture("story-next-author")
-        find("Мой статус", timeout=20)
-        tap("Добавить статус")
-        find("Новая история")
-        find("Предпросмотр")
-        capture("story-editor")
-        back()
-        find("Мой статус")
+        story_error = None
+        try:
+            tap("Меню")
+            tap("Статусы")
+            tap("Story Alice")
+            time.sleep(0.7)
+            capture("story-opened")
+            find("Alice first story", timeout=12)
+            capture("story-first")
+            find("Alice second story", timeout=25)
+            capture("story-second")
+            find("Bob only story", timeout=25)
+            capture("story-next-author")
+            find("Мой статус", timeout=20)
+            tap("Добавить статус")
+            find("Новая история")
+            find("Предпросмотр")
+            capture("story-editor")
+            back()
+            find("Мой статус")
+        except Exception as ex:
+            story_error = ex
+            capture("story-failure")
+            print(f"Story test failed: {ex}", flush=True)
+            shell("am", "force-stop", PACKAGE)
+            shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", "--es", "chat", "smoke_peer")
+            find("Smoke outgoing")
         back()
         tap("Настройки")
         tap("Разрешения")
@@ -274,6 +285,8 @@ def main():
         find("Пропущенные")
         capture("glass-calls")
         back()
+        if story_error is not None:
+            raise story_error
     except Exception:
         capture("failure")
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))
