@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      BAG_VERIFY_BUILD_TOOLS: 36.0.0
       EXPECTED_CERT_SHA256: 1765dadccc82a1cc1801cb59c06fa6b50c7082922ce604233dcfaf7faf92f976
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +69,20 @@ jobs:
           printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/bag.jks"
           [[ -s "$RUNNER_TEMP/bag.jks" ]]
           printf 'BAG_KEYSTORE=%s\n' "$RUNNER_TEMP/bag.jks" >> "$GITHUB_ENV"
+      - name: Verify permanent key before compilation
+        env:
+          BAG_KEYSTORE_PASSWORD: ${{ secrets.BAG_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          actual="$(keytool -exportcert -alias bag -keystore "$BAG_KEYSTORE" -storepass:env BAG_KEYSTORE_PASSWORD | sha256sum | cut -d ' ' -f 1)"
+          [[ "$actual" == "$EXPECTED_CERT_SHA256" ]] || { echo "::error::CI signing certificate mismatch: expected $EXPECTED_CERT_SHA256, got $actual"; exit 1; }
+          echo "Permanent signing certificate matches BAG v0.9.3."
+      - name: Install exact APK verification tools
+        run: |
+          set -eu
+          if [[ ! -x "$ANDROID_HOME/build-tools/$BAG_VERIFY_BUILD_TOOLS/apksigner" ]]; then
+            sdkmanager "build-tools;$BAG_VERIFY_BUILD_TOOLS"
+          fi
       - name: Test and build signed release
         env:
           BAG_KEYSTORE_PASSWORD: ${{ secrets.BAG_KEYSTORE_PASSWORD }}

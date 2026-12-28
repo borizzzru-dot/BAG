@@ -13,10 +13,11 @@ import zipfile
 
 def tool(name):
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ["ANDROID_SDK_ROOT"])
-    versions = [p for p in (sdk / "build-tools").glob("*") if (p / name).is_file()]
-    if not versions:
-        raise RuntimeError(f"Android build tool not found: {name}")
-    return str(max(versions, key=lambda p: tuple(map(int, re.findall(r"\d+", p.name)))) / name)
+    # A fixed stable SDK avoids unexpected changes to apksigner CLI output.
+    binary = sdk / "build-tools" / os.environ.get("BAG_VERIFY_BUILD_TOOLS", "36.0.0") / name
+    if not binary.is_file():
+        raise RuntimeError(f"Android build tool not found: {binary}")
+    return str(binary)
 
 
 def output(*args):
@@ -53,7 +54,7 @@ def main():
     assert "application-debuggable" not in badging, "Refusing debuggable release"
     sig = output(tool("apksigner"), "verify", "--verbose", "--print-certs", str(apk))
     certs = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", sig)
-    assert [c.lower() for c in certs] == [expected_cert], "Wrong signing certificate; cannot upgrade existing installations"
+    assert [c.lower() for c in certs] == [expected_cert], f"Wrong signing certificate or unreadable signer output; expected {expected_cert}, detected {certs}; cannot upgrade existing installations"
     subprocess.check_call([tool("zipalign"), "-c", "-P", "16", "4", str(apk)])
     verify_native(apk)
     size = apk.stat().st_size
