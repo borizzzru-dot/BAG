@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -153,129 +155,165 @@ internal fun ComposeStory(onDismiss: () -> Unit) {
         onDispose { cameraPath?.let { File(it).delete() } }
     }
 
-    // Glass deliberately has a transparent page background, which is appropriate
-    // for the main window, not a modal editor in front of another screen.
-    // Every editor pixel (including bars and insets) must cover the dimmed chat.
+    // Keep the dimmed chat visible above the editor. Only the rounded sheet
+    // is opaque, so the controls stay readable even in Liquid Glass.
     val editorSurface = MaterialTheme.colorScheme.surface.copy(alpha = 1f)
     val editorForeground = MaterialTheme.colorScheme.onSurface
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize().background(editorSurface).imePadding(),
-            containerColor = editorSurface,
-            contentColor = editorForeground,
-            topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = editorSurface, scrolledContainerColor = editorSurface,
-                    ),
-                    title = { Column { Text("Новая история", fontWeight = FontWeight.SemiBold); Text("24 часа · $count/$MAX_ACTIVE_STORIES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                    navigationIcon = { IconButton(close) { Icon(Icons.Default.Close, "Закрыть редактор") } },
-                    actions = {
-                        IconButton({ showPreview = true }, enabled = !busy && ((source == null && text.isNotBlank()) || photoReady)) {
-                            Icon(Icons.Default.Visibility, "Предпросмотр")
-                        }
-                    }
+    Dialog(
+        onDismissRequest = close,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+            val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            // Portrait opens at half height. Expand into the available room
+            // while typing or on short/landscape screens, never under the IME.
+            val panelHeight = if (keyboardVisible || maxHeight < 540.dp) maxHeight else maxHeight * .5f
+            if (maxHeight > panelHeight) {
+                Box(
+                    Modifier.fillMaxWidth().height(maxHeight - panelHeight).align(Alignment.TopCenter)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = close,
+                        ).semantics { contentDescription = "Закрыть историю" },
                 )
-            },
-            bottomBar = {
-                Surface(color = editorSurface, contentColor = editorForeground, tonalElevation = 3.dp) {
-                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        when {
-                            count >= MAX_ACTIVE_STORIES -> Text("Достигнут лимит 8 активных историй. Удалите ненужную историю.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                            privacyPending -> Text("Ожидаем подтверждения настроек аудитории сервером.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                            requestedPrivate && !privateVerified -> Text("Сервер не подтвердил режим «Контакты». Публикация заблокирована, чтобы не раскрыть фото или текст.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                            conn != ConnState.ONLINE -> Text("Нет сети. История будет отправлена при подключении в течение суток.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            source != null && !busy && !photoReady -> Text("Обработка фото не удалась. Сбросьте правки или выберите другое фото.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Button(
-                            enabled = canPublish,
-                            onClick = {
-                                publishing = true
-                                scope.launch {
-                                    try {
-                                        if (repo.postStory(text, color, photo?.jpeg)) {
-                                            actions.toast("История добавлена. Она появится у читателей после отправки.")
-                                            onDismiss()
-                                        } else actions.toast("Не удалось добавить историю. Проверьте аудиторию и лимит.")
-                                    } finally { publishing = false }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 1f),
-                                disabledContentColor = editorForeground.copy(alpha = 0.68f),
-                            ),
-                        ) { Text(if (publishing) "Сохранение…" else "Опубликовать", fontWeight = FontWeight.SemiBold) }
-                    }
-                }
             }
-        ) { pad ->
-            Column(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                StoryPreviewCard(text, color, photo, busy, Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(24.dp)))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ source = null; tools = StoryPhotoTools() }, enabled = !loadingSource, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Icon(Icons.Default.TextFields, null, Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text("Текст", maxLines = 1)
-                    }
-                    OutlinedButton({
-                        runCatching { gallery.launch("image/*") }.onFailure { actions.toast("Галерея недоступна") }
-                    }, enabled = !loadingSource, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Icon(Icons.Default.PhotoLibrary, null, Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text("Галерея", maxLines = 1)
-                    }
-                    OutlinedButton({
-                        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
-                        else cameraPermission.launch(Manifest.permission.CAMERA)
-                    }, enabled = !loadingSource, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Icon(Icons.Default.PhotoCamera, null, Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text("Камера", maxLines = 1)
-                    }
-                }
-                OutlinedTextField(
-                    value = text, onValueChange = { text = it.take(MAX_STORY_TEXT) },
-                    label = { Text(if (source != null) "Подпись к фото (необязательно)" else "Текст истории") },
-                    placeholder = { Text("Поделитесь моментом…") }, minLines = 2, maxLines = 5,
-                    supportingText = { Text("${text.length}/$MAX_STORY_TEXT") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (source == null) {
-                    Text("Фон истории", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        StoryColors.forEachIndexed { i, c ->
-                            Box(
-                                Modifier.size(44.dp).clip(CircleShape).background(Brush.linearGradient(c.toList()))
-                                    .border(if (i == color) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                    .clickable { color = i }.semantics { contentDescription = "Фон: ${paletteNames[i]}" }
-                            )
+            Surface(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(panelHeight),
+                shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+                color = editorSurface,
+                contentColor = editorForeground,
+                shadowElevation = 8.dp,
+            ) {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    containerColor = editorSurface,
+                    contentColor = editorForeground,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    topBar = {
+                        Column(Modifier.fillMaxWidth().background(editorSurface)) {
+                            Box(Modifier.fillMaxWidth().height(16.dp), contentAlignment = Alignment.Center) {
+                                Box(Modifier.width(36.dp).height(4.dp)
+                                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .45f), CircleShape))
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(close) { Icon(Icons.Default.Close, "Закрыть редактор") }
+                                Column(Modifier.weight(1f)) {
+                                    Text("Новая история", style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("24 часа · $count/$MAX_ACTIVE_STORIES",
+                                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                IconButton({ showPreview = true }, enabled = !busy && ((source == null && text.isNotBlank()) || photoReady)) {
+                                    Icon(Icons.Default.Visibility, "Предпросмотр")
+                                }
+                            }
+                        }
+                    },
+                    bottomBar = {
+                        Surface(color = editorSurface, contentColor = editorForeground, tonalElevation = 3.dp) {
+                            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                when {
+                                    count >= MAX_ACTIVE_STORIES -> Text("Достигнут лимит 8 активных историй. Удалите ненужную историю.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                    privacyPending -> Text("Ожидаем подтверждения настроек аудитории сервером.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                    requestedPrivate && !privateVerified -> Text("Сервер не подтвердил режим «Контакты». Публикация заблокирована, чтобы не раскрыть фото или текст.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                    conn != ConnState.ONLINE -> Text("Нет сети. История будет отправлена при подключении в течение суток.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    source != null && !busy && !photoReady -> Text("Обработка фото не удалась. Сбросьте правки или выберите другое фото.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Button(
+                                    enabled = canPublish,
+                                    onClick = {
+                                        publishing = true
+                                        scope.launch {
+                                            try {
+                                                if (repo.postStory(text, color, photo?.jpeg)) {
+                                                    actions.toast("История добавлена. Она появится у читателей после отправки.")
+                                                    onDismiss()
+                                                } else actions.toast("Не удалось добавить историю. Проверьте аудиторию и лимит.")
+                                            } finally { publishing = false }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 1f),
+                                        disabledContentColor = editorForeground.copy(alpha = 0.68f),
+                                    ),
+                                ) { Text(if (publishing) "Сохранение…" else "Опубликовать", fontWeight = FontWeight.SemiBold) }
+                            }
                         }
                     }
-                } else {
-                    Text("Редактирование фото", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton({ tools = tools.copy(quarterTurns = (tools.quarterTurns + 1) % 4) }, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.RotateRight, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Поворот")
+                ) { pad ->
+                    Column(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton({ source = null; tools = StoryPhotoTools() }, enabled = !loadingSource, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Icon(Icons.Default.TextFields, null, Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text("Текст", maxLines = 1)
+                            }
+                            OutlinedButton({
+                                runCatching { gallery.launch("image/*") }.onFailure { actions.toast("Галерея недоступна") }
+                            }, enabled = !loadingSource, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Icon(Icons.Default.PhotoLibrary, null, Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text("Галерея", maxLines = 1)
+                            }
+                            OutlinedButton({
+                                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
+                                else cameraPermission.launch(Manifest.permission.CAMERA)
+                            }, enabled = !loadingSource, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Icon(Icons.Default.PhotoCamera, null, Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text("Камера", maxLines = 1)
+                            }
                         }
-                        TextButton({ tools = StoryPhotoTools() }, modifier = Modifier.weight(1f)) { Text("Сбросить правки") }
+                        OutlinedTextField(
+                            value = text, onValueChange = { text = it.take(MAX_STORY_TEXT) },
+                            label = { Text(if (source != null) "Подпись к фото (необязательно)" else "Текст истории") },
+                            placeholder = { Text("Поделитесь моментом…") }, minLines = 1, maxLines = 5,
+                            supportingText = { Text("${text.length}/$MAX_STORY_TEXT") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        StoryPreviewCard(text, color, photo, busy, Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(24.dp)))
+                        if (source == null) {
+                            Text("Фон истории", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                StoryColors.forEachIndexed { i, c ->
+                                    Box(
+                                        Modifier.size(44.dp).clip(CircleShape).background(Brush.linearGradient(c.toList()))
+                                            .border(if (i == color) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                            .clickable { color = i }.semantics { contentDescription = "Фон: ${paletteNames[i]}" }
+                                    )
+                                }
+                            }
+                        } else {
+                            Text("Редактирование фото", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton({ tools = tools.copy(quarterTurns = (tools.quarterTurns + 1) % 4) }, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Default.RotateRight, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Поворот")
+                                }
+                                TextButton({ tools = StoryPhotoTools() }, modifier = Modifier.weight(1f)) { Text("Сбросить правки") }
+                            }
+                            Text("Кадрирование по центру", style = MaterialTheme.typography.labelLarge)
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                StoryCrop.entries.forEach { c -> FilterChip(selected = tools.crop == c, onClick = { tools = tools.copy(crop = c) }, label = { Text(c.label) }) }
+                            }
+                            Text("Фильтр", style = MaterialTheme.typography.labelLarge)
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                StoryFilter.entries.forEach { f -> FilterChip(selected = tools.filter == f, onClick = { tools = tools.copy(filter = f) }, label = { Text(f.label) }) }
+                            }
+                            Text("Фото будет сохранено в JPEG. Поворот, кадрирование и фильтр увидят и другие пользователи.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        HorizontalDivider()
+                        Text("Аудитория всех историй", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = !requestedPrivate, onClick = { if (requestedPrivate) audienceDialog = "public" }, label = { Text("Все пользователи") })
+                            FilterChip(selected = requestedPrivate, onClick = { if (!requestedPrivate || !privateVerified) audienceDialog = "contacts" }, label = { Text("Мои контакты") })
+                        }
+                        Text(
+                            if (requestedPrivate) "Только ваши контакты — при поддержке и подтверждении сервером. Смена аудитории действует и на уже опубликованные истории."
+                            else "Истории публичные: их могут получить пользователи, подписанные на ваш статус. Смена аудитории действует на все ваши истории.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text("История удаляется с сервера через 24 часа после публикации. Поддерживаются текст и фото.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text("Кадрирование по центру", style = MaterialTheme.typography.labelLarge)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StoryCrop.entries.forEach { c -> FilterChip(selected = tools.crop == c, onClick = { tools = tools.copy(crop = c) }, label = { Text(c.label) }) }
-                    }
-                    Text("Фильтр", style = MaterialTheme.typography.labelLarge)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StoryFilter.entries.forEach { f -> FilterChip(selected = tools.filter == f, onClick = { tools = tools.copy(filter = f) }, label = { Text(f.label) }) }
-                    }
-                    Text("Фото будет сохранено в JPEG. Поворот, кадрирование и фильтр увидят и другие пользователи.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                HorizontalDivider()
-                Text("Аудитория всех историй", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !requestedPrivate, onClick = { if (requestedPrivate) audienceDialog = "public" }, label = { Text("Все пользователи") })
-                    FilterChip(selected = requestedPrivate, onClick = { if (!requestedPrivate || !privateVerified) audienceDialog = "contacts" }, label = { Text("Мои контакты") })
-                }
-                Text(
-                    if (requestedPrivate) "Только ваши контакты — при поддержке и подтверждении сервером. Смена аудитории действует и на уже опубликованные истории."
-                    else "Истории публичные: их могут получить пользователи, подписанные на ваш статус. Смена аудитории действует на все ваши истории.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text("История удаляется с сервера через 24 часа после публикации. Поддерживаются текст и фото.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
