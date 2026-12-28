@@ -69,6 +69,14 @@ class StateJsonTest {
         assertEquals(custom, appStateFromJson(custom.toJson(), "d"))
     }
 
+    @Test fun glassVisualSettingsSurviveRestartAndRejectUnknownModes() {
+        val custom = AppState(settings = settings.copy(palette = "glass", glassQuality = "soft", glassTouchGlow = false))
+        assertEquals(custom, appStateFromJson(custom.toJson(), "d"))
+        val invalid = appStateFromJson(JSONObject("""{"settings":{"pal":"glass","gq":"invalid"}}"""), "d")
+        assertEquals("realistic", invalid.settings.glassQuality)
+        assertEquals(true, invalid.settings.glassTouchGlow)
+    }
+
     @Test fun emptyStateUsesDefaultServer() {
         val back = appStateFromJson(JSONObject("{}"), "wss://default")
         assertNull(back.profile)

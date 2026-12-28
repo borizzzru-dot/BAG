@@ -7,6 +7,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +24,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -47,13 +54,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalDensity
+import app.bag.messenger.ui.theme.GlassTopAppBar
+import app.bag.messenger.ui.theme.LocalGlass
+import app.bag.messenger.ui.common.ActionTile
+import app.bag.messenger.ui.common.CompactEmptyTile
+import app.bag.messenger.ui.common.TileIconAction
+import app.bag.messenger.ui.common.TileSectionTitle
+import app.bag.messenger.ui.common.bagTile
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.data.Contact
 import app.bag.messenger.data.LookupResult
-import app.bag.messenger.ui.common.Avatar
+import app.bag.messenger.ui.common.TileAvatar
 import app.bag.messenger.ui.common.ConfirmDialog
 import app.bag.messenger.ui.common.EmptyState
 import app.bag.messenger.ui.common.LocalActions
@@ -76,73 +93,106 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
     val all = state.contacts.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.id.contains(q) }.sortedBy { it.name.lowercase() }
     val favs = state.contacts.filter { it.favorite }.take(10)
 
-    Scaffold(topBar = {
-        if (searching) TopAppBar(
+    Scaffold(containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background, topBar = {
+        if (searching) GlassTopAppBar(
+            compact = true,
             title = {
-                TextField(query, { query = it }, singleLine = true, placeholder = { Text("Поиск по имени или BAG ID") },
+                TextField(query, { query = it }, singleLine = true, placeholder = { Text("Имя или BAG ID") },
                     colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent), modifier = Modifier.fillMaxWidth())
             },
             actions = { IconButton({ searching = false; query = "" }) { Icon(Icons.Default.Close, "Закрыть") } },
-        ) else TopAppBar(
-            title = { Text("Контакты", fontWeight = FontWeight.SemiBold) },
+        ) else GlassTopAppBar(
+            compact = true,
+            title = { Text("Контакты", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             actions = {
                 IconButton({ searching = true }) { Icon(Icons.Default.Search, "Поиск") }
                 IconButton({ add = true }) { Icon(Icons.Default.PersonAdd, "Добавить контакт") }
             },
         )
     }) { pad ->
-        LazyColumn(Modifier.padding(pad).fillMaxSize()) {
+        LazyColumn(
+            Modifier.padding(pad).fillMaxSize().clipToBounds(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             if (!searching) {
-                item {
-                    val me = state.profile!!
-                    Row(Modifier.fillMaxWidth().clickable {
-                        actions.share("Я в BAG — напишите мне! Мой BAG ID: @${me.id}")
-                    }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Share, null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(16.dp))
-                        Column { Text("Пригласить друзей"); Text("Поделиться своим BAG ID: @${me.id}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                state.profile?.let { me ->
+                    item(key = "invite") {
+                        ActionTile(Icons.Default.Share, "Пригласить друзей", "Ваш BAG ID: @${me.id}") {
+                            actions.share("Я в BAG — напишите мне! Мой BAG ID: @${me.id}")
+                        }
                     }
                 }
-                if (favs.isNotEmpty()) item {
-                    Text("Избранные", Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(favs, key = { it.id }) { c ->
-                            Column(Modifier.width(72.dp).clickable { onOpenChat(c.id) }, horizontalAlignment = Alignment.CenterHorizontally) {
-                                Avatar(c.name, c.id, 56.dp, online = c.id in online)
-                                Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                if (favs.isNotEmpty()) item(key = "favorites") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TileSectionTitle("Избранные")
+                        val tileWidth = if (LocalDensity.current.fontScale > 1.25f) 122.dp else 96.dp
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(favs, key = { it.id }) { c ->
+                                Column(
+                                    Modifier.width(tileWidth).bagTile().clickable { onOpenChat(c.id) }
+                                        .defaultMinSize(minHeight = 108.dp).padding(horizontal = 8.dp, vertical = 12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    TileAvatar(c.name, c.id, 52.dp, online = c.id in online)
+                                    Text(c.name, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                                }
                             }
                         }
                     }
                 }
             }
-            if (all.isEmpty()) item {
-                if (state.contacts.isEmpty()) EmptyState("У вас пока нет контактов", "Добавьте друга по его BAG ID или пригласите в BAG",
-                    Modifier.padding(top = 32.dp), action = "Добавить контакт", onAction = { add = true })
-                else Text("Ничего не найдено", Modifier.padding(32.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (all.isEmpty()) item(key = "empty") {
+                if (state.contacts.isEmpty()) CompactEmptyTile(
+                    "У вас пока нет контактов", "Добавьте друга по его BAG ID или пригласите в BAG",
+                    action = { Button({ add = true }) { Text("Добавить контакт") } },
+                ) else CompactEmptyTile("Ничего не найдено", "Попробуйте ввести другое имя или BAG ID.")
             }
-            var letter = ""
+            var letter: String? = null
             all.forEach { c ->
-                val l = c.name.trim().take(1).uppercase()
-                if (l != letter) { letter = l; item(key = "h$l") { Text(l, Modifier.padding(16.dp, 12.dp, 16.dp, 2.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) } }
-                item(key = c.id) {
+                val l = c.name.trim().take(1).uppercase().ifBlank { "#" }
+                if (l != letter) {
+                    letter = l
+                    item(key = "header:$l") { TileSectionTitle(l) }
+                }
+                item(key = "contact:${c.id}") {
                     Box {
-                        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { onOpenProfile(c.id) }, onLongClick = { menuFor = c }).padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(c.name, c.id, 48.dp, online = c.id in online)
-                            Spacer(Modifier.width(14.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(c.name, fontWeight = FontWeight.Medium)
-                                Text(if (c.id in online) "в сети" else "@${c.id}", style = MaterialTheme.typography.bodySmall,
-                                    color = if (c.id in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            Modifier.fillMaxWidth().bagTile().defaultMinSize(minHeight = 76.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            // Profile and independent message/menu targets each have their own click area.
+                            Row(
+                                Modifier.weight(1f).combinedClickable(onClick = { onOpenProfile(c.id) }, onLongClick = { menuFor = c })
+                                    .defaultMinSize(minHeight = 58.dp).padding(horizontal = 2.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                TileAvatar(c.name, c.id, if (LocalDensity.current.fontScale > 1.25f) 42.dp else 50.dp, online = c.id in online)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(c.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(if (c.id in online) "В сети" else "@${c.id}", style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        color = if (c.id in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
-                            TextButton({ onOpenChat(c.id) }) { Text("Написать") }
-                        }
-                        DropdownMenu(menuFor?.id == c.id, { menuFor = null }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                            DropdownMenuItem({ Text("Написать") }, { menuFor = null; onOpenChat(c.id) })
-                            DropdownMenuItem({ Text("Позвонить") }, { menuFor = null; actions.startCall(c.id, false) })
-                            DropdownMenuItem({ Text("Видеозвонок") }, { menuFor = null; actions.startCall(c.id, true) })
-                            DropdownMenuItem({ Text(if (c.favorite) "Убрать из избранного" else "В избранное") }, { menuFor = null; repo.toggleFavorite(c.id) })
-                            DropdownMenuItem({ Text("Удалить контакт", color = MaterialTheme.colorScheme.error) }, { menuFor = null; deleteFor = c })
+                            TileIconAction(Icons.AutoMirrored.Filled.Chat, "Написать ${c.name}", { onOpenChat(c.id) })
+                            Box {
+                                TileIconAction(Icons.Default.MoreVert, "Действия с контактом ${c.name}", { menuFor = c },
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                DropdownMenu(menuFor?.id == c.id, { menuFor = null }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                    DropdownMenuItem({ Text("Написать") }, { menuFor = null; onOpenChat(c.id) })
+                                    DropdownMenuItem({ Text("Позвонить") }, { menuFor = null; actions.startCall(c.id, false) })
+                                    DropdownMenuItem({ Text("Видеозвонок") }, { menuFor = null; actions.startCall(c.id, true) })
+                                    DropdownMenuItem({ Text(if (c.favorite) "Убрать из избранного" else "В избранное") }, { menuFor = null; repo.toggleFavorite(c.id) })
+                                    DropdownMenuItem({ Text("Удалить контакт", color = MaterialTheme.colorScheme.error) }, { menuFor = null; deleteFor = c })
+                                }
+                            }
                         }
                     }
                 }
@@ -166,7 +216,9 @@ fun AddContactDialog(onDismiss: () -> Unit, onAdded: (String) -> Unit) {
         title = { Text("Добавить контакт") },
         text = {
             Column {
-                OutlinedTextField(id, { id = it.lowercase().trim().removePrefix("@"); result = null; error = null }, label = { Text("BAG ID") }, prefix = { Text("@") }, singleLine = true)
+                OutlinedTextField(id, { id = it.lowercase().trim().removePrefix("@"); result = null; error = null },
+                    label = { Text("BAG ID") }, prefix = { Text("@") }, singleLine = true, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
                 if (busy) CircularProgressIndicator(Modifier.padding(top = 12.dp))
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
                 result?.let { r -> if (r.found) Text("Найден: ${r.name} (${if (r.online) "в сети" else "не в сети"})", Modifier.padding(top = 8.dp)) }

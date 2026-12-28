@@ -95,7 +95,8 @@ class MainActivity : ComponentActivity() {
                 )
                 onDispose {}
             }
-            BagTheme(dark, themeKey, state.settings.accent, state.settings.bubbleRadius) {
+            BagTheme(dark, themeKey, state.settings.accent, state.settings.bubbleRadius,
+                glassQuality = state.settings.glassQuality, glassTouchGlow = state.settings.glassTouchGlow) {
                 CompositionLocalProvider(
                     LocalRepo provides app.repo,
                     LocalCalls provides app.calls,

@@ -23,6 +23,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -144,99 +147,180 @@ class VoiceRecorder(private val ctx: Context) {
     companion object { const val MAX_MS = 120_000L }
 }
 
-/** Запись видеокружка через CameraX: фронтальная камера, 640×480, ≤ 15 с, чтобы уложиться в лимит вложения. */
+/** CameraX round video. Recording output stays private until explicit Send in the review stage. */
 class VideoNoteController(private val ctx: Context) {
+    private val transaction = RoundVideoTransaction()
+    internal var phase by mutableStateOf(transaction.phase)
+        private set
+    var draft by mutableStateOf<File?>(null)
+        private set
+    var started by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    val seconds = mutableIntStateOf(0)
     private var provider: ProcessCameraProvider? = null
+    private var preview: Preview? = null
     private var capture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
     private var file: File? = null
-    private var cancelled = false
-    private var stopRequested = false
-    private var finished = false
-    val seconds = mutableIntStateOf(0)
-    var onResult: (File?) -> Unit = {}
+    private var bindRequested = false
+    private var finalized = false
+    private var stopIssued = false
+    private var millis = 0L
+
+    private fun publish() { phase = transaction.phase }
+    private fun releaseOwned() {
+        val p = provider
+        val ownPreview = preview
+        val ownCapture = capture
+        runCatching {
+            if (p != null && ownPreview != null && ownCapture != null) p.unbind(ownPreview, ownCapture)
+            else if (p != null && ownPreview != null) p.unbind(ownPreview)
+            else if (p != null && ownCapture != null) p.unbind(ownCapture)
+        }
+        preview = null; capture = null; provider = null
+    }
 
     fun bind(owner: LifecycleOwner, view: PreviewView) {
+        if (bindRequested || transaction.phase != RoundVideoPhase.CAPTURING) return
+        bindRequested = true
         val future = ProcessCameraProvider.getInstance(ctx)
         future.addListener({
+            if (transaction.phase != RoundVideoPhase.CAPTURING || finalized) return@addListener
             runCatching {
-                val p = future.get(); provider = p
-                if (stopRequested) { finish(null); return@addListener }
-                val preview = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
+                val p = future.get()
+                if (transaction.phase != RoundVideoPhase.CAPTURING) return@addListener
+                provider = p
+                val pr = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
                 val recorder = Recorder.Builder()
                     .setQualitySelector(QualitySelector.from(Quality.SD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
                     .setTargetVideoEncodingBitRate(600_000).build()
                 val vc = VideoCapture.withOutput(recorder)
-                val sel = if (p.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                p.unbindAll()
-                p.bindToLifecycle(owner, sel, preview, vc)
-                capture = vc
+                val selector = if (p.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                preview = pr; capture = vc
+                p.bindToLifecycle(owner, selector, pr, vc)
                 startRecording()
-            }.onFailure { finish(null) }
+            }.onFailure { finish(null, "Не удалось включить камеру") }
         }, ContextCompat.getMainExecutor(ctx))
     }
 
     @SuppressLint("MissingPermission")
     private fun startRecording() {
         val vc = capture ?: return
-        val f = File(ctx.cacheDir, "vnote_${System.currentTimeMillis()}.mp4").also { file = it }
-        recording = vc.output.prepareRecording(ctx, FileOutputOptions.Builder(f).build()).withAudioEnabled()
-            .start(ContextCompat.getMainExecutor(ctx)) { ev ->
-                when (ev) {
-                    is VideoRecordEvent.Status -> {
-                        val sec = (ev.recordingStats.recordedDurationNanos / 1_000_000_000L).toInt()
-                        seconds.intValue = sec
-                        if (sec >= MAX_SEC) stop(false)
+        if (transaction.phase != RoundVideoPhase.CAPTURING) { finish(null); return }
+        runCatching {
+            val f = File.createTempFile("bag_vnote_", ".mp4", ctx.cacheDir)
+            file = f
+            recording = vc.output.prepareRecording(ctx, FileOutputOptions.Builder(f).build()).withAudioEnabled()
+                .start(ContextCompat.getMainExecutor(ctx)) { event ->
+                    when (event) {
+                        is VideoRecordEvent.Start -> {
+                            if (transaction.phase == RoundVideoPhase.CAPTURING) started = true
+                        }
+                        is VideoRecordEvent.Status -> {
+                            millis = event.recordingStats.recordedDurationNanos / 1_000_000L
+                            seconds.intValue = (millis / 1000L).toInt().coerceAtMost(MAX_SEC)
+                            if (millis >= MAX_SEC * 1000L) review()
+                        }
+                        is VideoRecordEvent.Finalize -> {
+                            millis = event.recordingStats.recordedDurationNanos / 1_000_000L
+                            seconds.intValue = (millis / 1000L).toInt().coerceAtMost(MAX_SEC)
+                            val valid = !event.hasError() && millis >= 350L && f.isFile && f.length() in 1..2_000_000L
+                            finish(if (valid) f else null, if (event.hasError()) "Не удалось сохранить видеокружок" else "Видеокружок слишком короткий или превышает 2 МБ")
+                        }
+                        else -> Unit
                     }
-                    is VideoRecordEvent.Finalize -> finish(if (cancelled || ev.hasError()) null else f)
-                    else -> {}
                 }
-            }
-        if (stopRequested) stop(cancelled)
+        }.onFailure { finish(null, "Не удалось начать запись видеокружка") }
     }
 
-    /** Отпустили кнопку: отправить (cancel = false) или выбросить запись. */
-    fun stop(cancel: Boolean) {
-        cancelled = cancelled || cancel
-        stopRequested = true
+    /** Stop and prepare a preview, not an outgoing message. */
+    fun review() {
+        if (!transaction.requestReview()) return
+        publish()
+        stopCapture()
+    }
+
+    fun cancel() {
+        if (!transaction.cancel()) return
+        draft?.delete(); draft = null
+        publish()
+        stopCapture()
+    }
+
+    private fun stopCapture() {
         val r = recording
-        if (r != null) { recording = null; r.stop() }
-        else if (capture == null && provider != null) finish(null)   // камера ещё не успела стартовать
+        recording = null
+        if (r != null) {
+            // Finalize may still arrive after cancel. The transaction gates the result.
+            stopIssued = true
+            runCatching { r.stop() }.onFailure { finish(null, "Не удалось завершить запись") }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                if (!finalized) finish(null, "Камера не завершила запись вовремя")
+            }, 5000L)
+        } else if (!finalized && !stopIssued) {
+            // Do not wait indefinitely for a camera that has not bound yet.
+            finish(null, "Камера ещё не успела начать запись")
+        }
     }
 
-    private fun finish(result: File?) {
-        if (finished) return
-        finished = true
-        runCatching { provider?.unbindAll() }
-        if (result == null) file?.delete()
-        onResult(result)
+    private fun finish(result: File?, failure: String? = null) {
+        if (finalized) {
+            if (result != draft && transaction.phase != RoundVideoPhase.SENT) result?.delete()
+            return
+        }
+        finalized = true
+        recording = null
+        started = false
+        val wasCancelled = transaction.phase == RoundVideoPhase.CANCELLED
+        val keep = transaction.finalized(result != null)
+        if (keep) draft = result else {
+            result?.delete()
+            file?.delete()
+            if (!wasCancelled) error = failure ?: "Запись видеокружка не завершилась"
+        }
+        file = null
+        releaseOwned()
+        publish()
+    }
+
+    /** A READY file is transferred once. Cancelled and unfinished clips cannot be sent. */
+    fun takeForSend(): File? {
+        val clip = draft?.takeIf { it.isFile } ?: return null
+        if (!transaction.claimSend()) return null
+        draft = null
+        publish()
+        return clip
     }
 
     companion object { const val MAX_SEC = 15 }
 }
 
-/** Круглый предпросмотр видеокружка: изображение строго внутри круга, без прямоугольных краёв. */
+/** Camera preview fits the measured circle supplied by the chat viewport. */
 @Composable
 fun VideoNotePreview(controller: VideoNoteController, owner: LifecycleOwner, modifier: Modifier = Modifier) {
     Box(
-        modifier.size(240.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Color.Black)
-            .border(3.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f), CircleShape),
+        modifier.clip(CircleShape).background(androidx.compose.ui.graphics.Color.Black)
+            .border(3.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.92f), CircleShape)
+            .semantics { contentDescription = "Предпросмотр видеокружка" },
     ) {
-        AndroidView(
-            factory = { c ->
-                PreviewView(c).apply {
-                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                    scaleType = PreviewView.ScaleType.FILL_CENTER
-                    // Compose-обрезка не действует на видеоповерхность — обрезаем саму вьюху по овалу
-                    outlineProvider = object : android.view.ViewOutlineProvider() {
-                        override fun getOutline(v: android.view.View, o: android.graphics.Outline) { o.setOval(0, 0, v.width, v.height) }
+        androidx.compose.runtime.key(controller) {
+            AndroidView(
+                factory = { c ->
+                    PreviewView(c).apply {
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        outlineProvider = object : android.view.ViewOutlineProvider() {
+                            override fun getOutline(v: android.view.View, o: android.graphics.Outline) { o.setOval(0, 0, v.width, v.height) }
+                        }
+                        clipToOutline = true
+                        controller.bind(owner, this)
                     }
-                    clipToOutline = true
-                    controller.bind(owner, this)
-                }
-            },
-            modifier = Modifier.size(240.dp),
-        )
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 
@@ -364,6 +448,7 @@ fun Modifier.pressToRecord(
             var dx = 0f
             var finished = false
             var locked = false
+            var cancelled = false
             try {
                 do {
                     val event = awaitPointerEvent(PointerEventPass.Main)
@@ -371,14 +456,21 @@ fun Modifier.pressToRecord(
                     dx = change.position.x - down.position.x
                     drag.value(dx)
                     change.consume()
-                    if (!locked && dx > -cancelDistancePx && change.position.y - down.position.y < -cancelDistancePx * .8f) {
-                        locked = lock.value()
-                        if (locked) break
+                    when (recordGesture(dx, change.position.y - down.position.y, cancelDistancePx)) {
+                        RecordGesture.CANCEL -> {
+                            cancelled = true
+                            break
+                        }
+                        RecordGesture.LOCK -> {
+                            locked = lock.value()
+                            if (locked) break
+                        }
+                        RecordGesture.WAIT -> Unit
                     }
                 } while (event.changes.any { it.pressed })
                 finished = true
             } finally {
-                if (!locked) end.value(!finished || dx < -cancelDistancePx)
+                if (!locked) end.value(!finished || cancelled)
             }
         }
     }

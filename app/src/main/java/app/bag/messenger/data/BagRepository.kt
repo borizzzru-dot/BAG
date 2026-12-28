@@ -72,6 +72,24 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     val callSignals: SharedFlow<JSONObject> = _callSignals
 
     val connection: StateFlow<ConnState> get() = signaling.state
+    // A contacts-only story must not be published relying only on a local setting.
+    private val _storyPolicyConfirmed = MutableStateFlow<String?>(null)
+    val storyPolicyConfirmed: StateFlow<String?> = _storyPolicyConfirmed.asStateFlow()
+
+    private fun recordStoryPolicy(m: JSONObject) {
+        val audience = m.optString("storyAudience")
+        val contacts = m.optJSONArray("storyContacts")
+        _storyPolicyConfirmed.value = when (audience) {
+            "public" -> "public"
+            "contacts" -> {
+                val localIds = _state.value.contacts.map { it.id }.toSet()
+                val actual = contacts?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() }
+                // Do not silently publish to contacts not in this device's current address book.
+                if (actual != null && actual == localIds) "contacts" else null
+            }
+            else -> null
+        }
+    }
 
     /** id чата, открытого прямо сейчас (для подавления уведомлений и счётчика). */
     @Volatile var openChatId: String? = null
@@ -87,6 +105,12 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private var helloWaiter: CompletableDeferred<String?>? = null
     private val typingJobs = HashMap<String, Job>()
     private var lastTypingSent = 0L
+    // All synchronization/state fields must exist before launching IO coroutines
+    // in init. A loaded state may be persisted immediately on another dispatcher.
+    private val saveLock = Any()
+    private var lastPrune = 0L
+    @Volatile var turn: JSONObject? = null
+    val typingWho = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     val myId: String? get() = _state.value.profile?.id
     val myDeviceId: String? get() = devices.value.firstOrNull { it.current }?.id
@@ -206,9 +230,6 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
     }
 
-    private val saveLock = Any()
-    private var lastPrune = 0L
-
     private fun writeState(): Boolean {
         synchronized(saveLock) {
             if (storageBlocked) return false
@@ -266,6 +287,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             _persistenceError.value = "Адрес сервера не совпадает с сервером аккаунта."
             return
         }
+        _storyPolicyConfirmed.value = null
         signaling.start(url, p.id, p.name, p.token, deviceName(), p.pub, app.bag.messenger.push.Push.token(ctx), _state.value.settings.hideOnline, _state.value.settings.storyViews, _state.value.settings.storyAudience, _state.value.contacts.map { it.id })
     }
 
@@ -287,7 +309,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun sendPushToken(t: String) { signaling.send(JSONObject().put("type", "push-token").put("token", t)) }
 
-    fun disconnect() { signaling.stop(); _online.value = emptySet() }
+    fun disconnect() { signaling.stop(); _storyPolicyConfirmed.value = null; _online.value = emptySet() }
 
     fun reconnect() {
         val s = _state.value
@@ -577,6 +599,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
     fun setStoryAudience(value: String) {
         if (value !in setOf("public", "contacts")) return
+        _storyPolicyConfirmed.value = null
         mutate { it.copy(settings = it.settings.copy(storyAudience = value), pendingAudienceUpdate = true) }
         sendPrivacy()
     }
@@ -592,7 +615,6 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     // ---------------- события сервера ----------------
     /** Временные данные TURN-сервера, выданные сигнальным сервером (null — TURN не настроен). */
-    @Volatile var turn: JSONObject? = null
 
     private fun enqueueIncoming(m: JSONObject) {
         if (incoming.trySend(m).isFailure) reconnect()
@@ -669,6 +691,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     if (state.pendingAudienceUpdate) state
                     else state.copy(settings = state.settings.copy(storyAudience = audience))
                 }
+                recordStoryPolicy(m)
                 refreshDevices()
                 helloWaiter?.complete("ok")
                 subscribeAll()
@@ -682,6 +705,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }
             "error" -> helloWaiter?.complete(m.optString("code", "error"))
             "disconnected" -> {
+                _storyPolicyConfirmed.value = null
                 _online.value = emptySet()
                 helloWaiter?.complete("network")
                 joinWaiter?.complete(null)
@@ -715,6 +739,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     pendingAudienceUpdate = state.pendingAudienceUpdate && !(m.optBoolean("storyAudienceUpdate") && audience == state.settings.storyAudience),
                     pendingContactsUpdate = state.pendingContactsUpdate && !m.optBoolean("storyContactsUpdate")
                 ) }
+                recordStoryPolicy(m)
+                drainOps()
             }
             "queued" -> {}
             "typing" -> onTyping(m.getString("from"))
@@ -729,7 +755,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 val live = (0 until ids.length()).map { ids.optString(it) }.toSet()
                 mutate { state ->
                     val pending = state.pendingOps.filter { it.type == "status" }.map { it.targetId }.toSet()
-                    state.copy(stories = state.stories.filter { it.authorId != author || it.sid in live || (author == myId && it.sid in pending) }).tidyStories()
+                    val deleting = state.pendingOps.filter { it.type == "status-del" }.map { it.targetId }.toSet()
+                    state.copy(stories = state.stories.filter { it.authorId != author || ((it.sid in live || (author == myId && it.sid in pending)) && it.sid !in deleting) }).tidyStories()
                 }
             }
             "status-react" -> onStatusReact(m)
@@ -740,7 +767,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 m.optString("opId").takeIf { it.isNotBlank() }?.let { operation ->
                     lastSend.remove(operation)
                     if (kind.startsWith("status") && m.optString("reason") in setOf("status-unavailable", "forbidden", "bad-frame")) {
-                        mutate { state -> state.copy(pendingOps = state.pendingOps.filterNot { it.id == operation }) }
+                        mutate { state ->
+                            val rejected = state.pendingOps.firstOrNull { it.id == operation }
+                            val rest = state.pendingOps.filterNot { it.id == operation }
+                            if (rejected?.type == "status") state.copy(pendingOps = rest,
+                                stories = state.stories.filterNot { it.authorId == myId && it.sid == rejected.targetId }).tidyStories()
+                            else state.copy(pendingOps = rest)
+                        }
                         subscribeAll() // reconcile from server
                     }
                 }
@@ -969,13 +1002,25 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     if (myId != me || signaling.state.value != ConnState.ONLINE) break
                     if (System.currentTimeMillis() - (lastSend[operation.id] ?: 0L) < 10_000L) continue
                     val body = JSONObject(operation.body)
+                    if (operation.type == "status") {
+                        val current = _state.value
+                        // A locally deleted or expired draft must never reappear after reconnect.
+                        if (current.stories.none { it.authorId == me && it.sid == operation.targetId && it.time > System.currentTimeMillis() - 24 * 3600_000L }) {
+                            mutate { it.copy(pendingOps = it.pendingOps.filterNot { pending -> pending.id == operation.id }) }
+                            continue
+                        }
+                        val privateDraft = body.optString("_audience") == "contacts" || current.settings.storyAudience == "contacts"
+                        if (current.pendingAudienceUpdate || (privateDraft &&
+                            (current.settings.storyAudience != "contacts" || current.pendingContactsUpdate || _storyPolicyConfirmed.value != "contacts"))) continue
+                        body.remove("_audience")
+                    }
                     if (operation.type == "vote" || (operation.type == "sync" && body.optString("k") in setOf("act", "vote"))) {
                         val mid = if (operation.type == "sync") body.optString("mid") else operation.targetId
                         val chat = if (operation.type == "sync") body.optString("peer") else body.optString("gid", operation.to)
                         if (_state.value.messages[chat].orEmpty().any { it.id == mid && it.fromMe && it.status == MsgStatus.SENDING }) continue
                     }
                     val packet = if (operation.type.startsWith("status")) {
-                        JSONObject(operation.body).put("type", operation.type).put("opId", operation.id)
+                        body.put("type", operation.type).put("opId", operation.id)
                     } else {
                         val key = ensurePeerKey(operation.to) ?: continue
                         JSONObject().put("type", operation.type).put("to", operation.to).put("id", operation.targetId)
@@ -1139,7 +1184,6 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         _state.value.chats.find { it.id == gid }?.members.orEmpty().filter { it != myId }
 
     /** В группе «печатает» показываем по id группы; кто именно — в [typingWho]. */
-    val typingWho = java.util.concurrent.ConcurrentHashMap<String, String>()
     private fun onGroupTyping(gid: String, from: String) {
         typingWho[gid] = nameOf(from)
         onTyping(gid)
@@ -1157,7 +1201,16 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val time = m.optLong("time", 0L).takeIf { it > 0 } ?: System.currentTimeMillis()
         val story = Story(m.optString("sid", UUID.randomUUID().toString()), from, m.optString("text"), m.optInt("color"), time, m.optString("img").ifBlank { null },
             m.optString("rf").ifBlank { null }, m.optLong("rt"))
-        mutate { s -> if (s.stories.any { it.sid == story.sid }) s else s.copy(stories = pruneStories(s.stories + story)).tidyStories() }
+        mutate { s ->
+            if (from == myId && s.pendingOps.any { it.type == "status-del" && it.targetId == story.sid }) return@mutate s
+            if (s.stories.any { it.sid == story.sid && it.authorId != from }) return@mutate s
+            // Author receives the server timestamp too; update the same ID, never add a duplicate.
+            val combined = pruneStories(s.stories.filterNot { it.sid == story.sid } + story)
+            val pending = s.pendingOps.filter { it.type == "status" }.map { it.targetId }.toSet()
+            val authorCards = combined.filter { it.authorId == from }.sortedBy { it.time }
+            val keep = authorCards.takeLast(8).map { it.sid }.toSet() + pending
+            s.copy(stories = combined.filter { it.authorId != from || it.sid in keep }).tidyStories()
+        }
     }
 
     private fun onStatusComment(m: JSONObject) {
@@ -1645,6 +1698,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
         saveJob?.cancel()
         signaling.stop()
+        _storyPolicyConfirmed.value = null
         _state.value = AppState(settings = Settings(serverUrl = BuildConfig.DEFAULT_SERVER))
         attachments.clear(); avatars.clear()
         vault.clear(); privB64 = null; keyCache.clear(); strangerPubs.clear(); _devices.value = emptyList()
@@ -1657,21 +1711,49 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun setArchived(id: String, v: Boolean) = updateChat(id) { it.copy(archived = v, pinned = if (v) false else it.pinned) }
 
     // ---------------- статусы ----------------
-    /** img — JPEG в base64 (уже сжатый, до ~110 КБ) или null для текстового статуса. */
-    fun postStory(text: String, color: Int, img: String? = null, repostFrom: String? = null, repostTime: Long = 0L) {
-        val me = myId ?: return
-        val st = Story(UUID.randomUUID().toString(), me, text.trim(), color, System.currentTimeMillis(), img, repostFrom, repostTime)
-        mutate { it.copy(stories = pruneStories(it.stories + st)).tidyStories() }
-        persistOps(listOf(op("status", me, st.sid, JSONObject().put("sid", st.sid).put("text", st.text).put("color", color)
-            .apply { img?.let { put("img", it) }; if (repostFrom != null) put("rf", repostFrom).put("rt", repostTime) })))
+    /** Server supports up to eight 24-hour cards, text <=500 and bounded JPEG. */
+    suspend fun postStory(text: String, color: Int, img: String? = null, repostFrom: String? = null, repostTime: Long = 0L): Boolean {
+        val me = myId ?: return false
+        val current = _state.value
+        val audience = current.settings.storyAudience
+        if (storageBlocked || current.pendingAudienceUpdate ||
+            (audience == "contacts" && (current.pendingContactsUpdate || signaling.state.value != ConnState.ONLINE ||
+                _storyPolicyConfirmed.value != "contacts"))) return false
+        val message = text.trim().take(500)
+        if (message.isBlank() && img == null) return false
+        if (img != null) {
+            if (img.length !in 101..160_000) return false
+            val jpeg = withContext(Dispatchers.Default) {
+                runCatching { android.util.Base64.decode(img, android.util.Base64.DEFAULT) }.getOrNull()
+            } ?: return false
+            if (jpeg.size < 3 || (jpeg[0].toInt() and 255) != 255 || (jpeg[1].toInt() and 255) != 216) return false
+        }
+        if (myId != me || _state.value.settings.storyAudience != audience) return false
+        if (pruneStories(_state.value.stories).count { it.authorId == me } >= 8) return false
+        val st = Story(UUID.randomUUID().toString(), me, message, color.coerceAtLeast(0), System.currentTimeMillis(), img, repostFrom, repostTime)
+        val pending = op("status", me, st.sid, JSONObject().put("sid", st.sid).put("text", st.text).put("color", st.color)
+            .put("_audience", audience) // local-only privacy precondition; stripped before sending
+            .apply { img?.let { put("img", it) }; if (repostFrom != null) put("rf", repostFrom).put("rt", repostTime) })
+        mutate { it.copy(stories = pruneStories(it.stories + st), pendingOps = it.pendingOps + pending).tidyStories() }
+        if (!withContext(Dispatchers.IO) { writeState() }) {
+            mutate { it.copy(stories = it.stories.filterNot { story -> story.sid == st.sid },
+                pendingOps = it.pendingOps.filterNot { operation -> operation.id == pending.id }).tidyStories() }
+            return false
+        }
+        drainOps()
+        return true
     }
 
     /** Репост чужого статуса к себе; у репоста репоста источником остаётся первый автор. */
-    fun repostStory(src: Story) = postStory(src.text, src.color, src.img, src.repostFrom ?: src.authorId, if (src.repostFrom != null) src.repostTime else src.time)
+    suspend fun repostStory(src: Story) = postStory(src.text, src.color, src.img, src.repostFrom ?: src.authorId, if (src.repostFrom != null) src.repostTime else src.time)
 
     fun deleteStory(sid: String) {
-        mutate { s -> s.copy(stories = s.stories.filterNot { it.sid == sid }).tidyStories() }
-        persistOps(listOf(op("status-del", myId.orEmpty(), sid, JSONObject().put("sid", sid))))
+        val me = myId ?: return
+        if (_state.value.stories.none { it.sid == sid && it.authorId == me }) return
+        val delete = op("status-del", me, sid, JSONObject().put("sid", sid))
+        mutate { s -> s.copy(stories = s.stories.filterNot { it.sid == sid && it.authorId == me },
+            pendingOps = s.pendingOps.filterNot { it.type == "status" && it.targetId == sid } + delete).tidyStories() }
+        drainOps()
     }
 
     /** Комментарий под статусом: виден автору и всем, кто видит статус. Показывается сразу, сервер разошлёт остальным. */
@@ -1722,7 +1804,10 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     /** Фото статуса для сохранения в галерею (JPEG). */
-    fun storyPhotoBytes(st: Story): ByteArray? = st.img?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
+    fun storyPhotoBytes(st: Story): ByteArray? = st.img?.takeIf { it.length in 101..160_000 }?.let {
+        runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull()
+            ?.takeIf { bytes -> bytes.size >= 3 && (bytes[0].toInt() and 255) == 255 && (bytes[1].toInt() and 255) == 216 }
+    }
 
     // ---------------- звонки ----------------
     fun addCallLog(log: CallLog) = mutate { it.copy(calls = it.calls + log) }

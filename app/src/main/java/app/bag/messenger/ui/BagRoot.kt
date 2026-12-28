@@ -183,6 +183,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
+            containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background,
             bottomBar = {
                 if (tabs.any { it.route == route }) FloatingNavBar(
                     route, unread = state.chats.filter { !it.archived && !repo.isMuted(it) }.sumOf { it.unread },
@@ -190,9 +191,10 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                 ) { goTab(it) }
             },
         ) { pad ->
-            val underBar = LocalGlass.current != null && route == "chats"
-            Column(Modifier.padding(if (underBar) PaddingValues(top = pad.calculateTopPadding()) else pad).consumeWindowInsets(pad)) {
-              androidx.compose.runtime.CompositionLocalProvider(app.bag.messenger.ui.theme.LocalBottomInset provides (if (underBar) pad.calculateBottomPadding() else 0.dp)) {
+            // Always reserve the measured navigation bar space, including enlarged fonts
+            // and system insets. No list row or control may sit behind a glass panel.
+            Column(Modifier.padding(pad).consumeWindowInsets(pad)) {
+              androidx.compose.runtime.CompositionLocalProvider(app.bag.messenger.ui.theme.LocalBottomInset provides 0.dp) {
                 // плашка «идёт звонок» поверх интерфейса, если звонок свёрнут
                 val s = session
                 AnimatedVisibility(s != null && minimized && !(s.video && remoteVideo != null)) {
@@ -277,64 +279,61 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 
 @Composable
 private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String, onSelect: (String) -> Unit) {
-    // Размеры сняты со скриншота-образца: панель высотой 55 dp, вкладки по ширине подписи, плашка выбранной 47 dp
-    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-        val glass = LocalGlass.current != null
-        val barShape = RoundedCornerShape(28.dp)
+    // Four independent hit areas inside one capsule. No animated indicator can
+    // overshoot a neighbor, and the measured height is available to Scaffold.
+    val glass = LocalGlass.current != null
+    val shape = RoundedCornerShape(30.dp)
+    val fontScale = LocalDensity.current.fontScale
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
         Surface(
-            Modifier.fillMaxWidth().glassPanel(barShape), shape = barShape,
+            Modifier.fillMaxWidth().glassPanel(shape), shape = shape,
             color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = if (glass) 0.dp else 6.dp, shadowElevation = if (glass) 0.dp else 14.dp,
+            tonalElevation = 0.dp, shadowElevation = if (glass) 0.dp else 4.dp,
         ) {
-            // «жидкий» индикатор: плашка выбранной вкладки не мигает цветом, а плывёт между вкладками на пружине
-            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(4.dp)) {
-                val gap = 4.dp
-                val fontScale = LocalDensity.current.fontScale
-                // Иконки всегда доступны; при очень узком экране/крупном шрифте подпись
-                // может переноситься на две строки. Полное имя есть в семантике TalkBack.
-                val compact = maxWidth < 300.dp || fontScale > 1.3f
-                val avail = (maxWidth - gap * (tabs.size - 1)).coerceAtLeast(0.dp)
-                val widths = List(tabs.size) { avail / tabs.size }
-                val idx = tabs.indexOfFirst { it.route == route }.coerceAtLeast(0)
-                val spec = androidx.compose.animation.core.spring<androidx.compose.ui.unit.Dp>(dampingRatio = 0.55f, stiffness = 380f)
-                val pillX by androidx.compose.animation.core.animateDpAsState(widths.take(idx).fold(0.dp) { acc, w -> acc + w + gap }, spec, label = "pillX")
-                val pillW by androidx.compose.animation.core.animateDpAsState(widths[idx], spec, label = "pillW")
-                Box(Modifier.height(if (compact) (22.dp + 34.dp * fontScale.coerceAtMost(2f)) else 52.dp)) {
-                    Box(
-                        Modifier.offset(x = pillX).width(pillW).fillMaxHeight()
-                            .clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primaryContainer)
-                            .then(if (glass) Modifier.border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.05f))), RoundedCornerShape(24.dp)) else Modifier),
+            Row(
+                Modifier.fillMaxWidth().padding(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                tabs.forEach { t ->
+                    val sel = route == t.route
+                    val bg by animateColorAsState(
+                        if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        label = "tabBackground",
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        tabs.forEachIndexed { i, t ->
-                            val sel = route == t.route
-                            val fg by animateColorAsState(if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant, label = "tabFg")
-                            val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                            val pressed by src.collectIsPressedAsState()
-                            val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.92f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f), label = "tabScale")
-                            Column(
-                                Modifier.width(widths[i]).fillMaxHeight().clip(RoundedCornerShape(24.dp))
-                                    .semantics { selected = sel; contentDescription = if (t.route == "chats" && unread > 0) "${t.label}, непрочитанных: $unread" else t.label }
-                                    .clickable(src, null, role = Role.Tab) { onSelect(t.route) }
-                                    .graphicsLayer { scaleX = scale; scaleY = scale },
-                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-                            ) {
-                                when (t.route) {
-                                    // счётчик непрочитанных на значке «Чаты»
-                                    "chats" -> if (unread > 0) androidx.compose.material3.BadgedBox(
-                                        badge = { androidx.compose.material3.Badge { Text(if (unread > 99) "99+" else unread.toString()) } },
-                                    ) { Icon(if (sel) t.selected else t.icon, null, Modifier.size(22.dp), tint = fg) }
-                                    else Icon(if (sel) t.selected else t.icon, null, Modifier.size(22.dp), tint = fg)
-                                    // на вкладке «Профиль» вместо значка — своя аватарка
-                                    "profile" -> app.bag.messenger.ui.common.Avatar(
-                                        me.ifBlank { "Я" }, meId, 24.dp,
-                                        modifier = if (sel) Modifier.border(1.5.dp, fg, androidx.compose.foundation.shape.CircleShape) else Modifier,
-                                    )
-                                    else -> Icon(if (sel) t.selected else t.icon, null, Modifier.size(22.dp), tint = fg)
-                                }
-                                Text(t.label, fontSize = 11.sp, lineHeight = 13.sp, color = fg, maxLines = if (compact) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
+                    val fg by animateColorAsState(
+                        if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        label = "tabForeground",
+                    )
+                    val tile = RoundedCornerShape(24.dp)
+                    Column(
+                        Modifier.weight(1f).height((60f + 20f * (fontScale - 1f).coerceAtLeast(0f)).dp)
+                            .clip(tile).background(bg, tile)
+                            .then(if (glass && sel) Modifier.border(1.dp, Color.White.copy(alpha = .32f), tile) else Modifier)
+                            .semantics {
+                                selected = sel
+                                contentDescription = if (t.route == "chats" && unread > 0)
+                                    "${t.label}, непрочитанных: $unread" else t.label
                             }
+                            .clickable(role = Role.Tab) { onSelect(t.route) }
+                            .padding(horizontal = 2.dp, vertical = 5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        when (t.route) {
+                            "chats" -> if (unread > 0) androidx.compose.material3.BadgedBox(
+                                badge = { androidx.compose.material3.Badge { Text(if (unread > 99) "99+" else unread.toString()) } },
+                            ) { Icon(if (sel) t.selected else t.icon, null, Modifier.size(24.dp), tint = fg) }
+                            else Icon(if (sel) t.selected else t.icon, null, Modifier.size(24.dp), tint = fg)
+                            "profile" -> app.bag.messenger.ui.common.Avatar(
+                                me.ifBlank { "Я" }, meId, 24.dp,
+                                modifier = if (sel) Modifier.border(1.5.dp, fg, androidx.compose.foundation.shape.CircleShape) else Modifier,
+                            )
+                            else -> Icon(if (sel) t.selected else t.icon, null, Modifier.size(24.dp), tint = fg)
                         }
+                        Spacer(Modifier.height(3.dp))
+                        Text(t.label, fontSize = 11.sp, lineHeight = 13.sp, color = fg,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
                     }
                 }
             }
@@ -347,11 +346,15 @@ private fun FloatingCallWindow(track: org.webrtc.VideoTrack?, egl: org.webrtc.Eg
     var drag by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     var area by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     var win by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    Box(Modifier.fillMaxSize().onSizeChanged { area = it }) {
+    LaunchedEffect(area, win) {
+        val maxX = (area.width - win.width).coerceAtLeast(0).toFloat()
+        val maxY = (area.height - win.height).coerceAtLeast(0).toFloat()
+        drag = androidx.compose.ui.geometry.Offset(drag.x.coerceIn(-maxX, 0f), drag.y.coerceIn(0f, maxY))
+    }
+    Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp).onSizeChanged { area = it }) {
         Box(
             Modifier.align(Alignment.TopEnd)
                 .offset { androidx.compose.ui.unit.IntOffset(drag.x.toInt(), drag.y.toInt()) }
-                .statusBarsPadding().padding(12.dp)
                 .size(width = 120.dp, height = 170.dp)
                 .onSizeChanged { win = it }
                 .clip(RoundedCornerShape(18.dp)).background(Color.Black)

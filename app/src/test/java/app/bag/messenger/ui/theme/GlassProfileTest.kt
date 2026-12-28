@@ -1,0 +1,124 @@
+package app.bag.messenger.ui.theme
+
+import kotlin.math.pow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GlassProfileTest {
+    private fun profile(key: String, sdk: Int = 35, hw: Boolean = true, low: Boolean = false, save: Boolean = false) =
+        resolveGlassProfile(key, sdk, hw, low, save)
+
+    @Test fun supportsRealRefractionOnlyFromApi33() {
+        assertEquals(GlassRenderMode.FROSTED, profile("realistic", 26).mode)
+        assertEquals(GlassRenderMode.FROSTED, profile("realistic", 30).mode)
+        val p31 = profile("realistic", 31)
+        assertEquals(GlassRenderMode.BLUR, p31.mode)
+        assertEquals(0f, p31.lensAmountDp, 0f)
+        assertFalse(p31.dispersion)
+        assertEquals(GlassRenderMode.BLUR, profile("natural", 32).mode)
+        val p33 = profile("realistic", 33)
+        assertEquals(GlassRenderMode.REFRACTION, p33.mode)
+        assertTrue(p33.lensAmountDp > 0)
+        assertTrue(p33.dispersion)
+        assertEquals(GlassRenderMode.REFRACTION, profile("natural", 35).mode)
+    }
+
+    @Test fun lowPowerAndOldGpuFallbackNeverRequestEffects() {
+        for (p in listOf(profile("realistic", hw = false), profile("natural", low = true),
+            profile("realistic", save = true), profile("soft"), profile("realistic", 28))) {
+            assertEquals(GlassQuality.SOFT, p.quality)
+            assertEquals(GlassRenderMode.FROSTED, p.mode)
+            assertEquals(0f, p.blurDp, 0f)
+            assertEquals(0f, p.lensAmountDp, 0f)
+            assertFalse(p.dispersion)
+        }
+    }
+
+    @Test fun qualityModesAndSurfaceOpacityAreMeaningfullyDifferent() {
+        val r = profile("realistic"); val n = profile("natural"); val s = profile("soft")
+        assertTrue(r.lensAmountDp > n.lensAmountDp)
+        assertTrue(n.blurDp > r.blurDp)
+        assertTrue(r.darkAlpha < n.darkAlpha && n.darkAlpha < s.darkAlpha)
+        assertTrue(r.lightAlpha < n.lightAlpha && n.lightAlpha < s.lightAlpha)
+        assertTrue(r.darkAlpha < 0.65f && r.lightAlpha < 0.70f)
+        for (p in listOf(r, n, s)) for (dark in listOf(true, false)) {
+            assertTrue(p.surfaceAlpha(dark, GlassSurface.CHROME) < p.surfaceAlpha(dark, GlassSurface.CARD))
+            assertTrue(p.surfaceAlpha(dark, GlassSurface.CARD) < p.surfaceAlpha(dark, GlassSurface.MESSAGE))
+            assertTrue(p.surfaceAlpha(dark, GlassSurface.MESSAGE) < 1f)
+        }
+        assertEquals(GlassQuality.REALISTIC, profile("unknown").quality)
+    }
+
+    private fun rgb(c: Long) = DoubleArray(3) { i -> ((c shr (16 - i * 8)) and 0xFF).toDouble() / 255 }
+    private fun blend(back: DoubleArray, front: DoubleArray, alpha: Double) =
+        DoubleArray(3) { i -> (1 - alpha) * back[i] + alpha * front[i] }
+    private fun lum(c: DoubleArray) = c.map {
+        if (it < 0.04045) it / 12.92 else ((it + 0.055) / 1.055).pow(2.4)
+    }.zip(listOf(.2126, .7152, .0722)).sumOf { (x, w) -> x * w }
+    private fun contrast(a: DoubleArray, b: DoubleArray): Double {
+        val x = lum(a); val y = lum(b)
+        return (maxOf(x, y) + .05) / (minOf(x, y) + .05)
+    }
+
+    /**
+     * Bound the neutral/colored ambient field using each actual gradient's maximum
+     * opacity independently, including a fully white/black custom accent. This is
+     * more conservative than inspecting a handful of screen coordinates.
+     */
+    private fun adverseAmbient(dark: Boolean): DoubleArray {
+        fun extremum(a: Double, b: Double): Double = if (dark) maxOf(a, b) else minOf(a, b)
+        fun extremum(a: DoubleArray, b: DoubleArray) = DoubleArray(3) { i -> extremum(a[i], b[i]) }
+        val base = if (dark) listOf(0x08111EL, 0x192C40L, 0x10182AL, 0x0A1D28L)
+            else listOf(0xE8F5FCL, 0xDFEBF9L, 0xF6F3FEL, 0xE5F4F3L)
+        var bg = base.map(::rgb).reduce(::extremum)
+        val adverseAccent = rgb(if (dark) 0xFFFFFFL else 0L)
+        val blue = blend(adverseAccent, rgb(if (dark) 0x448BD2L else 0x94BCF3L), .74)
+        val colors = listOf(
+            blue to if (dark) .56 else .52,
+            rgb(if (dark) 0x287C91L else 0xA3E0DBL) to if (dark) .56 else .70,
+            rgb(if (dark) 0x75619BL else 0xC8BFF0L) to if (dark) .50 else .56,
+            rgb(if (dark) 0x206C75L else 0xAFE6E8L) to if (dark) .55 else .66,
+            rgb(0xFFFFFFL) to if (dark) .07 else .33,
+        )
+        for ((c, alpha) in colors) bg = extremum(bg, blend(bg, c, alpha))
+        return bg
+    }
+
+    private fun adverseGlass(p: GlassProfile, dark: Boolean, surface: GlassSurface): DoubleArray {
+        val worst = rgb(if (dark) 0xFFFFFFL else 0L)
+        val palette = if (surface == GlassSurface.MESSAGE) worst else adverseAmbient(dark)
+        val neutral = rgb(if (dark) GlassDarkFrost else GlassLightFrost)
+        val tint = if (surface == GlassSurface.MESSAGE) .07 else .035
+        var bg = blend(palette, blend(neutral, worst, tint), p.surfaceAlpha(dark, surface).toDouble())
+        if (dark) {
+            // Broad highlight, coloured reflection and pressed glow: bound them
+            // by white at maximum opacity. Ignore the protective lower shade.
+            for (alpha in listOf(.048, .040, .09)) bg = blend(bg, worst, alpha)
+        } else {
+            // Exclude the bright specular highlight (which only helps dark text).
+            bg = blend(bg, blend(worst, rgb(0xB8E7FEL), .35), .075)
+            bg = blend(bg, rgb(0x020A19L), .027)
+            bg = blend(bg, blend(worst, rgb(0xFFFFFFL), .5), .10)
+        }
+        return bg
+    }
+
+    @Test fun readableEvenWithPressedGlintAndWorstAmbientOrCustomWallpaper() {
+        for (p in listOf(profile("realistic"), profile("natural"), profile("soft"))) {
+            for (dark in listOf(false, true)) {
+                for (surface in GlassSurface.entries) {
+                    val bg = adverseGlass(p, dark, surface)
+                    for (fg in listOf(
+                        rgb(if (dark) GlassDarkText else GlassLightText),
+                        rgb(if (dark) GlassDarkMuted else GlassLightMuted),
+                    )) {
+                        val ratio = contrast(fg, bg)
+                        assertTrue("${p.quality}, dark=$dark, $surface contrast=$ratio", ratio >= 4.5)
+                    }
+                }
+            }
+        }
+    }
+}

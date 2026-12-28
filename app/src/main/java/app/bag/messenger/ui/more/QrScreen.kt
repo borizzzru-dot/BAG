@@ -16,6 +16,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -28,6 +33,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,6 +61,10 @@ import app.bag.messenger.data.QrLoginTarget
 import app.bag.messenger.data.parseQrLogin
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.LocalRepo
+import app.bag.messenger.ui.common.ActionTile
+import app.bag.messenger.ui.common.bagTile
+import app.bag.messenger.ui.theme.GlassTopAppBar
+import app.bag.messenger.ui.theme.LocalGlass
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -106,24 +117,49 @@ fun QrScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
     loginTarget?.let { QrLoginDialog(it) { loginTarget = null } }
     val link = profileLink(me.id)
     val logo = ImageBitmap.imageResource(R.drawable.bag_logo)
-    Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color(0xFF2E2E36), Color(0xFF0E0E12))))) {
-        Box(Modifier.statusBarsPadding().padding(12.dp).fillMaxWidth()) {
-            IconButton(onBack, Modifier.align(Alignment.CenterStart).background(Color.White.copy(alpha = 0.12f), CircleShape)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Color.White) }
-            OutlinedButton(
-                { startQrScan(ctx, { scanned = it }, { loginTarget = it }) { actions.toast(it) } }, Modifier.align(Alignment.CenterEnd),
-                colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-            ) { Icon(Icons.Filled.QrCodeScanner, null, Modifier.size(20.dp)); Spacer(Modifier.size(8.dp)); Text("Сканировать QR-код") }
+    Scaffold(
+        containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background,
+        topBar = {
+            GlassTopAppBar(
+                compact = true,
+                title = { Text("Мой QR-код", fontWeight = FontWeight.SemiBold) },
+                navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+            )
+        },
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).fillMaxSize().clipToBounds().verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                Modifier.widthIn(max = 440.dp).fillMaxWidth().bagTile(hero = true, shape = RoundedCornerShape(32.dp)).padding(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // QR remains on a fully opaque white quiet zone for reliable camera detection.
+                Box(Modifier.widthIn(max = 300.dp).fillMaxWidth().aspectRatio(1f)
+                    .background(Color.White, RoundedCornerShape(26.dp)).padding(28.dp)) { QrCode(link, logo) }
+                Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text("@${me.id}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                Text("Покажите код другу: он наведёт камеру через «Сканировать QR-код» и добавит вас в контакты.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+            ActionTile(
+                Icons.Filled.QrCodeScanner, "Сканировать QR-код", "Найти профиль или подтвердить вход",
+                Modifier.widthIn(max = 440.dp),
+                onClick = { startQrScan(ctx, { scanned = it }, { loginTarget = it }) { actions.toast(it) } },
+            )
+            ActionTile(
+                Icons.AutoMirrored.Filled.Send, "Поделиться профилем", "Отправить BAG ID и ссылку",
+                Modifier.widthIn(max = 440.dp), onClick = {
+                    ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "Я в BAG: @${me.id}\n$link")
+                    }, "Поделиться профилем"))
+                },
+            )
         }
-        Column(Modifier.align(Alignment.Center).padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Box(Modifier.fillMaxWidth().aspectRatio(1f).background(Color.White, RoundedCornerShape(36.dp)).padding(36.dp)) { QrCode(link, logo) }
-            Text(me.name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            Text("@${me.id}", color = Color.White.copy(alpha = 0.7f))
-            Text("Покажите код другу: он наведёт камеру через «Сканировать QR-код» и сразу добавит вас в контакты", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        }
-        Button(
-            { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "Я в BAG: @${me.id}\n$link") }, "Поделиться профилем")) },
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp),
-        ) { Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(18.dp)); Spacer(Modifier.size(8.dp)); Text("Поделиться профилем") }
     }
 }
 

@@ -12,6 +12,18 @@ import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.widget.ImageView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -68,22 +80,53 @@ private val mediaTabs = listOf(
     PickerTab("sticker", "Стикеры", Icons.Outlined.EmojiEmotions),
 )
 
+/** Bottom dock: independent floating capsule; its height is reserved, never overlaid on the list. */
 @Composable
 private fun PickerTabs(tabs: List<PickerTab>, selected: String, select: (String) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        tabs.forEach { tab ->
-            Surface(
-                onClick = { select(tab.key) },
-                shape = RoundedCornerShape(30.dp),
-                color = if (selected == tab.key) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp)) {
+        val compact = tabs.size > 3
+        val itemWidth = if (compact) maxOf(76.dp, (maxWidth - 14.dp) / tabs.size) else (maxWidth - 18.dp) / tabs.size
+        val dockScroll = rememberScrollState()
+        val density = LocalDensity.current
+        LaunchedEffect(selected, itemWidth, maxWidth, compact) {
+            if (compact) {
+                val index = tabs.indexOfFirst { it.key == selected }.coerceAtLeast(0)
+                val step = with(density) { (itemWidth + 3.dp).roundToPx() }
+                val viewport = with(density) { (maxWidth - 10.dp).roundToPx() }.coerceAtLeast(1)
+                val left = index * step
+                val trailing = minOf(tabs.size * step, (index + 2) * step)
+                val desired = when {
+                    left < dockScroll.value -> left
+                    trailing > dockScroll.value + viewport -> trailing - viewport
+                    else -> dockScroll.value
+                }
+                dockScroll.animateScrollTo(desired.coerceIn(0, dockScroll.maxValue))
+            }
+        }
+        Surface(
+            Modifier.fillMaxWidth(), shape = RoundedCornerShape(32.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 5.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f)),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().then(if (compact) Modifier.horizontalScroll(dockScroll) else Modifier).padding(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(tab.icon, null, Modifier.size(18.dp), tint = if (selected == tab.key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.width(6.dp))
-                    Text(tab.label, fontWeight = if (selected == tab.key) FontWeight.SemiBold else FontWeight.Normal, style = MaterialTheme.typography.labelLarge)
+                tabs.forEach { tab ->
+                    val active = selected == tab.key
+                    Column(
+                        Modifier.width(itemWidth).heightIn(min = 60.dp).clip(RoundedCornerShape(26.dp))
+                            .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .semantics { this.selected = active; contentDescription = tab.label }
+                            .clickable(role = Role.Tab) { select(tab.key) }.padding(horizontal = 3.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(tab.icon, null, Modifier.size(23.dp), tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                        Spacer(Modifier.height(3.dp))
+                        Text(tab.label, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
                 }
             }
         }
@@ -91,46 +134,78 @@ private fun PickerTabs(tabs: List<PickerTab>, selected: String, select: (String)
 }
 
 @Composable
-private fun SheetHeading(title: String, dismiss: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        IconButton(dismiss) { Icon(Icons.Default.Close, "Закрыть панель") }
+private fun SheetHeading(title: String, dismiss: () -> Unit, trailing: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.size(48.dp), onClick = dismiss) {
+            Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, "Закрыть панель", modifier = Modifier.size(25.dp)) }
+        }
+        Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.widthIn(min = 48.dp), contentAlignment = Alignment.CenterEnd) { trailing() }
     }
 }
 
 @Composable
 private fun PickerSearch(value: String, onChange: (String) -> Unit, placeholder: String) {
-    OutlinedTextField(value, onChange, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), singleLine = true,
-        placeholder = { Text(placeholder) }, leadingIcon = { Icon(Icons.Default.Search, null) },
+    TextField(
+        value, onChange, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+        singleLine = true, placeholder = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(Icons.Default.Search, "Поиск", Modifier.size(23.dp)) },
         trailingIcon = { if (value.isNotEmpty()) IconButton({ onChange("") }) { Icon(Icons.Default.Close, "Очистить поиск") } },
-        shape = RoundedCornerShape(30.dp))
+        shape = RoundedCornerShape(30.dp),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+        )
+    )
 }
 
 @Composable
 private fun PickerRow(icon: ImageVector, title: String, sub: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+    Surface(onClick = onClick, shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 13.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(50.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(17.dp)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(27.dp))
             }
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
                 if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(23.dp))
         }
     }
 }
 
 @Composable
-private fun LocalThumb(att: Attachment, modifier: Modifier, onClick: () -> Unit) {
+private fun PickerSection(title: String, subtitle: String? = null) {
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 9.dp, bottom = 3.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+@Composable
+private fun LocalThumb(att: Attachment, modifier: Modifier, order: Int, onClick: () -> Unit) {
     val thumb by produceState<ImageBitmap?>(null, att.path) {
         value = withContext(Dispatchers.IO) { att.path?.let { BoundedImages.decodeFile(it, 320)?.asImageBitmap() } }
     }
-    Box(modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+    val shape = RoundedCornerShape(18.dp)
+    Box(modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        .then(if (order > 0) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
+        .semantics { selected = order > 0; contentDescription = att.name.ifBlank { "Фото" } }
+        .clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         val bitmap = thumb
-        if (bitmap != null) Image(bitmap, att.name.ifBlank { "Фото" }, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Icon(Icons.Outlined.Image, "Открыть фото", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Icon(Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
+        Surface(Modifier.align(Alignment.TopEnd).padding(7.dp).size(28.dp), shape = CircleShape,
+            color = if (order > 0) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = .40f),
+            border = androidx.compose.foundation.BorderStroke(1.5.dp, Color.White)) {
+            Box(contentAlignment = Alignment.Center) {
+                if (order > 0) Text(order.toString(), color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+            }
+        }
     }
 }
 
@@ -139,77 +214,131 @@ private fun LocalThumb(att: Attachment, modifier: Modifier, onClick: () -> Unit)
 internal fun GardenAttachmentSheet(
     recent: List<Attachment>, contacts: List<Contact>, onDismiss: () -> Unit,
     onGallery: () -> Unit, onOriginalImage: () -> Unit, onFile: () -> Unit, onMusic: () -> Unit, onPhone: () -> Unit,
-    onRecent: (Attachment) -> Unit, onContact: (String) -> Unit, onText: (String) -> Unit,
-    onPoll: () -> Unit, onEvent: () -> Unit, onVoice: () -> Unit,
+    onRecent: (List<Attachment>) -> Unit, onContact: (String) -> Unit, onText: (String) -> Unit,
+    onPoll: () -> Unit, onEvent: () -> Unit, onVoice: () -> Unit, onVideo: () -> Unit,
 ) {
     var tab by remember { mutableStateOf("gallery") }
+    val audioPreview = rememberLocalAudioPreview()
+    LaunchedEffect(tab) { if (tab != "music") audioPreview.stop() }
     var query by remember(tab) { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface) {
-        SheetHeading("Вложения", onDismiss)
-        PickerTabs(attachTabs, tab) { tab = it }
-        if (tab !in setOf("location", "article")) PickerSearch(query, { query = it }, when (tab) { "contact" -> "Поиск контактов"; "gallery" -> "Поиск недавних фото"; else -> "Поиск недавних файлов" })
-        Column(
-            Modifier.fillMaxWidth().heightIn(max = 410.dp).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val selected = recent.filter { a ->
-                val matches = when (tab) {
-                    "gallery" -> a.kind == "photo"
-                    "music" -> a.kind == "music" || a.mime.startsWith("audio/")
-                    "file" -> a.kind == "file" && !a.mime.startsWith("audio/")
-                    else -> false
-                }
-                matches && (a.name.contains(query, ignoreCase = true) || query.isBlank())
-            }.take(30)
-            when (tab) {
-                "gallery" -> {
-                    PickerRow(Icons.Outlined.Image, "Открыть галерею", "Выбрать фото на устройстве", onGallery)
-                    PickerRow(Icons.Outlined.Image, "Галерея без сжатия", "Отправить оригинальный файл до 2 МБ", onOriginalImage)
-                    Text("Недавние фото из BAG", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 5.dp))
-                    if (selected.isEmpty()) Text(if (query.isBlank()) "Здесь появятся ранее отправленные и полученные фото." else "Ничего не найдено.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    selected.chunked(3).forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            row.forEach { att ->
-                                LocalThumb(att, Modifier.weight(1f).aspectRatio(1f)) { onRecent(att) }
-                            }
-                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
-                }
-                "file", "music" -> {
-                    val music = tab == "music"
-                    PickerRow(if (music) Icons.Outlined.MusicNote else Icons.Outlined.Folder, if (music) "Выбрать музыку" else "Внутреннее хранилище", "Файлы на устройстве и в подключённых хранилищах", if (music) onMusic else onFile)
-                    if (!music) PickerRow(Icons.Outlined.Image, "Галерея без сжатия", "Оригинальные изображения до 2 МБ", onOriginalImage)
-                    Text(if (music) "Недавние аудиофайлы BAG" else "Недавние файлы BAG", style = MaterialTheme.typography.titleSmall)
-                    if (selected.isEmpty()) Text("Нет подходящих недавних файлов.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    selected.forEach { a -> PickerRow(if (music) Icons.Outlined.MusicNote else Icons.Outlined.Description, a.name, "${a.size / 1024} КБ") { onRecent(a) } }
-                }
-                "contact" -> {
-                    PickerRow(Icons.Outlined.Contacts, "Телефонная книга", "Выбрать контакт Android", onPhone)
-                    contacts.filter { it.name.contains(query, true) || it.id.contains(query, true) }.sortedBy { it.name.lowercase(Locale.ROOT) }.forEach { c ->
-                        Surface(onClick = { onContact(c.id) }, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Avatar(c.name, c.id, 42.dp)
-                                Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                                    Text(c.name, fontWeight = FontWeight.Medium)
-                                    Text("@${c.id}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Icon(Icons.Default.ChevronRight, null)
-                            }
-                        }
-                    }
-                }
-                "location" -> LocationPicker(onText)
-                "article" -> ArticlePicker(onText)
-            }
-            if (tab == "file") {
-                PickerRow(Icons.Outlined.Poll, "Создать опрос", "Добавить вопрос и варианты", onPoll)
-                PickerRow(Icons.Outlined.Event, "Создать событие", "Дата, время и место", onEvent)
-                PickerRow(Icons.Outlined.Mic, "Записать голосовое", "Запись с паузой, отменой и отправкой", onVoice)
-            }
+    var chosen by remember(tab) { mutableStateOf<List<String>>(emptyList()) }
+    val visible = recent.filter { a ->
+        val matches = when (tab) {
+            "gallery" -> a.kind == "photo"
+            "music" -> a.kind == "music" || a.mime.startsWith("audio/")
+            "file" -> a.kind == "file" && !a.mime.startsWith("audio/")
+            else -> false
         }
-        Spacer(Modifier.navigationBarsPadding())
+        matches && (a.name.contains(query, ignoreCase = true) || query.isBlank())
+    }.take(60)
+    fun toggle(a: Attachment) {
+        val path = a.path ?: return
+        if (path in chosen) chosen = chosen - path
+        else if (chosen.size < 10) chosen = chosen + path
+    }
+    val selected = chosen.mapNotNull { path -> recent.firstOrNull { it.path == path } }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.88f).imePadding()) {
+            val label = attachTabs.first { it.key == tab }.label
+            SheetHeading(label, onDismiss) {
+                if (selected.isNotEmpty()) TextButton({ chosen = emptyList() }) { Text("Сбросить") }
+            }
+            if (tab !in setOf("location", "article")) PickerSearch(query, { query = it }, when (tab) {
+                "contact" -> "Поиск контактов"
+                "gallery" -> "Поиск недавних фото"
+                "music" -> "Поиск музыки"
+                else -> "Поиск недавних файлов"
+            })
+            key(tab) {
+                Column(
+                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    when (tab) {
+                        "gallery" -> {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Surface(onClick = onGallery, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                                    Column(Modifier.fillMaxWidth().heightIn(min = 114.dp).padding(13.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                        Icon(Icons.Outlined.Image, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.height(7.dp))
+                                        Text("Открыть галерею", textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
+                                        Text("До 10 фото", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                Surface(onClick = onOriginalImage, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                    Column(Modifier.fillMaxWidth().heightIn(min = 114.dp).padding(13.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                        Icon(Icons.Outlined.Description, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.height(7.dp))
+                                        Text("Галерея без сжатия", textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
+                                        Text("Исходные файлы", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            PickerSection("Недавние фото из BAG", "Касание отмечает фото; можно выбрать до десяти")
+                            if (visible.isEmpty()) Text(if (query.isBlank()) "Здесь появятся ранее отправленные и полученные фото." else "Ничего не найдено.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
+                            val columns = (LocalConfiguration.current.screenWidthDp / 112).coerceIn(2, 5)
+                            visible.chunked(columns).forEach { row ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    row.forEach { att -> LocalThumb(att, Modifier.weight(1f).aspectRatio(1f), chosen.indexOf(att.path.orEmpty()) + 1) { toggle(att) } }
+                                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
+                        }
+                        "file", "music" -> {
+                            val music = tab == "music"
+                            PickerSection(if (music) "Аудиофайлы" else "Места хранения")
+                            PickerRow(if (music) Icons.Outlined.MusicNote else Icons.Outlined.Folder, if (music) "Выбрать музыку" else "Внутреннее хранилище",
+                                "Файлы на устройстве и в подключённых хранилищах", if (music) onMusic else onFile)
+                            if (!music) PickerRow(Icons.Outlined.Image, "Галерея без сжатия", "Оригинальные изображения до 2 МБ", onOriginalImage)
+                            PickerSection(if (music) "Недавние аудиофайлы BAG" else "Недавние файлы BAG")
+                            if (visible.isEmpty()) Text("Нет подходящих недавних файлов.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
+                            visible.forEach { a ->
+                                val isSelected = a.path.orEmpty() in chosen
+                                if (music) MusicPickerRow(a, isSelected, audioPreview) { toggle(a) }
+                                else PickerRow(if (isSelected) Icons.Default.CheckCircle else Icons.Outlined.Description,
+                                    a.name.ifBlank { "Файл" }, "${a.size / 1024} КБ${if (isSelected) " · выбрано" else ""}") { toggle(a) }
+                            }
+                            if (!music) {
+                                PickerSection("Другие вложения")
+                                PickerRow(Icons.Outlined.Poll, "Создать опрос", "Добавить вопрос и варианты", onPoll)
+                                PickerRow(Icons.Outlined.Event, "Создать событие", "Дата, время и место", onEvent)
+                                PickerRow(Icons.Outlined.Mic, "Записать голосовое", "Запись с паузой, отменой и отправкой", onVoice)
+                                PickerRow(Icons.Outlined.Videocam, "Записать видеокружок", "Камера, просмотр и отправка по подтверждению", onVideo)
+                            }
+                        }
+                        "contact" -> {
+                            PickerRow(Icons.Outlined.Contacts, "Телефонная книга", "Выбрать контакт Android", onPhone)
+                            PickerSection("Контакты BAG")
+                            contacts.filter { it.name.contains(query, true) || it.id.contains(query, true) }.sortedBy { it.name.lowercase(Locale.ROOT) }.forEach { c ->
+                                Surface(onClick = { onContact(c.id) }, shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                    Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Avatar(c.name, c.id, 50.dp)
+                                        Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                                            Text(c.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                            Text("@${c.id}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Icon(Icons.Default.ChevronRight, null)
+                                    }
+                                }
+                            }
+                        }
+                        "location" -> LocationPicker(onText)
+                        "article" -> ArticlePicker(onText)
+                    }
+                }
+            }
+            if (selected.isNotEmpty()) Button(
+                onClick = { onRecent(selected) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(26.dp),
+            ) { Icon(Icons.Default.Check, null); Spacer(Modifier.width(8.dp)); Text("Отправить · ${selected.size}") }
+            PickerTabs(attachTabs, tab) { tab = it }
+        }
     }
 }
 
@@ -313,13 +442,28 @@ private fun ArtworkTile(art: BagArt, favorite: Boolean, onChoose: () -> Unit, on
     val bitmap by produceState<ImageBitmap?>(null, art.key) {
         value = withContext(Dispatchers.IO) { runCatching { ctx.assets.open("bag_media/${art.key}").use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }.getOrNull() }
     }
-    Column(modifier.clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)
-        .combinedClickable(onClick = onChoose, onLongClick = onFavorite).padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    val animated by produceState<Drawable?>(null, art.key) {
+        value = if (art.gif && Build.VERSION.SDK_INT >= 28) withContext(Dispatchers.IO) {
+            runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ctx.assets, "bag_media/${art.key}")) }.getOrNull()
+        } else null
+    }
+    val motion = animated
+    Column(modifier.clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        .semantics { contentDescription = art.label }
+        .combinedClickable(onClick = onChoose, onLongClick = onFavorite).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
-            bitmap?.let { Image(it, art.label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-            if (favorite) Text("★", Modifier.align(Alignment.TopEnd), color = MaterialTheme.colorScheme.primary)
+            if (motion != null && Build.VERSION.SDK_INT >= 28) {
+                AndroidView(factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } },
+                    modifier = Modifier.fillMaxSize(), update = { view ->
+                        if (view.drawable !== motion) { view.setImageDrawable(motion); (motion as? AnimatedImageDrawable)?.start() }
+                    })
+                DisposableEffect(motion) { onDispose { (motion as? AnimatedImageDrawable)?.stop() } }
+            } else bitmap?.let { Image(it, art.label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            if (favorite) Surface(Modifier.align(Alignment.TopEnd).size(24.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                Box(contentAlignment = Alignment.Center) { Text("★", color = MaterialTheme.colorScheme.primary) }
+            }
         }
-        Text(art.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(art.label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -337,16 +481,22 @@ internal fun GardenMediaSheet(
     fun used(key: String) { recent = (listOf(key) + recent.filterNot { it == key }).take(60); writeList(ctx, "recent", recent) }
     fun favorite(key: String) { favorites = if (key in favorites) favorites.filterNot { it == key } else listOf(key) + favorites; writeList(ctx, "fav", favorites) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface) {
-        SheetHeading("Выразите себя", onDismiss)
-        PickerTabs(mediaTabs, tab) { tab = it }
-        val categories = listOf("Недавние", "Избранное") + if (tab == "emoji") emojiGroups.keys.toList() else listOf("Коллекция")
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            categories.forEach { c -> FilterChip(selected = c == filter, onClick = { filter = c }, label = { Text(c) }) }
-        }
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)) {
+      Column(Modifier.fillMaxWidth().fillMaxHeight(.78f).imePadding()) {
+        val heading = mediaTabs.first { it.key == tab }.label
+        SheetHeading(heading, onDismiss) { if (tab == "emoji") TextButton(onDismiss) { Text("Готово") } }
         PickerSearch(query, { query = it }, if (tab == "emoji") "Поиск категории или эмодзи" else "Поиск по названию")
-        Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val categories = listOf("Недавние", "Избранное") + if (tab == "emoji") emojiGroups.keys.toList() else listOf("Коллекция")
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            categories.forEach { c -> Surface(onClick = { filter = c }, shape = RoundedCornerShape(20.dp),
+                color = if (c == filter) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Text(c, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), fontWeight = if (c == filter) FontWeight.Bold else FontWeight.Medium, style = MaterialTheme.typography.labelMedium)
+            } }
+        }
+        key(tab, filter) {
+          Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Удерживайте элемент, чтобы добавить в избранное.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (tab == "emoji") {
                 val all = emojiGroups.values.flatten().distinct()
@@ -357,39 +507,42 @@ internal fun GardenMediaSheet(
                     else -> emojiGroups[filter].orEmpty()
                 }
                 if (shown.isEmpty()) Text("Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                shown.chunked(7).forEach { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                val columns = ((LocalConfiguration.current.screenWidthDp - 28) / 47).coerceIn(5, 11)
+                shown.chunked(columns).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         row.forEach { e ->
-                            Box(Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(10.dp))
-                                .background(if (e in favorites) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                            Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(13.dp))
+                                .background(if (e in favorites) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
                                 .combinedClickable(onClick = { used(e); onEmoji(e) }, onLongClick = { favorite(e) }), contentAlignment = Alignment.Center) {
-                                Text(e, fontSize = 26.sp)
+                                Text(e, fontSize = 29.sp)
                             }
                         }
-                        repeat(7 - row.size) { Spacer(Modifier.weight(1f)) }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             } else {
                 val art = bagArt.filter { it.gif == (tab == "gif") }
                 val shown = when {
                     query.isNotBlank() -> art.filter { it.label.contains(query, true) }
-                    filter == "Недавние" -> recent.mapNotNull { key -> art.find { it.key == key } }
-                    filter == "Избранное" -> favorites.mapNotNull { key -> art.find { it.key == key } }
+                    filter == "Недавние" -> recent.mapNotNull { k -> art.find { it.key == k } }
+                    filter == "Избранное" -> favorites.mapNotNull { k -> art.find { it.key == k } }
                     else -> art
                 }
                 if (tab == "gif") PickerRow(Icons.Outlined.Gif, "Выбрать GIF на устройстве", "Анимированное изображение до 2 МБ", onGifFile)
                 if (shown.isEmpty()) Text("Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                shown.chunked(3).forEach { row -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val columns = (LocalConfiguration.current.screenWidthDp / 108).coerceIn(2, 5)
+                shown.chunked(columns).forEach { row -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { a -> ArtworkTile(a, a.key in favorites, { used(a.key); onArt(a.key, a.gif) }, { favorite(a.key) }, Modifier.weight(1f)) }
-                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 } }
                 if (tab == "gif" && filter == "Недавние") recentGifs.filter { it.name.contains(query, true) }.take(12).forEach { att ->
                     PickerRow(Icons.Outlined.Gif, att.name, "Недавнее вложение") { onRecent(att) }
                 }
             }
+          }
         }
-        if (tab == "emoji") TextButton(onDismiss, Modifier.align(Alignment.End).padding(end = 16.dp)) { Text("Готово") }
-        Spacer(Modifier.navigationBarsPadding())
+        PickerTabs(mediaTabs, tab) { tab = it }
+      }
     }
 }
 

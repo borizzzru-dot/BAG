@@ -1,6 +1,14 @@
 package app.bag.messenger.ui.theme
 
 import android.os.Build
+import android.os.PowerManager
+import android.app.ActivityManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.view.View
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -12,30 +20,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.ui.unit.Dp
-import dev.chrisbanes.haze.hazeSource
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
-import dev.chrisbanes.haze.rememberHazeState
 import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 
@@ -98,30 +100,168 @@ private fun seeded(primaryL: Long, primaryD: Long, containerL: Long, containerD:
 /** Акцент Liquid Glass. */
 val GlassAccent = Color(0xFF4C8DFF)
 
-private fun glassScheme(dark: Boolean) = if (dark) darkColorScheme(
-    primary = Color(0xFF8DB8FF), onPrimary = Color(0xFF06142E),
-    primaryContainer = GlassAccent.copy(alpha = 0.50f), onPrimaryContainer = Color.White,
-    secondary = Color(0xFF8DB8FF), tertiary = Color(0xFF7FE0FF),
-    background = Color.Transparent, surface = Color.Transparent, onSurface = Color(0xFFF1F4FB), onBackground = Color(0xFFF1F4FB),
-    surfaceVariant = Color.White.copy(alpha = 0.12f), onSurfaceVariant = Color(0xFFC9D2E6),
-    surfaceContainer = Color.White.copy(alpha = 0.10f), surfaceContainerLow = Color.White.copy(alpha = 0.06f),
-    surfaceContainerHigh = Color(0xF2171C2B), surfaceContainerHighest = Color(0xF21C2233),
-    outline = Color.White.copy(alpha = 0.30f), outlineVariant = Color.White.copy(alpha = 0.16f),
-) else lightColorScheme(
-    primary = Color(0xFF1F63E0), onPrimary = Color.White,
-    primaryContainer = GlassAccent.copy(alpha = 0.75f), onPrimaryContainer = Color.White,
-    secondary = Color(0xFF1F63E0), tertiary = Color(0xFF008FB8),
-    background = Color.Transparent, surface = Color.Transparent, onSurface = Color(0xFF111827), onBackground = Color(0xFF111827),
-    surfaceVariant = Color.White.copy(alpha = 0.60f), onSurfaceVariant = Color(0xFF3B4558),
-    surfaceContainer = Color.White.copy(alpha = 0.55f), surfaceContainerLow = Color.White.copy(alpha = 0.40f),
-    surfaceContainerHigh = Color(0xF2F4F8FF), surfaceContainerHighest = Color(0xF2FFFFFF),
-    outline = Color.Black.copy(alpha = 0.25f), outlineVariant = Color.Black.copy(alpha = 0.12f),
-)
+/** Contrast-aware accent adapts a custom colour to the glass's readable surface. */
+private fun glassAccent(dark: Boolean, override: Color?): Color {
+    // Conservative pressed-glass endpoints; even customised accent labels
+    // should remain readable over the brightest/darkest glass surfaces.
+    val reference = if (dark) Color(0xFF606877) else Color(0xFFA7B1BD)
+    val target = if (dark) Color.White else Color(0xFF101D32)
+    fun ratio(a: Color, b: Color): Float {
+        val x = a.luminance()
+        val y = b.luminance()
+        return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
+    }
+    var candidate = (override ?: if (dark) Color(0xFFCEE5FF) else Color(0xFF184384)).copy(alpha = 1f)
+    repeat(16) {
+        if (ratio(candidate, reference) >= 4.5f) return candidate
+        candidate = lerp(candidate, target, 0.16f)
+    }
+    return target
+}
 
-private fun glassBackground(dark: Boolean) = Brush.verticalGradient(
-    if (dark) listOf(Color(0xFF0B0D12), Color(0xFF151A27), Color(0xFF0B0D12))
-    else listOf(Color(0xFFE3EEFF), Color(0xFFF4F7FC), Color(0xFFE8F0FE))
-)
+private fun glassScheme(dark: Boolean, customAccent: Color?) : androidx.compose.material3.ColorScheme {
+    val a = glassAccent(dark, customAccent)
+    val low = Color(if (dark) GlassDarkFrost else GlassLightFrost)
+    val fg = Color(if (dark) GlassDarkText else GlassLightText)
+    val mute = Color(if (dark) GlassDarkMuted else GlassLightMuted)
+    // Only the page background is transparent: native menus/dialogs and ordinary
+    // surfaces have reliable contrast even when they are not wrapped in glass.
+    val chosenOnAccent = if (a.luminance() > 0.18f) Color(0xFF061126) else Color.White
+    val accentContainer = lerp(low, a, if (dark) 0.22f else 0.16f)
+    return if (dark) darkColorScheme(
+        primary = a, onPrimary = chosenOnAccent,
+        primaryContainer = accentContainer, onPrimaryContainer = fg,
+        secondary = Color(GlassDarkMuted), onSecondary = Color(0xFF10203A),
+        secondaryContainer = Color(0xFF293950), onSecondaryContainer = fg,
+        tertiary = Color(0xFFCBF5FB), onTertiary = Color(0xFF103441),
+        background = Color.Transparent, surface = Color(0xFF172336),
+        onSurface = fg, onBackground = fg,
+        surfaceVariant = Color(0xD8243043), onSurfaceVariant = mute,
+        surfaceContainerLowest = Color(0xE8111926), surfaceContainerLow = Color(0xDB182436),
+        surfaceContainer = Color(0xE01C2A3D), surfaceContainerHigh = Color(0xF2233045),
+        surfaceContainerHighest = Color(0xF829384D),
+        surfaceBright = Color(0xFF29394D), surfaceDim = Color(0xFF111A29),
+        surfaceTint = a,
+        outline = Color(0xA7B8CBE3), outlineVariant = Color(0x657F98B7),
+        inverseSurface = Color(0xFFF0F5FC), inverseOnSurface = Color(GlassLightText),
+        inversePrimary = Color(0xFF2459AD),
+    ) else lightColorScheme(
+        primary = a, onPrimary = chosenOnAccent,
+        primaryContainer = accentContainer, onPrimaryContainer = fg,
+        secondary = Color(0xFF243B5C), onSecondary = Color.White,
+        secondaryContainer = Color(0xFFD8E7F6), onSecondaryContainer = fg,
+        tertiary = Color(0xFF0B4254), onTertiary = Color.White,
+        background = Color.Transparent, surface = Color(0xFFF2F6FD),
+        onSurface = fg, onBackground = fg,
+        surfaceVariant = Color(0xE9E6EEF9), onSurfaceVariant = mute,
+        surfaceContainerLowest = Color(0xF6FFFFFF), surfaceContainerLow = Color(0xDEF4F8FF),
+        surfaceContainer = Color(0xF0E9F1FC), surfaceContainerHigh = Color(0xF8F1F6FD),
+        surfaceContainerHighest = Color(0xFFF6F9FE),
+        surfaceBright = Color(0xFFFBFCFF), surfaceDim = Color(0xFFDAE5F3),
+        surfaceTint = a,
+        outline = Color(0x98607795), outlineVariant = Color(0x705B7898),
+        inverseSurface = Color(0xFF192638), inverseOnSurface = Color(GlassDarkText),
+        inversePrimary = Color(0xFFB5D2FF),
+    )
+}
+
+/**
+ * The actual optical field is a single independent, window-sized layer. It has
+ * colour gradients at different focal locations, so a moving glass panel picks
+ * up local blues, aquas and lilacs rather than a generic flat tint. No continuous
+ * wallpaper animation or capture of foreground text is required.
+ */
+private fun Modifier.glassAmbient(dark: Boolean, accent: Color): Modifier = drawWithCache {
+    val w = size.width
+    val h = size.height
+    val m = size.minDimension.coerceAtLeast(1f)
+    val base = Brush.linearGradient(
+        colors = if (dark) listOf(Color(0xFF08111E), Color(0xFF192C40), Color(0xFF10182A), Color(0xFF0A1D28))
+        else listOf(Color(0xFFE8F5FC), Color(0xFFDFEBF9), Color(0xFFF6F3FE), Color(0xFFE5F4F3)),
+        start = Offset(0f, 0f), end = Offset(w, h),
+    )
+    fun light(color: Color, x: Float, y: Float, radius: Float) = Brush.radialGradient(
+        0f to color, 0.45f to color.copy(alpha = color.alpha * 0.46f), 1f to Color.Transparent,
+        center = Offset(w * x, h * y), radius = m * radius,
+    )
+    val blue = light(
+        lerp(accent, Color(if (dark) 0xFF448BD2 else 0xFF94BCF3), 0.74f)
+            .copy(alpha = if (dark) 0.56f else 0.52f), 0.88f, 0.18f, 1.03f,
+    )
+    val teal = light(
+        Color(if (dark) 0xFF287C91 else 0xFFA3E0DB).copy(alpha = if (dark) 0.56f else 0.70f),
+        0.14f, 0.43f, 0.95f,
+    )
+    val pearl = light(
+        Color(if (dark) 0xFF75619B else 0xFFC8BFF0).copy(alpha = if (dark) 0.50f else 0.56f),
+        0.76f, 0.69f, 0.90f,
+    )
+    val low = light(
+        Color(if (dark) 0xFF206C75 else 0xFFAFE6E8).copy(alpha = if (dark) 0.55f else 0.66f),
+        0.21f, 1.01f, 1.05f,
+    )
+    val lightEdge = Brush.linearGradient(
+        0.00f to Color.Transparent,
+        0.34f to Color.Transparent,
+        0.54f to Color.White.copy(alpha = if (dark) 0.07f else 0.33f),
+        0.71f to Color.Transparent,
+        1.00f to Color.Transparent,
+        start = Offset(w, 0f), end = Offset(0f, h),
+    )
+    onDrawBehind {
+        drawRect(base)
+        drawRect(blue)
+        drawRect(teal)
+        drawRect(pearl)
+        drawRect(low)
+        drawRect(lightEdge)
+    }
+}
+
+@Composable
+private fun rememberGlassHardware(glass: Boolean): Boolean {
+    val view = LocalView.current
+    var hw by remember(view, glass) { mutableStateOf(view.isHardwareAccelerated) }
+    DisposableEffect(view, glass) {
+        val refresh = Runnable { hw = view.isHardwareAccelerated }
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { v.post(refresh) }
+            override fun onViewDetachedFromWindow(v: View) { v.removeCallbacks(refresh) }
+        }
+        if (glass) {
+            view.addOnAttachStateChangeListener(listener)
+            view.post(refresh)
+        }
+        onDispose {
+            view.removeCallbacks(refresh)
+            if (glass) view.removeOnAttachStateChangeListener(listener)
+        }
+    }
+    return hw
+}
+
+private fun powerSaveEnabled(context: Context): Boolean =
+    runCatching { context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true }.getOrDefault(false)
+
+@Composable
+private fun rememberGlassPowerSave(glass: Boolean): Boolean {
+    val ctx = LocalContext.current
+    var enabled by remember(ctx, glass) { mutableStateOf(powerSaveEnabled(ctx)) }
+    DisposableEffect(ctx, glass) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                enabled = powerSaveEnabled(ctx)
+            }
+        }
+        val registered = glass && runCatching {
+            ContextCompat.registerReceiver(ctx, receiver,
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+            true
+        }.getOrDefault(false)
+        onDispose { if (registered) runCatching { ctx.unregisterReceiver(receiver) } }
+    }
+    return enabled
+}
 
 val LocalChatColors = compositionLocalOf<ChatColors?> { null }
 /** Новый светлый дизайн чата; остальные темы сохраняют прежние панели. */
@@ -142,7 +282,9 @@ fun resolveTheme(s: app.bag.messenger.data.Settings, systemDark: Boolean, night:
 @Composable
 fun BagTheme(
     dark: Boolean = isSystemInDarkTheme(), palette: String = "dynamic",
-    accent: String = "theme", bubbleRadius: Int = 18, content: @Composable () -> Unit,
+    accent: String = "theme", bubbleRadius: Int = 18,
+    glassQuality: String = "realistic", glassTouchGlow: Boolean = true,
+    content: @Composable () -> Unit,
 ) {
     val ctx = LocalContext.current
     val skin = skinFor(palette)
@@ -152,7 +294,7 @@ fun BagTheme(
         else -> null
     }
     val scheme = base ?: when (palette) {
-        "glass" -> glassScheme(dark)
+        "glass" -> glassScheme(dark, accentColor)
         "bag" -> if (dark) Dark else Light
         "ocean" -> seeded(0xFF0A6CAA, 0xFF8CCBFF, 0xFFCDE5FF, 0xFF0B4F7C, 0xFFF8FBFF, 0xFF0B1319, 0xFFE0EAF3, 0xFF1D2A35, dark)
         "forest" -> seeded(0xFF2E7D32, 0xFF9AD79D, 0xFFD2EDD3, 0xFF245A28, 0xFFF8FCF7, 0xFF0D140D, 0xFFE0EBDF, 0xFF1F2B1F, dark)
@@ -165,39 +307,34 @@ fun BagTheme(
             dark -> Dark
             else -> Light
         }
-    }.let { if (skin == null && accentColor != null) it.copy(primary = accentColor, secondary = accentColor, onPrimary = if (accentColor.luminance() > 0.45f) Color(0xFF1B0D05) else Color.White) else it }
+    }.let { if (palette != "glass" && skin == null && accentColor != null) it.copy(primary = accentColor, secondary = accentColor, onPrimary = if (accentColor.luminance() > 0.45f) Color(0xFF1B0D05) else Color.White) else it }
     val chat = if (skin != null) ChatColors(skin.inBubble, scheme.primaryContainer, skin.dark, bubbleRadius.dp)
+    else if (palette == "glass") ChatColors(scheme.surfaceVariant, scheme.primaryContainer, dark, bubbleRadius.dp)
     else ChatColors(scheme.surfaceVariant, if (accentColor != null) accentColor.copy(alpha = if (dark) 0.36f else 0.22f).compositeOver(scheme.background) else scheme.primaryContainer, dark, bubbleRadius.dp)
     val glass = palette == "glass"
-    val haze = rememberHazeState()
-    val lens = glass && Build.VERSION.SDK_INT >= 33
-    val auroraBd = rememberLayerBackdrop()
-    val contentBd = rememberLayerBackdrop()
-    val combinedBd = rememberCombinedBackdrop(auroraBd, contentBd)
-    val env = remember(haze, dark, lens, auroraBd, contentBd, combinedBd) {
-        if (lens) GlassEnv(haze, dark, auroraBd, contentBd, combinedBd) else GlassEnv(haze, dark)
+    val hardware = rememberGlassHardware(glass)
+    val powerSave = rememberGlassPowerSave(glass)
+    val lowRam = remember(ctx) {
+        runCatching { ctx.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true }.getOrDefault(false)
     }
+    val profile = remember(glassQuality, hardware, lowRam, powerSave) {
+        resolveGlassProfile(glassQuality, Build.VERSION.SDK_INT, hardware, lowRam, powerSave)
+    }
+    val bd = if (glass && profile.mode != GlassRenderMode.FROSTED) rememberLayerBackdrop() else null
+    val env = if (glass) remember(dark, profile, glassTouchGlow, scheme.primary, bd) {
+        GlassEnv(dark, profile, glassTouchGlow, scheme.primary, bd)
+    } else null
     MaterialTheme(colorScheme = scheme, shapes = BagShapes) {
-      CompositionLocalProvider(LocalChatColors provides chat, LocalGardenChat provides (palette == "garden" && !dark)) {
-        // Структура дерева одинакова во всех темах: при смене темы экраны не пересоздаются и вас не выкидывает на главный экран
-        Box(Modifier.fillMaxSize()) {
-            if (glass) {
-                val drift = rememberInfiniteTransition(label = "aurora")
-                val t by drift.animateFloat(0f, 1f, infiniteRepeatable(tween(48000, easing = LinearEasing), RepeatMode.Reverse), label = "t")
-                // фон со светящимися пятнами, которые медленно плывут — его и размывают стеклянные панели
-                Box(Modifier.fillMaxSize().hazeSource(haze).let { if (lens) it.layerBackdrop(auroraBd) else it }.background(glassBackground(dark)).drawBehind {
-                    val a = if (dark) 0.55f else 0.38f
-                    val m = size.minDimension
-                    val w = (t * 2 * Math.PI).toFloat()
-                    fun blob(color: Color, cx: Float, cy: Float, rad: Float) =
-                        drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), Offset(cx, cy), rad), rad, Offset(cx, cy))
-                    blob(GlassAccent.copy(alpha = a), size.width * (0.85f + 0.10f * kotlin.math.sin(w)), size.height * (0.18f + 0.06f * kotlin.math.cos(w)), m * 0.7f)
-                    blob(Color(0xFFB04CFF).copy(alpha = a), size.width * (0.10f + 0.12f * kotlin.math.cos(w * 1.3f)), size.height * (0.55f + 0.08f * kotlin.math.sin(w * 1.3f)), m * 0.8f)
-                    blob(Color(0xFF19E6E0).copy(alpha = a * 0.8f), size.width * (0.70f + 0.12f * kotlin.math.sin(w * 0.8f)), size.height * (0.92f - 0.07f * kotlin.math.cos(w * 0.8f)), m * 0.7f)
-                })
+        CompositionLocalProvider(LocalChatColors provides chat, LocalGardenChat provides (palette == "garden" && !dark)) {
+            // Keep content separate from the backdrop on every theme, preserving
+            // navigation and screen state during a style/quality change.
+            Box(Modifier.fillMaxSize()) {
+                if (glass) {
+                    val source = if (bd != null) Modifier.layerBackdrop(bd) else Modifier
+                    Box(Modifier.fillMaxSize().then(source).glassAmbient(dark, scheme.primary))
+                }
+                CompositionLocalProvider(LocalGlass provides env) { content() }
             }
-            CompositionLocalProvider(LocalGlass provides (if (glass) env else null)) { content() }
         }
-      }
     }
 }

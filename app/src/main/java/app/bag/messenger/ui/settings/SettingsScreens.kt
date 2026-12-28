@@ -6,6 +6,9 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -78,6 +82,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import app.bag.messenger.ui.theme.Palettes
+import app.bag.messenger.ui.theme.LocalGlass
+import app.bag.messenger.ui.theme.GlassTopAppBar
+import app.bag.messenger.ui.theme.glassPanel
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.sp
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.LocalRepo
@@ -87,7 +97,8 @@ private data class Section(val key: String, val title: String, val icon: ImageVe
 
 private val sections = listOf(
     Section("account", "Аккаунт", Icons.Default.Person),
-    Section("chats", "Настройка чатов", Icons.AutoMirrored.Filled.Chat),
+    Section("chats", "Оформление и чаты", Icons.AutoMirrored.Filled.Chat),
+    Section("texture", "Визуальная текстура", Icons.Default.Palette),
     Section("privacy", "Конфиденциальность", Icons.Default.Lock),
     Section("permissions", "Разрешения", Icons.Default.Lock),
     Section("notify", "Уведомления", Icons.Default.Notifications),
@@ -106,31 +117,36 @@ fun SettingsHomeScreen(onOpen: (String) -> Unit) {
     val repo = LocalRepo.current
     val state by repo.state.collectAsStateWithLifecycle()
     val s = state.settings
-    Scaffold(topBar = { TopAppBar(title = { Text("Настройки", fontWeight = FontWeight.SemiBold) }) }) { pad ->
+    Scaffold(containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background,
+        topBar = { GlassTopAppBar(title = { Text("Настройки", fontWeight = FontWeight.SemiBold) }) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            Surface(
-                Modifier.fillMaxWidth().padding(16.dp, 8.dp), shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-            ) {
-                Row(Modifier.clickable { repo.updateSettings { it.copy(webrtcCalls = !s.webrtcCalls) } }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Call, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Spacer(Modifier.width(14.dp))
+            SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth().toggleable(s.webrtcCalls, role = Role.Switch,
+                    onValueChange = { v -> repo.updateSettings { it.copy(webrtcCalls = v) } })
+                    .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Call, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Звонки по WebRTC", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text(
-                            if (s.webrtcCalls) "Включено: аудио и видео напрямую между устройствами" else "Выключено: звонки недоступны",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
+                        Text("Звонки по WebRTC", fontWeight = FontWeight.SemiBold)
+                        Text(if (s.webrtcCalls) "Включено: аудио и видео напрямую между устройствами" else "Выключено: звонки недоступны",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Switch(s.webrtcCalls, { v -> repo.updateSettings { it.copy(webrtcCalls = v) } })
+                    Spacer(Modifier.width(8.dp))
+                    Switch(s.webrtcCalls, onCheckedChange = null)
                 }
             }
             sections.forEach { sec ->
-                Row(Modifier.fillMaxWidth().clickable { onOpen(sec.key) }.padding(20.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(sec.icon, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(18.dp))
-                    Text(sec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button) { onOpen(sec.key) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(40.dp).clip(RoundedCornerShape(15.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                            Icon(sec.icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(22.dp))
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Text(sec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             Text(
@@ -144,13 +160,14 @@ fun SettingsHomeScreen(onOpen: (String) -> Unit) {
 
 @Composable
 fun SettingsSectionScreen(section: String, onBack: () -> Unit, onEditProfile: () -> Unit) {
-    Scaffold(topBar = {
-        TopAppBar(title = { Text(sectionTitle(section)) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } })
+    Scaffold(containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background, topBar = {
+        GlassTopAppBar(title = { Text(sectionTitle(section)) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } })
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             when (section) {
                 "account" -> AccountSection(onEditProfile)
                 "chats" -> ChatsSection()
+                "texture" -> GlassVisualTextureSection()
                 "privacy" -> PrivacySection()
                 "permissions" -> PermissionsSection(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 "notify" -> NotifySection()
@@ -424,17 +441,31 @@ private fun LanguageSection() {
     }
 }
 
+/** Bounded, reusable card for settings controls. Contents are never sampled as their own backdrop. */
+@Composable
+internal fun SettingsTile(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val glass = LocalGlass.current != null
+    val shape = RoundedCornerShape(22.dp)
+    Surface(modifier = modifier.fillMaxWidth().glassPanel(shape, liveBackdrop = false), shape = shape,
+        color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp, shadowElevation = 0.dp, content = content)
+}
+
 @Composable
 internal fun Header(t: String) = Text(t, Modifier.padding(16.dp, 20.dp, 16.dp, 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 
 @Composable
 internal fun SwitchRow(title: String, subtitle: String, v: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable { onChange(!v) }.padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 62.dp)
+            .toggleable(value = v, role = Role.Switch, onValueChange = onChange)
+            .padding(horizontal = 15.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(v, onCheckedChange = null)
         }
-        Switch(v, onChange)
     }
 }
 
