@@ -26,25 +26,32 @@ def capture(name):
     (OUT / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p"))
 
 def assert_live_camera():
-    """Verify the preview did not go black when the lock control disappears."""
-    x1, y1, x2, y2 = bounds("Предпросмотр видеокружка")
-    # Android screencap raw output is RGBA8888, with a small metadata header.
-    for _ in range(4):
-        raw = adb("exec-out", "screencap")
-        w, h, fmt = struct.unpack_from("<III", raw)
-        if fmt not in (1, 2):
-            raise AssertionError(f"Unexpected screencap pixel format: {fmt}")
-        offset = len(raw) - w * h * 4
-        samples = []
-        for i in (3, 4, 5, 6, 7):
-            x = x1 + (x2 - x1) * i // 10
-            for j in (3, 4, 5, 6, 7):
-                y = y1 + (y2 - y1) * j // 10
-                samples.append(raw[offset + (y*w+x)*4:offset + (y*w+x)*4+3])
-        if any(max(pixel) > 35 for pixel in samples if len(pixel) == 3):
-            return
-        time.sleep(.5)
-    raise AssertionError("Locked camera preview remains black")
+    """Check central preview pixels on the fixed portrait Pixel 7 smoke device."""
+    # Do not keep dumping accessibility while the 15-second recording is running.
+    raw = adb("exec-out", "screencap")
+    w, h, fmt = struct.unpack_from("<III", raw)
+    if fmt not in (1, 2):
+        raise AssertionError(f"Unexpected screencap pixel format: {fmt}")
+    offset = len(raw) - w * h * 4
+    samples = []
+    for i in (40, 45, 50, 55, 60):
+        x = w * i // 100
+        for j in (40, 45, 50, 55):
+            y = h * j // 100
+            samples.append(raw[offset + (y*w+x)*4:offset + (y*w+x)*4+3])
+    assert any(max(pixel) > 35 for pixel in samples if len(pixel) == 3), "Locked camera preview remains black"
+
+def locked_controls(timeout=7):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        visible = list(nodes())
+        labels = {v for n in visible for v in (n.get("text"), n.get("content-desc")) if v}
+        if any("Запись закреплена" in v for v in labels) and any("Готово" in v for v in labels):
+            for n in visible:
+                if "Отменить" in (n.get("text"), n.get("content-desc")):
+                    return tuple(map(int, re.findall(r"\\d+", n.attrib["bounds"])))
+        time.sleep(.2)
+    raise AssertionError("Locked recording controls did not appear")
 
 def nodes():
     shell("uiautomator", "dump", "/sdcard/bag-smoke.xml")
@@ -228,11 +235,11 @@ def main():
         find("Smoke outgoing")
         capture("round-video-cancelled")
         lock_recording("Видеокружок: нажать для смены режима")
-        find("Запись закреплена")
-        find("Готово")
-        capture("round-video-locked")
+        cancel_bounds = locked_controls()
         assert_live_camera()
-        tap("Отменить")
+        capture("round-video-locked")
+        x1, y1, x2, y2 = cancel_bounds
+        shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
         find("Smoke outgoing")
         capture("round-video-locked-cancelled")
         back()
