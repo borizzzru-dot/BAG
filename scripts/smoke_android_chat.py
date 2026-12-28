@@ -7,6 +7,7 @@ import wave
 import base64
 import re
 import subprocess
+import struct
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -23,6 +24,27 @@ def shell(*args):
 
 def capture(name):
     (OUT / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p"))
+
+def assert_live_camera():
+    """Verify the preview did not go black when the lock control disappears."""
+    x1, y1, x2, y2 = bounds("Предпросмотр видеокружка")
+    # Android screencap raw output is RGBA8888, with a small metadata header.
+    for _ in range(4):
+        raw = adb("exec-out", "screencap")
+        w, h, fmt = struct.unpack_from("<III", raw)
+        if fmt not in (1, 2):
+            raise AssertionError(f"Unexpected screencap pixel format: {fmt}")
+        offset = len(raw) - w * h * 4
+        samples = []
+        for i in (3, 4, 5, 6, 7):
+            x = x1 + (x2 - x1) * i // 10
+            for j in (3, 4, 5, 6, 7):
+                y = y1 + (y2 - y1) * j // 10
+                samples.append(raw[offset + (y*w+x)*4:offset + (y*w+x)*4+3])
+        if any(max(pixel) > 35 for pixel in samples if len(pixel) == 3):
+            return
+        time.sleep(.5)
+    raise AssertionError("Locked camera preview remains black")
 
 def nodes():
     shell("uiautomator", "dump", "/sdcard/bag-smoke.xml")
@@ -209,6 +231,7 @@ def main():
         find("Запись закреплена")
         find("Готово")
         capture("round-video-locked")
+        assert_live_camera()
         tap("Отменить")
         find("Smoke outgoing")
         capture("round-video-locked-cancelled")
