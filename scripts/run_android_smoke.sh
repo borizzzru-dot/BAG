@@ -4,7 +4,7 @@ set -u
 mkdir -p build/smoke
 adb -e logcat -v threadtime > build/smoke/android-logcat.txt 2>&1 &
 logger=$!
-python3 scripts/smoke_android_chat.py "$1"
+python3 scripts/smoke_android_chat.py "$@"
 result=$?
 kill "$logger" 2>/dev/null || true
 wait "$logger" 2>/dev/null || true

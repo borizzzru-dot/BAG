@@ -246,8 +246,10 @@ def main():
     # Hard gate: only run on an emulator; it must be a CI disposable emulator.
     if shell("getprop", "ro.kernel.qemu").strip() != "1":
         raise SystemExit("Refusing to modify a non-emulator device")
-    if len(sys.argv) != 2:
-        raise SystemExit("Specify debug APK path")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("Specify debug APK path and optional phase: garden or glass")
+    phase = sys.argv[2] if len(sys.argv) == 3 else "all"
+    assert phase in ("all", "garden", "glass"), phase
     adb("install", "-r", sys.argv[1])
     shell("am", "force-stop", PACKAGE)
     shell("pm", "clear", PACKAGE)
@@ -306,229 +308,234 @@ def main():
             tap("Close app")
             find("Smoke incoming", timeout=30)
         find("Smoke outgoing")
-        capture("chat")
-        tap("Прикрепить")
-        find("Галерея")
-        find("Файл")
-        capture("attachments")
-        tap("Файл")
-        find("Внутреннее хранилище")
-        capture("files")
-        tap_tab("Геопозиция", "Файл")
-        find("Моя геопозиция")
-        capture("location")
-        tap_tab("Статья", "Геопозиция")
-        find("Заголовок")
-        capture("article")
-        tap_tab("Контакт", "Статья")
-        find("Телефонная книга")
-        capture("contacts")
-        tap_tab("Музыка", "Контакт")
-        find("Выбрать музыку")
-        tap("Прослушать: Smoke audio.wav")
-        find("Пауза: Smoke audio.wav", timeout=12)
-        capture("music-playing")
-        tap("Пауза: Smoke audio.wav")
-        find("Прослушать: Smoke audio.wav")
-        capture("music")
-        back()
-        find("Прикрепить")
-        tap("Эмодзи")
-        find("Стикеры")
-        find("GIF")
-        capture("emoji")
-        tap("Стикеры")
-        find("Кот")
-        capture("stickers")
-        back()
-        # The real chat still works after dismissing both panels.
-        find("Smoke outgoing")
-        capture("chat-after-back")
-        # Real long press traverses the CameraX recorder into a confirmation state.
-        # Never send test media over the network, cancel the recording explicitly.
-        tap("Голосовое сообщение: нажать для смены режима")
-        hold("Видеокружок: нажать для смены режима", 9000)
-        find("Просмотр видеокружка", timeout=30)
-        capture("round-video-review")
-        tap("Отменить")
-        find("Smoke outgoing")
-        capture("round-video-cancelled")
-        lock_recording("Видеокружок: нажать для смены режима")
-        cancel_bounds = locked_controls()
-        assert_live_camera()
-        capture("round-video-locked")
-        x1, y1, x2, y2 = cancel_bounds
-        shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
-        find("Smoke outgoing")
-        capture("round-video-locked-cancelled")
-        back()
-        story_error = None
-        try:
+        if phase in ("all", "garden"):
+            capture("chat")
+            tap("Прикрепить")
+            find("Галерея")
+            find("Файл")
+            capture("attachments")
+            tap("Файл")
+            find("Внутреннее хранилище")
+            capture("files")
+            tap_tab("Геопозиция", "Файл")
+            find("Моя геопозиция")
+            capture("location")
+            tap_tab("Статья", "Геопозиция")
+            find("Заголовок")
+            capture("article")
+            tap_tab("Контакт", "Статья")
+            find("Телефонная книга")
+            capture("contacts")
+            tap_tab("Музыка", "Контакт")
+            find("Выбрать музыку")
+            tap("Прослушать: Smoke audio.wav")
+            find("Пауза: Smoke audio.wav", timeout=12)
+            capture("music-playing")
+            tap("Пауза: Smoke audio.wav")
+            find("Прослушать: Smoke audio.wav")
+            capture("music")
+            back()
+            find("Прикрепить")
+            tap("Эмодзи")
+            find("Стикеры")
+            find("GIF")
+            capture("emoji")
+            tap("Стикеры")
+            find("Кот")
+            capture("stickers")
+            back()
+            # The real chat still works after dismissing both panels.
+            find("Smoke outgoing")
+            capture("chat-after-back")
+            # Real long press traverses the CameraX recorder into a confirmation state.
+            # Never send test media over the network, cancel the recording explicitly.
+            tap("Голосовое сообщение: нажать для смены режима")
+            hold("Видеокружок: нажать для смены режима", 9000)
+            find("Просмотр видеокружка", timeout=30)
+            capture("round-video-review")
+            tap("Отменить")
+            find("Smoke outgoing")
+            capture("round-video-cancelled")
+            lock_recording("Видеокружок: нажать для смены режима")
+            cancel_bounds = locked_controls()
+            assert_live_camera()
+            capture("round-video-locked")
+            x1, y1, x2, y2 = cancel_bounds
+            shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+            find("Smoke outgoing")
+            capture("round-video-locked-cancelled")
+            back()
+            story_error = None
+            try:
+                tap("Меню")
+                tap("Статусы")
+                tap("Story Alice")
+                time.sleep(0.7)
+                capture("story-opened")
+                find("Alice first story", timeout=12)
+                capture("story-first")
+                find("Alice second story", timeout=25)
+                capture("story-second")
+                find("Bob only story", timeout=25)
+                capture("story-next-author")
+                find("Мой статус", timeout=20)
+                tap("Добавить статус")
+                find("Новая история")
+                find("Предпросмотр")
+                capture("story-editor")
+                back()
+                find("Мой статус")
+            except Exception as ex:
+                story_error = ex
+                capture("story-failure")
+                print(f"Story test failed: {ex}", flush=True)
+                shell("am", "force-stop", PACKAGE)
+                shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", "--es", "chat", "smoke_peer")
+                find("Smoke outgoing")
+            back()
+            tap("Настройки")
+            tap("Разрешения")
+            find("Микрофон")
+            find("Камера")
+            capture("permissions")
+            back()
+            if story_error is not None:
+                raise story_error
+        if phase in ("all", "glass"):
+            if phase == "glass":
+                back()
+                tap("Настройки")
+            tap("Визуальная текстура")
+            tap("Применить Liquid Glass")
+            find("Реалистичный")
+            capture("glass-texture")
+            assert_glass_corner_mask("Демонстрация стекла: круг")
+            assert_glass_corner_mask("Демонстрация стекла: капсула")
+            realistic_frame = raw_frame()
+            rx1,ry1,rx2,ry2 = bounds("Демонстрация стекла: капсула")
+            tap("Мягкий")
+            find("Мягкий")
+            capture("glass-soft")
+            assert_glass_corner_mask("Демонстрация стекла: круг")
+            soft_frame = raw_frame()
+            sx1,sy1,sx2,sy2 = bounds("Демонстрация стекла: капсула")
+            assert all(abs(a-b)<=4 for a,b in zip((rx1,ry1,rx2,ry2),(sx1,sy1,sx2,sy2))), "Texture mode changed preview geometry"
+            # Samples well inside the capsule, excluding the center icon row. The
+            # translucent render modes must visibly differ, not just their radio label.
+            mode_deltas=[]
+            for xp in range(15,86,10):
+                for yp in (23, 77):
+                    x=rx1+(rx2-rx1)*xp//100; y=ry1+(ry2-ry1)*yp//100
+                    a=frame_pixel(realistic_frame,x,y); b=frame_pixel(soft_frame,x,y)
+                    mode_deltas.append(max(abs(c-d) for c,d in zip(a,b)))
+            assert sum(d>12 for d in mode_deltas)>=4, f"Glass modes visually indistinguishable: {mode_deltas}"
+            tap("Реалистичный")
+            find("Реалистичный")
+            back()
+            settings_title = top_title_geometry("Настройки")
+            capture("glass-settings")
+            tap("Чаты")
+            tap("Smoke Peer")
+            # Header, message and composer must all own non-overlapping viewport regions.
+            _, _, _, header_bottom = bounds("Smoke Peer")
+            _, msg_top, _, msg_bottom = bounds("Smoke outgoing")
+            _, composer_top, _, _ = bounds("Прикрепить")
+            assert header_bottom <= msg_top < msg_bottom <= composer_top, "chat overlaps glass chrome"
+            capture("glass-chat")
+            tap("Прикрепить")
+            find("Галерея")
+            capture("glass-attachments")
+            tap("Файл")
+            find("Внутреннее хранилище")
+            assert_file_sheet_stable()
+            back()
+            find("Прикрепить")
+            tap("Назад")
+            find("Контакты")
+            find("Smoke Peer")
+            capture("glass-chats")
+            chats_title=top_title_geometry("Чаты")
             tap("Меню")
             tap("Статусы")
-            tap("Story Alice")
-            time.sleep(0.7)
-            capture("story-opened")
-            find("Alice first story", timeout=12)
-            capture("story-first")
-            find("Alice second story", timeout=25)
-            capture("story-second")
-            find("Bob only story", timeout=25)
-            capture("story-next-author")
-            find("Мой статус", timeout=20)
+            find("Мой статус")
             tap("Добавить статус")
             find("Новая история")
-            find("Предпросмотр")
-            capture("story-editor")
+            assert_story_editor_opaque()
             back()
             find("Мой статус")
-        except Exception as ex:
-            story_error = ex
-            capture("story-failure")
-            print(f"Story test failed: {ex}", flush=True)
-            shell("am", "force-stop", PACKAGE)
-            shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", "--es", "chat", "smoke_peer")
-            find("Smoke outgoing")
-        back()
-        tap("Настройки")
-        tap("Разрешения")
-        find("Микрофон")
-        find("Камера")
-        capture("permissions")
-        back()
-        tap("Визуальная текстура")
-        tap("Применить Liquid Glass")
-        find("Реалистичный")
-        capture("glass-texture")
-        assert_glass_corner_mask("Демонстрация стекла: круг")
-        assert_glass_corner_mask("Демонстрация стекла: капсула")
-        realistic_frame = raw_frame()
-        rx1,ry1,rx2,ry2 = bounds("Демонстрация стекла: капсула")
-        tap("Мягкий")
-        find("Мягкий")
-        capture("glass-soft")
-        assert_glass_corner_mask("Демонстрация стекла: круг")
-        soft_frame = raw_frame()
-        sx1,sy1,sx2,sy2 = bounds("Демонстрация стекла: капсула")
-        assert all(abs(a-b)<=4 for a,b in zip((rx1,ry1,rx2,ry2),(sx1,sy1,sx2,sy2))), "Texture mode changed preview geometry"
-        # Samples well inside the capsule, excluding the center icon row. The
-        # translucent render modes must visibly differ, not just their radio label.
-        mode_deltas=[]
-        for xp in range(15,86,10):
-            for yp in (23, 77):
-                x=rx1+(rx2-rx1)*xp//100; y=ry1+(ry2-ry1)*yp//100
-                a=frame_pixel(realistic_frame,x,y); b=frame_pixel(soft_frame,x,y)
-                mode_deltas.append(max(abs(c-d) for c,d in zip(a,b)))
-        assert sum(d>12 for d in mode_deltas)>=4, f"Glass modes visually indistinguishable: {mode_deltas}"
-        tap("Реалистичный")
-        find("Реалистичный")
-        back()
-        settings_title = top_title_geometry("Настройки")
-        capture("glass-settings")
-        tap("Чаты")
-        tap("Smoke Peer")
-        # Header, message and composer must all own non-overlapping viewport regions.
-        _, _, _, header_bottom = bounds("Smoke Peer")
-        _, msg_top, _, msg_bottom = bounds("Smoke outgoing")
-        _, composer_top, _, _ = bounds("Прикрепить")
-        assert header_bottom <= msg_top < msg_bottom <= composer_top, "chat overlaps glass chrome"
-        capture("glass-chat")
-        tap("Прикрепить")
-        find("Галерея")
-        capture("glass-attachments")
-        tap("Файл")
-        find("Внутреннее хранилище")
-        assert_file_sheet_stable()
-        back()
-        find("Прикрепить")
-        tap("Назад")
-        find("Контакты")
-        find("Smoke Peer")
-        capture("glass-chats")
-        chats_title=top_title_geometry("Чаты")
-        tap("Меню")
-        tap("Статусы")
-        find("Мой статус")
-        tap("Добавить статус")
-        find("Новая история")
-        assert_story_editor_opaque()
-        back()
-        find("Мой статус")
-        back()
-        tap("Контакты")
-        find("Пригласить друзей")
-        find("Smoke Peer")
-        capture("glass-contacts")
-        contacts_title=top_title_geometry("Контакты")
-        tap("Профиль")
-        find("Smoke User")
-        find("Ваши разделы")
-        capture("glass-profile")
-        profile_title=top_title_geometry("Профиль")
-        titles=[settings_title,chats_title,contacts_title,profile_title]
-        assert max(t[1] for t in titles)-min(t[1] for t in titles)<=4, f"Inconsistent main toolbar text heights: {titles}"
-        tap("Звонки")
-        find("Звонков пока не было")
-        find("Пропущенные")
-        capture("glass-calls")
-        back()
-        # Gallery regression: seed a real tiny synthetic MP4 in the emulator's
-        # MediaStore and select it in Android's photo picker. The server fixture
-        # is loopback-only, so no real recipient can receive the test message.
-        clip = OUT / "BAG-smoke-video.mp4"
-        # Fixed, independently generated 2-second blue H.264 test clip; no
-        # reliance on emulator recorder timing or runner-installed codecs.
-        clip.write_bytes(base64.b64decode("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAASibW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAA810cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAKAAAAB4AAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAIAAABAAAAAANFbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAA8AAAAeABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAC8G1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAArBzdGJsAAAAwHN0c2QAAAAAAAAAAQAAALBhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAKAAeABIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANmF2Y0MBZAAK/+EAGWdkAAqs2UKEflwEQAAAAwBAAAAHg8SJZYABAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAEsgAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAB4AAAQAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAEAY3R0cwAAAAAAAAAeAAAAAQAACAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAAAgAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAeAAAAAQAAAIxzdHN6AAAAAAAAAAAAAAAeAAAC7AAAABAAAAANAAAADQAAAA0AAAAWAAAADwAAAA0AAAANAAAAFgAAAA8AAAANAAAADQAAABYAAAAPAAAADQAAAA0AAAAWAAAADwAAAA0AAAANAAAAFgAAAA8AAAANAAAADQAAABYAAAAPAAAADQAAAA0AAAAVAAAAFHN0Y28AAAAAAAAAAQAABNIAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYxLjcuMTAzAAAACGZyZWUAAAS6bWRhdAAAAq4GBf//qtxF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjQgcjMxMDggMzFlMTlmOSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjMgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0xIHJlZj0zIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDM6MHgxMTMgbWU9aGV4IHN1Ym1lPTcgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MSBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTEgOHg4ZGN0PTEgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIgdGhyZWFkcz00IGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MyBiX3B5cmFtaWQ9MiBiX2FkYXB0PTEgYl9iaWFzPTAgZGlyZWN0PTEgd2VpZ2h0Yj0xIG9wZW5fZ29wPTAgd2VpZ2h0cD0yIGtleWludD0yNTAga2V5aW50X21pbj0xNSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAADZliIQAEP/+5sD5lloh44BQh2uGTrSLlJeKTDK3g+nEAz9MaDD5s++ko5CpSMgKIAA5QRRoFgkAAAAMQZokbEEP/qpVAB9wAAAACUGeQniG/wBZQQAAAAkBnmF0Qv8Ak4AAAAAJAZ5jakL/AJOBAAAAEkGaaEmoQWiZTAgh//6qVQAfcQAAAAtBnoZFESw3/wBZQQAAAAkBnqV0Qv8Ak4EAAAAJAZ6nakL/AJOAAAAAEkGarEmoQWyZTAgh//6qVQAfcAAAAAtBnspFFSw3/wBZQQAAAAkBnul0Qv8Ak4AAAAAJAZ7rakL/AJOAAAAAEkGa8EmoQWyZTAh///6plgB6wQAAAAtBnw5FFSw3/wBZQQAAAAkBny10Qv8Ak4EAAAAJAZ8vakL/AJOAAAAAEkGbNEmoQWyZTAh///6plgB6wAAAAAtBn1JFFSw3/wBZQQAAAAkBn3F0Qv8Ak4AAAAAJAZ9zakL/AJOAAAAAEkGbeEmoQWyZTAh///6plgB6wQAAAAtBn5ZFFSw3/wBZQAAAAAkBn7V0Qv8Ak4EAAAAJAZ+3akL/AJOBAAAAEkGbvEmoQWyZTAhv//6nhADzgAAAAAtBn9pFFSw3/wBZQQAAAAkBn/l0Qv8Ak4AAAAAJAZ/7akL/AJOBAAAAEUGb/UmoQWyZTAhf//6MsAPD"))
-        assert 0 < clip.stat().st_size < 2_000_000
-        shell("mkdir", "-p", "/sdcard/DCIM/Camera")
-        adb("push", str(clip), "/sdcard/DCIM/Camera/BAG-smoke-video.mp4")
-        shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-              "-d", "file:///sdcard/DCIM/Camera/BAG-smoke-video.mp4")
-        for _ in range(15):
-            media = shell("content", "query", "--uri", "content://media/external/video/media", "--projection", "_display_name:duration")
-            if "BAG-smoke-video.mp4" in media:
-                break
+            back()
+            tap("Контакты")
+            find("Пригласить друзей")
+            find("Smoke Peer")
+            capture("glass-contacts")
+            contacts_title=top_title_geometry("Контакты")
+            tap("Профиль")
+            find("Smoke User")
+            find("Ваши разделы")
+            capture("glass-profile")
+            profile_title=top_title_geometry("Профиль")
+            titles=[settings_title,chats_title,contacts_title,profile_title]
+            assert max(t[1] for t in titles)-min(t[1] for t in titles)<=4, f"Inconsistent main toolbar text heights: {titles}"
+            tap("Звонки")
+            find("Звонков пока не было")
+            find("Пропущенные")
+            capture("glass-calls")
+            back()
+            # Gallery regression: seed a real tiny synthetic MP4 in the emulator's
+            # MediaStore and select it in Android's photo picker. The server fixture
+            # is loopback-only, so no real recipient can receive the test message.
+            clip = OUT / "BAG-smoke-video.mp4"
+            # Fixed, independently generated 2-second blue H.264 test clip; no
+            # reliance on emulator recorder timing or runner-installed codecs.
+            clip.write_bytes(base64.b64decode("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAASibW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAA810cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAKAAAAB4AAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAIAAABAAAAAANFbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAA8AAAAeABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAC8G1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAArBzdGJsAAAAwHN0c2QAAAAAAAAAAQAAALBhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAKAAeABIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANmF2Y0MBZAAK/+EAGWdkAAqs2UKEflwEQAAAAwBAAAAHg8SJZYABAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAEsgAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAB4AAAQAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAEAY3R0cwAAAAAAAAAeAAAAAQAACAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAAAgAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAeAAAAAQAAAIxzdHN6AAAAAAAAAAAAAAAeAAAC7AAAABAAAAANAAAADQAAAA0AAAAWAAAADwAAAA0AAAANAAAAFgAAAA8AAAANAAAADQAAABYAAAAPAAAADQAAAA0AAAAWAAAADwAAAA0AAAANAAAAFgAAAA8AAAANAAAADQAAABYAAAAPAAAADQAAAA0AAAAVAAAAFHN0Y28AAAAAAAAAAQAABNIAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYxLjcuMTAzAAAACGZyZWUAAAS6bWRhdAAAAq4GBf//qtxF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjQgcjMxMDggMzFlMTlmOSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjMgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0xIHJlZj0zIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDM6MHgxMTMgbWU9aGV4IHN1Ym1lPTcgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MSBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTEgOHg4ZGN0PTEgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIgdGhyZWFkcz00IGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MyBiX3B5cmFtaWQ9MiBiX2FkYXB0PTEgYl9iaWFzPTAgZGlyZWN0PTEgd2VpZ2h0Yj0xIG9wZW5fZ29wPTAgd2VpZ2h0cD0yIGtleWludD0yNTAga2V5aW50X21pbj0xNSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAADZliIQAEP/+5sD5lloh44BQh2uGTrSLlJeKTDK3g+nEAz9MaDD5s++ko5CpSMgKIAA5QRRoFgkAAAAMQZokbEEP/qpVAB9wAAAACUGeQniG/wBZQQAAAAkBnmF0Qv8Ak4AAAAAJAZ5jakL/AJOBAAAAEkGaaEmoQWiZTAgh//6qVQAfcQAAAAtBnoZFESw3/wBZQQAAAAkBnqV0Qv8Ak4EAAAAJAZ6nakL/AJOAAAAAEkGarEmoQWyZTAgh//6qVQAfcAAAAAtBnspFFSw3/wBZQQAAAAkBnul0Qv8Ak4AAAAAJAZ7rakL/AJOAAAAAEkGa8EmoQWyZTAh///6plgB6wQAAAAtBnw5FFSw3/wBZQQAAAAkBny10Qv8Ak4EAAAAJAZ8vakL/AJOAAAAAEkGbNEmoQWyZTAh///6plgB6wAAAAAtBn1JFFSw3/wBZQQAAAAkBn3F0Qv8Ak4AAAAAJAZ9zakL/AJOAAAAAEkGbeEmoQWyZTAh///6plgB6wQAAAAtBn5ZFFSw3/wBZQAAAAAkBn7V0Qv8Ak4EAAAAJAZ+3akL/AJOBAAAAEkGbvEmoQWyZTAhv//6nhADzgAAAAAtBn9pFFSw3/wBZQQAAAAkBn/l0Qv8Ak4AAAAAJAZ/7akL/AJOBAAAAEUGb/UmoQWyZTAhf//6MsAPD"))
+            assert 0 < clip.stat().st_size < 2_000_000
+            shell("mkdir", "-p", "/sdcard/DCIM/Camera")
+            adb("push", str(clip), "/sdcard/DCIM/Camera/BAG-smoke-video.mp4")
+            shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                  "-d", "file:///sdcard/DCIM/Camera/BAG-smoke-video.mp4")
+            for _ in range(15):
+                media = shell("content", "query", "--uri", "content://media/external/video/media", "--projection", "_display_name:duration")
+                if "BAG-smoke-video.mp4" in media:
+                    break
+                time.sleep(1)
+            else:
+                raise AssertionError("Synthetic video was not indexed by MediaStore")
+            tap("Чаты")
+            tap("Smoke Peer")
+            tap("Прикрепить")
+            find("До 10 фото и видео")
+            tap("Открыть галерею")
             time.sleep(1)
-        else:
-            raise AssertionError("Synthetic video was not indexed by MediaStore")
-        tap("Чаты")
-        tap("Smoke Peer")
-        tap("Прикрепить")
-        find("До 10 фото и видео")
-        tap("Открыть галерею")
-        time.sleep(1)
-        capture("gallery-system-picker")
-        deadline = time.monotonic() + 20
-        selected_video = False
-        while time.monotonic() < deadline and not selected_video:
-            for n in nodes():
-                label = " ".join([n.get("text", ""), n.get("content-desc", "")])
-                # System Picker describes video items via media type/duration.
-                if ("bag-smoke-video" in label.lower() or re.search(r"(?i)video.{0,140}(?:0:0[0123]|[0123] seconds|[0123] sec)", label)):
-                    x1,y1,x2,y2 = map(int,re.findall(r"\d+",n.attrib["bounds"]))
-                    if x2-x1 > 24 and y2-y1 > 24:
-                        shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
-                        selected_video = True
-                        break
+            capture("gallery-system-picker")
+            deadline = time.monotonic() + 20
+            selected_video = False
+            while time.monotonic() < deadline and not selected_video:
+                for n in nodes():
+                    label = " ".join([n.get("text", ""), n.get("content-desc", "")])
+                    # System Picker describes video items via media type/duration.
+                    if ("bag-smoke-video" in label.lower() or re.search(r"(?i)video.{0,140}(?:0:0[0123]|[0123] seconds|[0123] sec)", label)):
+                        x1,y1,x2,y2 = map(int,re.findall(r"\d+",n.attrib["bounds"]))
+                        if x2-x1 > 24 and y2-y1 > 24:
+                            shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
+                            selected_video = True
+                            break
+                if not selected_video:
+                    time.sleep(.5)
             if not selected_video:
-                time.sleep(.5)
-        if not selected_video:
-            print([(n.get("text"), n.get("content-desc"), n.get("resource-id"), n.get("bounds")) for n in nodes()], flush=True)
-        assert selected_video, "The video item is not selectable in the gallery"
-        capture("gallery-selected-video")
-        tap("Add (1)")
-        # The Android privacy-preserving picker may replace DISPLAY_NAME with
-        # its numeric media id. Verify the actual attachment and unchanged bytes.
-        find(".mp4", timeout=25)
-        capture("gallery-video-message")
-        stored = [name for name in shell("run-as", PACKAGE, "ls", "files/att").splitlines() if name.endswith(".mp4")]
-        assert len(stored) == 1, f"Expected exactly one queued video, found {stored}"
-        find("в очереди: 1")
-        find("Ожидает подтверждения сервера")
-        imported = adb("exec-out", "run-as", PACKAGE, "cat", "files/att/" + stored[0])
-        assert imported == clip.read_bytes(), "Gallery video bytes changed or were corrupted"
-        if story_error is not None:
-            raise story_error
+                print([(n.get("text"), n.get("content-desc"), n.get("resource-id"), n.get("bounds")) for n in nodes()], flush=True)
+            assert selected_video, "The video item is not selectable in the gallery"
+            capture("gallery-selected-video")
+            tap("Add (1)")
+            # The Android privacy-preserving picker may replace DISPLAY_NAME with
+            # its numeric media id. Verify the actual attachment and unchanged bytes.
+            find(".mp4", timeout=25)
+            capture("gallery-video-message")
+            stored = [name for name in shell("run-as", PACKAGE, "ls", "files/att").splitlines() if name.endswith(".mp4")]
+            assert len(stored) == 1, f"Expected exactly one queued video, found {stored}"
+            find("в очереди: 1")
+            find("Ожидает подтверждения сервера")
+            imported = adb("exec-out", "run-as", PACKAGE, "cat", "files/att/" + stored[0])
+            assert imported == clip.read_bytes(), "Gallery video bytes changed or were corrupted"
     except Exception:
         capture("failure")
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))
@@ -540,7 +547,7 @@ def main():
         except subprocess.CalledProcessError:
             pass
         raise
-    print("OK: chat, attachments, stickers, round video cancellation, sequential stories, story editor opacity, attachment swipe stability, matching toolbars, permissions and optical Liquid Glass modes/geometry.")
+    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "story editor opacity, attachment swipe stability, matching toolbars, optical Liquid Glass modes/geometry and gallery video"))
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":
