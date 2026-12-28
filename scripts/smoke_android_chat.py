@@ -2,6 +2,7 @@
 """Debug-only emulator smoke test with synthetic chat state; never use a real device."""
 from pathlib import Path
 import json
+import base64
 import re
 import subprocess
 import sys
@@ -90,8 +91,14 @@ def main():
                      "theme": "LIGHT", "ka": False, "au": False, "nm": False, "nc": False},
         "accountServer": "wss://127.0.0.1:1",
     }
-    adb("exec-in", "run-as", PACKAGE, "sh", "-c", "'cat > files/bag_state.json'",
-        data=json.dumps(fake).encode())
+    # Write via an explicit remote shell, and read the exact fixture back.
+    # exec-in may return successfully without forwarding all stdin on some adb versions.
+    payload = json.dumps(fake).encode()
+    encoded = base64.b64encode(payload).decode("ascii")
+    shell(f"run-as {PACKAGE} sh -c 'printf %s {encoded} | base64 -d > files/bag_state.json'")
+    actual = adb("exec-out", "run-as", PACKAGE, "cat", "files/bag_state.json")
+    assert json.loads(actual) == fake, "synthetic fixture was not persisted"
+    shell("am", "force-stop", PACKAGE)
     shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", "--es", "chat", "smoke_peer")
     try:
         find("Smoke incoming")
@@ -128,11 +135,17 @@ def main():
         # The real chat still works after dismissing both panels.
         find("Smoke outgoing")
         capture("chat-after-back")
+        back()
+        tap("Настройки")
+        tap("Разрешения")
+        find("Микрофон")
+        find("Камера")
+        capture("permissions")
     except Exception:
         capture("failure")
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "400"))
         raise
-    print("OK: synthetic chat, attachment and emoji sheets, navigation.")
+    print("OK: synthetic chat, attachments, emoji sheets, navigation and permissions screen.")
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":
