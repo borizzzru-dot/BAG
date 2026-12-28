@@ -34,6 +34,7 @@ class Signaling(private val scope: CoroutineScope) {
     val state: StateFlow<ConnState> = _state
     @Volatile private var socket: WebSocket? = null
     private var reconnectJob: Job? = null
+    private var handshakeJob: Job? = null
     @Volatile private var running = false
     private var url = ""
     private var hello: JSONObject? = null
@@ -62,13 +63,29 @@ class Signaling(private val scope: CoroutineScope) {
         generation++
         running = false
         reconnectJob?.cancel()
+        handshakeJob?.cancel()
         socket?.close(1000, "bye")
         socket = null
         durableAck = false
         _state.value = ConnState.OFFLINE
     }
 
-    @Synchronized fun send(obj: JSONObject): Boolean = _state.value == ConnState.ONLINE && socket?.send(obj.toString()) == true
+    @Synchronized fun send(obj: JSONObject): Boolean {
+        if (_state.value != ConnState.ONLINE) return false
+        val ws = socket ?: return false
+        if (ws.send(obj.toString())) return true
+        lastError = "Соединение закрыто, переподключение"
+        ws.cancel()
+        lost(generation, ws)
+        return false
+    }
+
+    /** Keep the current token in the reconnect greeting, even before ONLINE. */
+    @Synchronized fun updatePushToken(token: String) {
+        if (token.isBlank()) return
+        hello?.takeIf { it.optString("type") == "hello" }?.put("fcm", token)
+        if (_state.value == ConnState.ONLINE) send(JSONObject().put("type", "push-token").put("token", token))
+    }
 
     @Synchronized private fun emit(g: Long, msg: JSONObject) {
         if (g != generation) return
@@ -81,7 +98,8 @@ class Signaling(private val scope: CoroutineScope) {
     @Synchronized private fun connect() {
         if (!running) return
         val g = ++generation
-        val first = hello?.toString() ?: return
+        if (hello == null) return
+        handshakeJob?.cancel()
         _state.value = ConnState.CONNECTING
         val request = try {
             require(url.startsWith("wss://"))
@@ -95,7 +113,7 @@ class Signaling(private val scope: CoroutineScope) {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 synchronized(this@Signaling) {
                     if (g != generation || webSocket != socket) { webSocket.close(1000, "stale"); return }
-                    webSocket.send(first)
+                    if (webSocket.send(hello?.toString().orEmpty()) != true) webSocket.cancel()
                 }
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -103,12 +121,25 @@ class Signaling(private val scope: CoroutineScope) {
                 val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
                 synchronized(this@Signaling) {
                     if (g != generation || webSocket != socket) return
+                    if (msg.optString("type") in setOf("hello-ok", "link-ok", "link-fail")) handshakeJob?.cancel()
                     if (msg.optString("type") == "hello-ok") {
+                        lastError = null
                         attempt = 0
                         durableAck = msg.optBoolean("durableAck")
                         _state.value = ConnState.ONLINE
                     }
                     emit(g, msg)
+                }
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                synchronized(this@Signaling) {
+                    if (g != generation || webSocket != socket) return
+                    runCatching { webSocket.close(if (code == 1005) 1000 else code, null) }
+                    if (code == 4000 || code == 4001) {
+                        running = false
+                        emit(g, JSONObject().put("type", if (code == 4000) "replaced" else "revoked"))
+                    }
+                    lost(g, webSocket)
                 }
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -129,10 +160,22 @@ class Signaling(private val scope: CoroutineScope) {
                 }
             }
         })
+        handshakeJob = scope.launch {
+            delay(15_000)
+            synchronized(this@Signaling) {
+                if (g == generation && _state.value == ConnState.CONNECTING) {
+                    val ws = socket ?: return@synchronized
+                    lastError = "Тайм-аут подтверждения соединения"
+                    ws.cancel()
+                    lost(g, ws)
+                }
+            }
+        }
     }
 
     @Synchronized private fun lost(g: Long, ws: WebSocket) {
         if (g != generation || ws != socket) return
+        handshakeJob?.cancel()
         socket = null
         durableAck = false
         _state.value = ConnState.OFFLINE

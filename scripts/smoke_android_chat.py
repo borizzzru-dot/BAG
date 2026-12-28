@@ -41,6 +41,27 @@ def assert_live_camera():
             samples.append(raw[offset + (y*w+x)*4:offset + (y*w+x)*4+3])
     assert any(max(pixel) > 35 for pixel in samples if len(pixel) == 3), "Locked camera preview remains black"
 
+def assert_glass_corner_mask(label):
+    """A rounded tile must not shade the square corners beyond its own outline."""
+    x1, y1, x2, y2 = bounds(label)
+    raw = adb("exec-out", "screencap")
+    w, h, fmt = struct.unpack_from("<III", raw)
+    assert fmt in (1, 2)
+    offset = len(raw) - w*h*4
+    def pixel(x,y):
+        x=min(w-1,max(0,x)); y=min(h-1,max(0,y))
+        return raw[offset+(y*w+x)*4:offset+(y*w+x)*4+3]
+    d=max(2,min(x2-x1,y2-y1)//40)
+    delta=[]
+    for x,y,sx,sy in [(x1,y1,1,1),(x2-1,y1,-1,1),(x1,y2-1,1,-1),(x2-1,y2-1,-1,-1)]:
+        inside=pixel(x+sx*d,y+sy*d)
+        outside=pixel(x-sx*d,y-sy*d)
+        delta.append(max(abs(a-b) for a,b in zip(inside,outside)))
+    print(f"Glass corner mask {label}: {delta}",flush=True)
+    # One curved highlight in the backdrop may cross one sample. Three measured
+    # corners must still match their immediate exterior background.
+    assert sum(v<=24 for v in delta)>=3, f"Rectangular glass corner shadow: {label}, {delta}"
+
 def locked_controls(timeout=7):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -288,9 +309,12 @@ def main():
         tap("Применить Liquid Glass")
         find("Реалистичный")
         capture("glass-texture")
+        assert_glass_corner_mask("Демонстрация стекла: круг")
+        assert_glass_corner_mask("Демонстрация стекла: капсула")
         tap("Мягкий")
         find("Мягкий")
         capture("glass-soft")
+        assert_glass_corner_mask("Демонстрация стекла: круг")
         tap("Реалистичный")
         find("Реалистичный")
         back()
@@ -375,6 +399,8 @@ def main():
         capture("gallery-video-message")
         stored = [name for name in shell("run-as", PACKAGE, "ls", "files/att").splitlines() if name.endswith(".mp4")]
         assert len(stored) == 1, f"Expected exactly one queued video, found {stored}"
+        find("в очереди: 1")
+        find("Ожидает подтверждения сервера")
         imported = adb("exec-out", "run-as", PACKAGE, "cat", "files/att/" + stored[0])
         assert imported == clip.read_bytes(), "Gallery video bytes changed or were corrupted"
         if story_error is not None:

@@ -94,13 +94,12 @@ class GlassProfileTest {
         var bg = blend(palette, blend(neutral, worst, tint), p.surfaceAlpha(dark, surface).toDouble())
         if (dark) {
             // Broad highlight, coloured reflection and pressed glow: bound them
-            // by white at maximum opacity. Ignore the protective lower shade.
-            for (alpha in listOf(.048, .040, .09)) bg = blend(bg, worst, alpha)
+            // by white at maximum opacity. The pale rim is limited to the edge, away from text.
+            for (alpha in listOf(.025, .025, .06)) bg = blend(bg, worst, alpha)
         } else {
             // Exclude the bright specular highlight (which only helps dark text).
-            bg = blend(bg, blend(worst, rgb(0xB8E7FEL), .35), .075)
-            bg = blend(bg, rgb(0x020A19L), .027)
-            bg = blend(bg, blend(worst, rgb(0xFFFFFFL), .5), .10)
+            bg = blend(bg, blend(worst, rgb(0xB8E7FEL), .35), .055)
+            bg = blend(bg, blend(worst, rgb(0xFFFFFFL), .5), .08)
         }
         return bg
     }

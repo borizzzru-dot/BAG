@@ -136,6 +136,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.Notifier
 import app.bag.messenger.data.Message
 import app.bag.messenger.data.MsgStatus
+import app.bag.messenger.net.ConnState
 import app.bag.messenger.ui.common.Avatar
 import app.bag.messenger.ui.common.ConfirmDialog
 import app.bag.messenger.ui.common.EmptyState
@@ -184,12 +185,14 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val ctx = LocalContext.current
     val state by repo.state.collectAsStateWithLifecycle()
     val online by repo.online.collectAsStateWithLifecycle()
+    val connection by repo.connection.collectAsStateWithLifecycle()
     val typing by repo.typing.collectAsStateWithLifecycle()
     val self = peerId == repo.myId
     val isGroup = peerId.startsWith("g-")
     val departed = isGroup && peerId in state.departedGroups
     val name = repo.nameOf(peerId)
     val msgs = state.messages[peerId].orEmpty()
+    val pendingCount = msgs.count { it.fromMe && it.status == MsgStatus.SENDING }
     val chat = state.chats.find { it.id == peerId }
     val contact = state.contacts.find { it.id == peerId }
 
@@ -551,6 +554,20 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             ) {
+                if (pendingCount > 0 && !self && recMode == null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(when (connection) {
+                            ConnState.OFFLINE -> "Нет связи с сервером · в очереди: $pendingCount"
+                            ConnState.CONNECTING -> "Подключение к серверу · в очереди: $pendingCount"
+                            ConnState.ONLINE -> "Ожидаем подтверждение сервера: $pendingCount"
+                        }, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (connection == ConnState.OFFLINE) TextButton({ repo.reconnect() }) {
+                            Text("Повторить", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
                 editing?.let { e ->
                     Row(
                         Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp)
@@ -1141,6 +1158,13 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
     }
 }
 
+private fun deliveryLabel(status: MsgStatus): String = when (status) {
+    MsgStatus.SENDING -> "Ожидает подтверждения сервера"
+    MsgStatus.SENT -> "Принято сервером"
+    MsgStatus.DELIVERED -> "Доставлено на устройство"
+    MsgStatus.FAILED -> "Не отправлено"
+}
+
 /** Время и галочки на тёмной полупрозрачной плашке — для кружка, который показывается без пузыря. */
 @Composable
 private fun MetaChip(m: Message) {
@@ -1154,7 +1178,7 @@ private fun MetaChip(m: Message) {
                 MsgStatus.DELIVERED -> Icons.Default.DoneAll
                 MsgStatus.FAILED -> Icons.Default.ErrorOutline
             }
-            Icon(icon, null, Modifier.size(14.dp), tint = Color.White)
+            Icon(icon, deliveryLabel(m.status), Modifier.size(14.dp), tint = Color.White)
         }
     }
 }
@@ -1265,7 +1289,7 @@ private fun Bubble(
                             MsgStatus.DELIVERED -> Icons.Default.DoneAll to MaterialTheme.colorScheme.primary
                             MsgStatus.FAILED -> Icons.Default.ErrorOutline to MaterialTheme.colorScheme.error
                         }
-                        Icon(icon, null, Modifier.size(14.dp), tint = tint)
+                        Icon(icon, deliveryLabel(m.status), Modifier.size(14.dp), tint = tint)
                     }
                 }
             }

@@ -55,14 +55,14 @@ fun resolveGlassProfile(
         else -> GlassRenderMode.BLUR
     }
     return when (quality) {
-        GlassQuality.REALISTIC -> GlassProfile(quality, mode, 12f,
-            if (mode == GlassRenderMode.REFRACTION) 17f else 0f,
-            if (mode == GlassRenderMode.REFRACTION) 27f else 0f,
-            mode == GlassRenderMode.REFRACTION, 0.58f, 0.63f, 0.70f, 0.75f, 0.86f, 0.89f)
-        GlassQuality.NATURAL -> GlassProfile(quality, mode, 17f,
+        GlassQuality.REALISTIC -> GlassProfile(quality, mode, 5.5f,
+            if (mode == GlassRenderMode.REFRACTION) 14f else 0f,
+            if (mode == GlassRenderMode.REFRACTION) 24f else 0f,
+            mode == GlassRenderMode.REFRACTION, 0.47f, 0.41f, 0.68f, 0.70f, 0.86f, 0.89f)
+        GlassQuality.NATURAL -> GlassProfile(quality, mode, 11f,
             if (mode == GlassRenderMode.REFRACTION) 9f else 0f,
             if (mode == GlassRenderMode.REFRACTION) 13f else 0f,
-            false, 0.70f, 0.76f, 0.79f, 0.82f, 0.89f, 0.92f)
+            false, 0.61f, 0.60f, 0.76f, 0.78f, 0.89f, 0.92f)
         GlassQuality.SOFT -> GlassProfile(quality, mode, 0f, 0f, 0f, false, 0.83f, 0.88f, 0.88f, 0.91f, 0.93f, 0.95f)
     }
 }

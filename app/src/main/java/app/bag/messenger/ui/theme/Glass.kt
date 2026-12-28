@@ -29,22 +29,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawPlainBackdrop
@@ -74,12 +66,20 @@ private fun GlassEnv.frost(tint: Color?, surface: GlassSurface): Color {
     return c.copy(alpha = profile.surfaceAlpha(dark, surface))
 }
 
+/** Light-reflecting tones: dark shadows outside the mask create rectangular corner artifacts. */
 private fun GlassEnv.rim() = Brush.linearGradient(
-    0f to Color.White.copy(alpha = if (dark) 0.74f else 0.96f),
-    0.22f to Color(0xFFC2E1FF).copy(alpha = if (dark) 0.38f else 0.84f),
-    0.50f to Color(0xFF7296C1).copy(alpha = if (dark) 0.16f else 0.38f),
-    0.77f to Color.White.copy(alpha = if (dark) 0.23f else 0.57f),
-    1f to Color(0xFFA8DBF3).copy(alpha = if (dark) 0.53f else 0.82f),
+    0f to Color.White.copy(alpha = if (dark) 0.90f else 0.98f),
+    0.24f to Color(0xFFE8F7FF).copy(alpha = if (dark) 0.60f else 0.92f),
+    0.50f to Color(0xFFD3E5F5).copy(alpha = if (dark) 0.22f else 0.55f),
+    0.76f to Color(0xFFE6F3FF).copy(alpha = if (dark) 0.38f else 0.68f),
+    1f to Color.White.copy(alpha = if (dark) 0.72f else 0.94f),
+)
+
+private fun GlassEnv.innerSheen() = Brush.linearGradient(
+    0f to Color.White.copy(alpha = if (dark) .16f else .30f),
+    .45f to Color.Transparent,
+    .70f to Color.Transparent,
+    1f to Color(0xFFB9E7FF).copy(alpha = if (dark) .14f else .24f),
 )
 
 /**
@@ -93,14 +93,13 @@ private fun Modifier.glassFinish(
     tint: Color?,
     surface: GlassSurface,
 ): Modifier = this
-    .clip(shape)
     .drawWithCache {
         val base = env.frost(tint, surface)
         val near = size.minDimension.coerceAtLeast(1f)
         val specular = Brush.radialGradient(
             colors = listOf(
-                Color.White.copy(alpha = if (env.dark) 0.048f else 0.24f),
-                Color.White.copy(alpha = if (env.dark) 0.025f else 0.10f),
+                Color.White.copy(alpha = if (env.dark) 0.025f else 0.18f),
+                Color.White.copy(alpha = if (env.dark) 0.012f else 0.08f),
                 Color.Transparent,
             ),
             center = Offset(size.width * 0.10f, -size.height * 0.12f),
@@ -108,25 +107,20 @@ private fun Modifier.glassFinish(
         )
         val colored = Brush.radialGradient(
             colors = listOf(
-                lerp(env.accent, Color(0xFFB8E7FE), 0.35f).copy(alpha = if (env.dark) 0.040f else 0.075f),
+                lerp(env.accent, Color(0xFFB8E7FE), 0.35f).copy(alpha = if (env.dark) 0.025f else 0.055f),
                 Color.Transparent,
             ),
             center = Offset(size.width * 0.94f, size.height * 1.02f),
             radius = maxOf(near * 1.15f, size.width * 0.36f),
         )
-        val lowerShade = Brush.verticalGradient(
-            0f to Color.Transparent,
-            0.72f to Color.Transparent,
-            1f to Color(0xFF020A19).copy(alpha = if (env.dark) 0.065f else 0.027f),
-        )
         onDrawBehind {
             drawRect(base)
             drawRect(specular)
             drawRect(colored)
-            drawRect(lowerShade)
         }
     }
-    .border(if (surface == GlassSurface.CHROME) 1.25.dp else 0.95.dp, env.rim(), shape)
+    .border(if (surface == GlassSurface.CHROME) 3.dp else 2.dp, env.innerSheen(), shape)
+    .border(if (surface == GlassSurface.CHROME) 1.15.dp else 0.8.dp, env.rim(), shape)
 
 /**
  * Observe, but never consume, taps. The built-in click/ripple/scroll gestures work
@@ -161,7 +155,7 @@ private fun Modifier.glassTouch(env: GlassEnv, enabled: Boolean): Modifier {
             val glow = lerp(env.accent, Color.White, if (env.dark) 0.28f else 0.5f)
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(glow.copy(alpha = if (env.dark) 0.09f else 0.10f), Color.Transparent),
+                    listOf(glow.copy(alpha = if (env.dark) 0.06f else 0.08f), Color.Transparent),
                     center = point, radius = radius,
                 ),
                 radius = radius, center = point,
@@ -188,10 +182,10 @@ fun Modifier.glassPanel(
     val p = env.profile
     val bd = env.backdrop
     val real = liveBackdrop && bd != null && p.mode != GlassRenderMode.FROSTED
-    val base = this.clipToBounds().outerGlow(
-        shape, Color(0xFF06101F).copy(alpha = if (env.dark) 0.34f else 0.21f),
-        spread = 5.dp, dy = 1.5.dp, layers = 3,
-    )
+    // Clip the whole optical pipeline at the outermost modifier, not only the
+    // tint painted afterwards. The corners must remain the original background.
+    // No black shadow is painted into the difference between shape and rectangle.
+    val base = this.clip(shape)
     val refracted = if (real && bd != null) base.drawPlainBackdrop(
         backdrop = bd,
         shape = { shape },
@@ -208,8 +202,8 @@ fun Modifier.glassPanel(
                     // scroll surfaces or a long list of message bubbles.
                     val smallSurface = size.width * size.height < 560.dp.toPx() * 180.dp.toPx()
                     runCatching {
-                        lens(height, amount, depthEffect = p.dispersion,
-                            chromaticAberration = p.dispersion && smallSurface)
+                        lens(height, amount, depthEffect = false,
+                            chromaticAberration = p.dispersion && smallSurface && size.minDimension >= 72.dp.toPx())
                     }
                 }
             }
@@ -228,9 +222,7 @@ fun Modifier.glassPanel(
 fun Modifier.glassBubble(shape: Shape, tint: Color, mine: Boolean, fallback: Color): Modifier {
     val env = LocalGlass.current ?: return this.background(fallback, shape)
     val accent = if (mine) (if (tint == GlassAccent) env.accent else tint) else null
-    return this.clipToBounds()
-        .outerGlow(shape, Color(0xFF071220).copy(alpha = if (env.dark) 0.22f else 0.12f),
-            spread = 3.dp, dy = 1.dp, layers = 2)
+    return this.clip(shape)
         .glassFinish(env, shape, accent, surface = GlassSurface.MESSAGE)
         .glassTouch(env, enabled = true)
 }
@@ -289,37 +281,6 @@ fun GlassTopAppBar(
 }
 
 /**
- * A restrained corner shadow. Clip to the measured rectangle as well as the
- * outside of the rounded outline, so adjacent windows never get overpainted.
- * Callers own actual spacing between surfaces.
- */
-fun Modifier.outerGlow(
-    shape: Shape, color: Color,
-    spread: Dp = 5.dp, dy: Dp = 2.dp, layers: Int = 3,
-): Modifier = drawBehind {
-    if (size.width <= 0f || size.height <= 0f || layers <= 0) return@drawBehind
-    val outline = shape.createOutline(size, layoutDirection, this)
-    val hole = Path().apply { addOutline(outline) }
-    val r = (outline as? Outline.Rounded)?.roundRect?.topLeftCornerRadius?.x ?: 0f
-    val sp = spread.toPx().coerceIn(0f, 6.dp.toPx())
-    val off = dy.toPx().coerceIn(0f, 3.dp.toPx())
-    clipRect {
-        clipPath(hole, ClipOp.Difference) {
-            for (i in layers downTo 1) {
-                val f = i / layers.toFloat()
-                val grow = sp * f
-                drawRoundRect(
-                    color.copy(alpha = color.alpha * (1.15f - f) * 0.35f),
-                    topLeft = Offset(-grow, -grow + off),
-                    size = Size(size.width + 2 * grow, size.height + 2 * grow),
-                    cornerRadius = CornerRadius(r + grow),
-                )
-            }
-        }
-    }
-}
-
-/**
  * Legacy modifier retained for source compatibility. Only BagTheme's independent
  * wallpaper is a backdrop source now; a list subtree can contain its own panels.
  */
@@ -331,9 +292,7 @@ fun Modifier.glassSource(): Modifier = this
 fun Modifier.glassCard(shape: Shape, selected: Boolean, fallback: Color): Modifier {
     val env = LocalGlass.current ?: return this.background(fallback)
     return this.padding(horizontal = 10.dp, vertical = 3.dp)
-        .clipToBounds()
-        .outerGlow(shape, Color(0xFF071220).copy(alpha = if (env.dark) 0.22f else 0.12f),
-            spread = 3.dp, dy = 1.dp, layers = 2)
+        .clip(shape)
         .glassFinish(env, shape, if (selected) env.accent else null, surface = GlassSurface.CARD)
         .glassTouch(env, enabled = true)
 }

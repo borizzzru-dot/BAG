@@ -29,12 +29,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -42,6 +46,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.data.Settings
 import app.bag.messenger.ui.common.LocalRepo
 import app.bag.messenger.ui.theme.LocalGlass
+import app.bag.messenger.ui.theme.GlassEnv
+import app.bag.messenger.ui.theme.GlassRenderMode
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
 import app.bag.messenger.ui.theme.glassPanel
 
 /** Settings screen inspired by the visual-texture controls shown by the user. */
@@ -109,31 +117,52 @@ internal fun GlassVisualTextureOptions(cfg: Settings, onChange: ((Settings) -> S
 
 @Composable
 private fun TexturePreview(quality: String) {
-    // Original abstract copper/violet illustration, not a third-party wallpaper.
-    val glass = LocalGlass.current != null
+    // Sample an independent abstract background, not itself or the foreground icons.
+    // This is the same renderer and quality selected for the application.
+    val appGlass = LocalGlass.current
+    val localBackdrop = if (appGlass != null && appGlass.profile.mode != GlassRenderMode.FROSTED) rememberLayerBackdrop() else null
+    val previewGlass = appGlass?.let { GlassEnv(true, it.profile, it.touchGlow, Color(0xFFFFC18B), localBackdrop) }
     val radius = RoundedCornerShape(24.dp)
     val fill = if (quality == "soft") .23f else if (quality == "natural") .17f else .10f
-    val rim = if (quality == "realistic") .62f else .38f
-    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).aspectRatio(1.85f)
-        .clip(radius).background(Brush.linearGradient(listOf(Color(0xFF291B30), Color(0xFF9A552D), Color(0xFFCB8B63), Color(0xFF3E294F))))){
-        Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color(0xFFFFC58D).copy(alpha = .45f), Color.Transparent))))
-        Row(Modifier.align(Alignment.Center).fillMaxWidth(.88f), horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).heightIn(min = 60.dp).clip(RoundedCornerShape(40.dp))
-                .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = fill + .12f), Color.White.copy(alpha = fill))))
-                .border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = rim), Color.White.copy(alpha = .12f))), RoundedCornerShape(40.dp)),
-                horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.FavoriteBorder, null, Modifier.size(26.dp), tint = Color.White)
-                Icon(Icons.Outlined.Edit, null, Modifier.size(26.dp), tint = Color.White)
-                Icon(Icons.Outlined.Search, null, Modifier.size(26.dp), tint = Color.White)
-            }
-            Box(Modifier.size(60.dp).clip(CircleShape)
-                .background(Color.White.copy(alpha = fill + .08f))
-                .border(1.dp, Color.White.copy(alpha = rim), CircleShape), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(28.dp), tint = Color(0xFFFFE0A4))
+    val pill = RoundedCornerShape(40.dp)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).aspectRatio(1.85f).clip(radius)) {
+        val source = if (localBackdrop != null) Modifier.layerBackdrop(localBackdrop) else Modifier
+        Box(Modifier.matchParentSize().then(source)
+            .background(Brush.linearGradient(listOf(Color(0xFF26132E), Color(0xFF945034), Color(0xFFF0A36C), Color(0xFF37234E))))) {
+            // Soft luminous field and a curved bright streak create a visible lens target.
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                drawCircle(Brush.radialGradient(listOf(Color(0xFFFFD7A0), Color(0xFFECA064).copy(alpha = .45f), Color.Transparent),
+                    center = Offset(size.width*.28f, size.height*.28f), radius = size.width*.48f),
+                    radius = size.width*.48f, center = Offset(size.width*.28f, size.height*.28f))
+                drawCircle(Brush.radialGradient(listOf(Color(0xFFC1A2F7).copy(alpha = .72f), Color.Transparent),
+                    center = Offset(size.width*.89f, size.height*.77f), radius = size.width*.38f),
+                    radius = size.width*.38f, center = Offset(size.width*.89f, size.height*.77f))
+                drawArc(color = Color(0xFFF8D2A6).copy(alpha=.78f), startAngle=210f, sweepAngle=130f, useCenter=false,
+                    topLeft=Offset(size.width*.05f,size.height*.20f),
+                    size=androidx.compose.ui.geometry.Size(size.width*.83f,size.height*1.12f),
+                    style=androidx.compose.ui.graphics.drawscope.Stroke(width=3.dp.toPx()))
             }
         }
-        Text(if (glass) "Liquid Glass · пример текстуры" else "Предпросмотр Liquid Glass",
+        CompositionLocalProvider(LocalGlass provides previewGlass) {
+            Row(Modifier.align(Alignment.Center).fillMaxWidth(.88f), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                val capsuleFinish = if (previewGlass != null) Modifier.glassPanel(pill)
+                else Modifier.clip(pill).background(Color.White.copy(alpha = fill)).border(1.dp, Color.White.copy(alpha=.65f), pill)
+                Row(Modifier.weight(1f).heightIn(min = 60.dp).semantics { contentDescription = "Демонстрация стекла: капсула" }.then(capsuleFinish),
+                    horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.FavoriteBorder, null, Modifier.size(26.dp), tint = Color.White)
+                    Icon(Icons.Outlined.Edit, null, Modifier.size(26.dp), tint = Color.White)
+                    Icon(Icons.Outlined.Search, null, Modifier.size(26.dp), tint = Color.White)
+                }
+                val circleFinish = if (previewGlass != null) Modifier.glassPanel(CircleShape)
+                else Modifier.clip(CircleShape).background(Color.White.copy(alpha = fill)).border(1.dp, Color.White.copy(alpha=.65f), CircleShape)
+                Box(Modifier.size(60.dp).semantics { contentDescription = "Демонстрация стекла: круг" }.then(circleFinish),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(28.dp), tint = Color(0xFFFFE0A4))
+                }
+            }
+        }
+        Text(if (appGlass != null) "Liquid Glass · реальный эффект" else "Предпросмотр Liquid Glass",
             Modifier.align(Alignment.BottomCenter).padding(10.dp), color = Color.White,
             style = MaterialTheme.typography.labelSmall)
     }
