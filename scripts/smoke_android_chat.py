@@ -122,7 +122,8 @@ def main():
     # Synthetic camera/audio access on a disposable emulator only.
     shell("pm", "grant", PACKAGE, "android.permission.CAMERA")
     shell("pm", "grant", PACKAGE, "android.permission.RECORD_AUDIO")
-    shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", "--es", "chat", "smoke_peer")
+    adb("logcat", "-c")
+    print(shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", "--es", "chat", "smoke_peer"), flush=True)
     try:
         find("Smoke incoming")
         find("Smoke outgoing")
@@ -239,7 +240,14 @@ def main():
         back()
     except Exception:
         capture("failure")
-        (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "400"))
+        (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))
+        crash = adb("logcat", "-b", "crash", "-d")
+        (OUT / "crash.txt").write_bytes(crash)
+        print(crash.decode("utf-8", errors="replace")[-18000:], flush=True)
+        try:
+            print(shell("dumpsys", "activity", "exit-info", PACKAGE)[-10000:], flush=True)
+        except subprocess.CalledProcessError:
+            pass
         raise
     print("OK: chat, attachments, stickers, round video cancellation, sequential stories, story editor, permissions and Liquid Glass geometry.")
     shell("am", "force-stop", PACKAGE)
