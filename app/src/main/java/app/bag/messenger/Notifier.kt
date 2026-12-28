@@ -39,6 +39,17 @@ object Notifier {
         (Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
+    /** Recheck immediately before posting: permission can be revoked while building notification. */
+    private fun post(ctx: Context, id: Int, notification: android.app.Notification) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            NotificationManagerCompat.from(ctx).notify(id, notification)
+        } catch (_: SecurityException) {
+            // A revocation between check and notify must not crash a background event.
+        }
+    }
+
     fun openIntent(ctx: Context, chat: String?, requestCode: Int = 0): PendingIntent {
         val i = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
         if (chat != null) i.putExtra(EXTRA_CHAT, chat)
@@ -55,7 +66,7 @@ object Notifier {
             .setGroup("bag_messages").setAutoCancel(true).setSilent(silent)
             .setContentIntent(openIntent(ctx, chatId, chatId.hashCode()))
             .build()
-        runCatching { NotificationManagerCompat.from(ctx).notify(chatId.hashCode(), n) }
+        post(ctx, chatId.hashCode(), n)
     }
 
     fun reminder(ctx: Context, chatId: String, name: String, text: String, id: String) {
@@ -68,7 +79,7 @@ object Notifier {
             .setAutoCancel(true)
             .setContentIntent(openIntent(ctx, chatId, id.hashCode()))
             .build()
-        runCatching { NotificationManagerCompat.from(ctx).notify(("r$id").hashCode(), n) }
+        post(ctx, ("r$id").hashCode(), n)
     }
 
     fun onlineNotification(ctx: Context) = NotificationCompat.Builder(ctx, CH_ONLINE)
@@ -87,7 +98,7 @@ object Notifier {
             .setContentText("Откройте BAG для подключения и получения событий")
             .setContentIntent(openIntent(ctx, null, 6)).setAutoCancel(true).setOnlyAlertOnce(true)
             .build()
-        runCatching { NotificationManagerCompat.from(ctx).notify(ID_WAKE_PENDING, n) }
+        post(ctx, ID_WAKE_PENDING, n)
     }
 
     fun incomingCall(ctx: Context, name: String, video: Boolean, group: Boolean = false) {
@@ -106,7 +117,7 @@ object Notifier {
             }
             .setContentIntent(openIntent(ctx, null, 1))
             .build()
-        runCatching { NotificationManagerCompat.from(ctx).notify(ID_CALL, n) }
+        post(ctx, ID_CALL, n)
     }
 
     fun cancelIncomingCall(ctx: Context) = NotificationManagerCompat.from(ctx).cancel(ID_CALL)
