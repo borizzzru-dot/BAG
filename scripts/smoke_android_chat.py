@@ -206,18 +206,41 @@ def top_title_geometry(label):
     return (y1,y2-y1)
 
 def assert_story_editor_opaque():
-    # The synthetic fixture is explicitly LIGHT. Sample the page gutter at
-    # the level of controls; this must be the opaque light editor surface,
-    # not the grey dimmed chat/status list visible through transparent Scaffold.
+    # The editor is a bottom panel (not a full-screen opaque page). Its
+    # own gutter must cover the dimmed screen while the upper half remains visible.
     control_bounds = [bounds(label) for label in ("Текст","Галерея","Камера","Текст истории")]
-    frame=raw_frame(); _,w,h,_=frame
-    ys=[(b[1]+b[3])//2 for b in control_bounds]
-    pixels=[frame_pixel(frame,x,y) for y in ys for x in (w//100,w*2//100,w*97//100,w*98//100)]
+    frame = raw_frame()
+    _, w, h, _ = frame
+    header = bounds("Новая история")
+    publish = bounds("Опубликовать")
+    assert h*.45 <= header[1] <= h*.65, f"Story editor did not open at half height: {header}, height {h}"
+    assert publish[3] >= h*.86, f"Story publish button is not anchored at the bottom: {publish}"
+    assert all(header[3] < c[1] < c[3] <= publish[1] for c in control_bounds), "Story controls overlap header/footer"
+    ys = [(b[1]+b[3])//2 for b in control_bounds]
+    pixels = [frame_pixel(frame,x,y) for y in ys for x in (w//100,w*2//100,w*97//100,w*98//100)]
     assert sum(min(p)>=185 for p in pixels)>=len(pixels)*3//4, f"Story editor is not an opaque light surface: {pixels}"
-    header=bounds("Новая история")
-    publish=bounds("Опубликовать")
-    assert header[3] < min(b[1] for b in control_bounds) < publish[1], "Story controls overlap header/footer"
     capture("glass-story-opaque")
+    # Focus the text field and verify the footer is still reachable if the
+    # emulator presents its soft keyboard. No draft is created by this check.
+    tap("Текст истории")
+    time.sleep(0.8)
+    keyboard_publish = bounds("Опубликовать")
+    if keyboard_publish[3] < publish[3] - h//12 or re.search(r"mInputShown\s*=\s*true", shell("dumpsys","input_method")):
+        assert keyboard_publish[3] < publish[3] - h//12, "Story footer is obscured by the keyboard"
+        assert keyboard_publish[1] > bounds("Новая история")[3], "Story footer overlaps header while typing"
+        capture("glass-story-keyboard")
+        back()
+        time.sleep(0.7)
+    # Swiping inside the scrollable body must not change the sheet anchor.
+    # Use the space between header and publish, never swipe the dimmed area.
+    start = publish[1] - h//18
+    end = header[3] + h//20
+    assert start > end, "No scrollable story editor body"
+    shell("input","swipe",str(w//2),str(start),str(w//2),str(end),"350")
+    time.sleep(0.9)
+    assert all(abs(x-y)<=4 for x,y in zip(header,bounds("Новая история"))), "Story panel moves during scroll"
+    assert all(abs(x-y)<=4 for x,y in zip(publish,bounds("Опубликовать"))), "Story publish button moves during scroll"
+    capture("glass-story-scrolled")
 
 def main():
     # Hard gate: only run on an emulator; it must be a CI disposable emulator.
@@ -379,10 +402,24 @@ def main():
         capture("glass-texture")
         assert_glass_corner_mask("Демонстрация стекла: круг")
         assert_glass_corner_mask("Демонстрация стекла: капсула")
+        realistic_frame = raw_frame()
+        rx1,ry1,rx2,ry2 = bounds("Демонстрация стекла: капсула")
         tap("Мягкий")
         find("Мягкий")
         capture("glass-soft")
         assert_glass_corner_mask("Демонстрация стекла: круг")
+        soft_frame = raw_frame()
+        sx1,sy1,sx2,sy2 = bounds("Демонстрация стекла: капсула")
+        assert all(abs(a-b)<=4 for a,b in zip((rx1,ry1,rx2,ry2),(sx1,sy1,sx2,sy2))), "Texture mode changed preview geometry"
+        # Samples well inside the capsule, excluding the center icon row. The
+        # translucent render modes must visibly differ, not just their radio label.
+        mode_deltas=[]
+        for xp in range(15,86,10):
+            for yp in (23, 77):
+                x=rx1+(rx2-rx1)*xp//100; y=ry1+(ry2-ry1)*yp//100
+                a=frame_pixel(realistic_frame,x,y); b=frame_pixel(soft_frame,x,y)
+                mode_deltas.append(max(abs(c-d) for c,d in zip(a,b)))
+        assert sum(d>12 for d in mode_deltas)>=4, f"Glass modes visually indistinguishable: {mode_deltas}"
         tap("Реалистичный")
         find("Реалистичный")
         back()
@@ -503,7 +540,7 @@ def main():
         except subprocess.CalledProcessError:
             pass
         raise
-    print("OK: chat, attachments, stickers, round video cancellation, sequential stories, story editor opacity, attachment swipe stability, matching toolbars, permissions and Liquid Glass geometry.")
+    print("OK: chat, attachments, stickers, round video cancellation, sequential stories, story editor opacity, attachment swipe stability, matching toolbars, permissions and optical Liquid Glass modes/geometry.")
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":

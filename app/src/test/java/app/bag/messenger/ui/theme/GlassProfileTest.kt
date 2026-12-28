@@ -51,14 +51,14 @@ class GlassProfileTest {
         assertEquals(GlassQuality.REALISTIC, profile("unknown").quality)
     }
 
-    @Test fun destinationCardsRevealAmbientWithoutChangingChromeOrMessages() {
+    @Test fun destinationCardsRevealAmbientWhileMessagesRetainContrast() {
         val realistic = profile("realistic")
-        assertTrue(realistic.surfaceAlpha(false, GlassSurface.CARD) <= .55f)
-        assertTrue(realistic.surfaceAlpha(true, GlassSurface.CARD) <= .55f)
+        assertTrue(realistic.surfaceAlpha(false, GlassSurface.CARD) <= .30f)
+        assertTrue(realistic.surfaceAlpha(true, GlassSurface.CARD) <= .51f)
         val natural = profile("natural")
-        assertTrue(natural.surfaceAlpha(false, GlassSurface.CARD) <= .66f)
+        assertTrue(natural.surfaceAlpha(false, GlassSurface.CARD) <= .58f)
         assertTrue(natural.surfaceAlpha(true, GlassSurface.CARD) <= .66f)
-        assertEquals(.41f, realistic.surfaceAlpha(false, GlassSurface.CHROME), 0f)
+        assertEquals(.22f, realistic.surfaceAlpha(false, GlassSurface.CHROME), 0f)
         assertEquals(.47f, realistic.surfaceAlpha(true, GlassSurface.CHROME), 0f)
         assertEquals(.89f, realistic.surfaceAlpha(false, GlassSurface.MESSAGE), 0f)
         assertEquals(.86f, realistic.surfaceAlpha(true, GlassSurface.MESSAGE), 0f)
@@ -89,11 +89,15 @@ class GlassProfileTest {
         val adverseAccent = rgb(if (dark) 0xFFFFFFL else 0L)
         val blue = blend(adverseAccent, rgb(if (dark) 0x448BD2L else 0x94BCF3L), .74)
         val colors = listOf(
-            blue to if (dark) .56 else .52,
-            rgb(if (dark) 0x287C91L else 0xA3E0DBL) to if (dark) .56 else .70,
-            rgb(if (dark) 0x75619BL else 0xC8BFF0L) to if (dark) .50 else .56,
-            rgb(if (dark) 0x206C75L else 0xAFE6E8L) to if (dark) .55 else .66,
-            rgb(0xFFFFFFL) to if (dark) .07 else .33,
+            blue to if (dark) .50 else .52,
+            rgb(if (dark) 0x287C91L else 0xA3E0DBL) to if (dark) .48 else .70,
+            rgb(if (dark) 0x75619BL else 0xC8BFF0L) to if (dark) .43 else .56,
+            rgb(if (dark) 0x206C75L else 0xAFE6E8L) to if (dark) .47 else .66,
+            rgb(0xFFFFFFL) to if (dark) .05 else .33,
+            rgb(if (dark) 0x102B44L else 0x4D85B8L) to .10,
+            rgb(if (dark) 0x102B44L else 0x4D85B8L) to .10,
+            rgb(if (dark) 0xC6E0FEL else 0xFFFFFFL) to if (dark) .06 else .18,
+            rgb(if (dark) 0xC6E0FEL else 0xFFFFFFL) to if (dark) .06 else .18,
         )
         for ((c, alpha) in colors) bg = extremum(bg, blend(bg, c, alpha))
         return bg
@@ -115,6 +119,17 @@ class GlassProfileTest {
             bg = blend(bg, blend(worst, rgb(0xFFFFFFL), .5), .08)
         }
         return bg
+    }
+
+    @Test fun selectedDockTextRemainsReadableOverClearChrome() {
+        for (p in listOf(profile("realistic"), profile("natural"), profile("soft"))) {
+            for (dark in listOf(false, true)) {
+                val bg = adverseGlass(p, dark, GlassSurface.CHROME)
+                val selected = blend(bg, rgb(if (dark) 0xFFFFFFL else 0L), if (dark) .07 else .12)
+                val fg = rgb(if (dark) GlassDarkText else GlassLightText)
+                assertTrue("Selected dock ${p.quality}, dark=$dark contrast=${contrast(fg, selected)}", contrast(fg, selected) >= 4.5)
+            }
+        }
     }
 
     @Test fun readableEvenWithPressedGlintAndWorstAmbientOrCustomWallpaper() {

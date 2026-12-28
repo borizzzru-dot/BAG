@@ -121,7 +121,7 @@ private fun TexturePreview(quality: String) {
     // This is the same renderer and quality selected for the application.
     val appGlass = LocalGlass.current
     val localBackdrop = if (appGlass != null && appGlass.profile.mode != GlassRenderMode.FROSTED) rememberLayerBackdrop() else null
-    val previewGlass = appGlass?.let { GlassEnv(true, it.profile, it.touchGlow, Color(0xFFFFC18B), localBackdrop) }
+    val previewGlass = appGlass?.let { GlassEnv(true, it.profile, it.touchGlow, Color(0xFFFFC18B), localBackdrop, it.lightOffset) }
     val radius = RoundedCornerShape(24.dp)
     val fill = if (quality == "soft") .23f else if (quality == "natural") .17f else .10f
     val pill = RoundedCornerShape(40.dp)
@@ -137,6 +137,21 @@ private fun TexturePreview(quality: String) {
                 drawCircle(Brush.radialGradient(listOf(Color(0xFFC1A2F7).copy(alpha = .72f), Color.Transparent),
                     center = Offset(size.width*.89f, size.height*.77f), radius = size.width*.38f),
                     radius = size.width*.38f, center = Offset(size.width*.89f, size.height*.77f))
+                // A bright diagonal visibly crosses two opposite capsule
+                // edges. In realistic mode its centerline bends only in the
+                // bezel region. Soft mode is the straight-line control.
+                drawLine(
+                    Color(0xFFFFE6AF).copy(alpha = .95f),
+                    start = Offset(size.width * .04f, size.height * .87f),
+                    end = Offset(size.width * .97f, size.height * .11f),
+                    strokeWidth = 4.dp.toPx(),
+                )
+                drawLine(
+                    Color(0xFFFFF5D8).copy(alpha = .72f),
+                    start = Offset(size.width * .04f, size.height * .92f),
+                    end = Offset(size.width * .97f, size.height * .16f),
+                    strokeWidth = 1.5.dp.toPx(),
+                )
                 drawArc(color = Color(0xFFF8D2A6).copy(alpha=.78f), startAngle=210f, sweepAngle=130f, useCenter=false,
                     topLeft=Offset(size.width*.05f,size.height*.20f),
                     size=androidx.compose.ui.geometry.Size(size.width*.83f,size.height*1.12f),
@@ -162,7 +177,12 @@ private fun TexturePreview(quality: String) {
                 }
             }
         }
-        Text(if (appGlass != null) "Liquid Glass · реальный эффект" else "Предпросмотр Liquid Glass",
+        Text(when (appGlass?.profile?.mode) {
+            GlassRenderMode.REFRACTION -> "Liquid Glass · преломление"
+            GlassRenderMode.BLUR -> "Liquid Glass · размытие"
+            GlassRenderMode.FROSTED -> "Liquid Glass · мягкий режим"
+            null -> "Предпросмотр Liquid Glass"
+        },
             Modifier.align(Alignment.BottomCenter).padding(10.dp), color = Color.White,
             style = MaterialTheme.typography.labelSmall)
     }
