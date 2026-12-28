@@ -90,13 +90,13 @@ fun ProfileScreen(onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit
                     Box(contentAlignment = Alignment.BottomEnd) {
                         TileAvatar(me.name, me.id, if (stacked) 100.dp else 116.dp)
                         Box(
-                            Modifier.size(48.dp).bagTile(selected = true, shape = RoundedCornerShape(18.dp))
+                            Modifier.size(48.dp).bagTile(selected = true, shape = RoundedCornerShape(18.dp), optical = false)
                                 .clickable(role = Role.Button) { changePhoto() },
                             contentAlignment = Alignment.Center,
                         ) { Icon(Icons.Default.PhotoCamera, "Изменить фото", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary) }
                     }
                     Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                    Box(Modifier.bagTile(shape = RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    Box(Modifier.bagTile(shape = RoundedCornerShape(20.dp), optical = false, touch = false).padding(horizontal = 14.dp, vertical = 8.dp)) {
                         Text("@${me.id}", style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
@@ -140,7 +140,7 @@ fun ProfileScreen(onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit
 @Composable
 private fun ProfileButton(icon: ImageVector, title: String, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false) {
     Row(
-        modifier.fillMaxWidth().bagTile(selected = selected, shape = RoundedCornerShape(20.dp))
+        modifier.fillMaxWidth().bagTile(selected = selected, shape = RoundedCornerShape(20.dp), optical = false)
             .clickable(role = Role.Button, onClick = onClick).defaultMinSize(minHeight = 54.dp)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),

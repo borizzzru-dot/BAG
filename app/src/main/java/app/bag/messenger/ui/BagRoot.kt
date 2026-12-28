@@ -281,7 +281,8 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
 private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String, onSelect: (String) -> Unit) {
     // Four independent hit areas inside one capsule. No animated indicator can
     // overshoot a neighbor, and the measured height is available to Scaffold.
-    val glass = LocalGlass.current != null
+    val glassEnv = LocalGlass.current
+    val glass = glassEnv != null
     val shape = RoundedCornerShape(30.dp)
     val fontScale = LocalDensity.current.fontScale
     Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
@@ -297,7 +298,7 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                 tabs.forEach { t ->
                     val sel = route == t.route
                     val bg by animateColorAsState(
-                        if (sel && glass) MaterialTheme.colorScheme.primary.copy(alpha = .16f)
+                        if (sel && glass) MaterialTheme.colorScheme.primary.copy(alpha = if (glassEnv?.dark == true) .07f else .12f)
                         else if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                         label = "tabBackground",
                     )
@@ -309,7 +310,11 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                     Column(
                         Modifier.weight(1f).height((60f + 20f * (fontScale - 1f).coerceAtLeast(0f)).dp)
                             .clip(tile).background(bg, tile)
-                            .then(if (glass && sel) Modifier.border(1.dp, Color.White.copy(alpha = .62f), tile) else Modifier)
+                            .then(if (glass && sel) Modifier.border(1.dp, Brush.linearGradient(
+                                0f to Color.White.copy(alpha = .58f),
+                                .44f to Color.Transparent,
+                                1f to MaterialTheme.colorScheme.primary.copy(alpha = .32f),
+                            ), tile) else Modifier)
                             .semantics {
                                 selected = sel
                                 contentDescription = if (t.route == "chats" && unread > 0)
