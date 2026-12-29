@@ -527,7 +527,8 @@ function toggleRec() {
     const remoteA = calls.remote.getAudioTracks()[0];
     if (remoteA) ac.createMediaStreamSource(new MediaStream([remoteA])).connect(dest);
     if (calls.mic) ac.createMediaStreamSource(new MediaStream([calls.mic])).connect(dest);
-    let vt = calls.remote.getVideoTracks().find((t) => t.readyState === 'live');
+    let vt = calls.recordingVideoTrack(els.remote?.srcObject);
+    const recordRole=vt&&calls.s?.dualVideo&&calls.s.peerSharing?calls.remoteVideoRole(vt):null;
     const lt = ctx.prefs.recSelf !== false && !calls.s?.sharing ? calls.cam?.readyState === 'live' && calls.cam : null;
     let stopMix = null;
     if (lt) {   // картинка собеседника + своя камера окошком в углу
@@ -550,7 +551,7 @@ function toggleRec() {
       const blob = new Blob(chunks, { type: vt ? 'video/webm' : 'audio/webm' });
       if (blob.size && await ctx.native.saveFile('BAG-звонок-' + stamp() + (vt ? '.webm' : '.weba'), await blob.arrayBuffer())) toast('Запись сохранена');
     };
-    mr.start(1000); rec = { mr }; els.rec.classList.add('share-on'); els.rec.querySelector('.lb').textContent = 'Остановить запись'; toast('Запись звонка началась. Нажмите ещё раз, чтобы остановить и сохранить');
+    mr.start(1000); rec = { mr }; els.rec.classList.add('share-on'); els.rec.querySelector('.lb').textContent = 'Остановить запись'; toast((recordRole?'Запись звонка: '+(recordRole==='screen'?'экран собеседника':'камера собеседника')+'.':'Запись звонка началась.')+' Нажмите ещё раз, чтобы остановить и сохранить');
   } catch (e) { console.error(e); toast('Не удалось начать запись'); }
 }
 async function snapshot() {

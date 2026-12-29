@@ -61,6 +61,15 @@ export class CallManager extends Emitter {
     if(this.roleStreams[role]?.track!==track)this.roleStreams[role]={track,stream:new MediaStream([track])};
     return this.roleStreams[role].stream;
   }
+  recordingVideoTrack(primaryStream){
+    const tracks=this.remote.getVideoTracks(),live=t=>t?.readyState==='live';
+    if(this.s?.dualVideo&&this.s.peerSharing){
+      const primary=primaryStream?.getVideoTracks?.().find(t=>tracks.includes(t)&&live(t)&&!t.muted);
+      if(primary&&(this.remoteVideoRole(primary)==='screen'||this.s.peerCamOn!==false))return primary;
+      return this.remoteVideoStream('screen')?.getVideoTracks()[0]||null;
+    }
+    return tracks.find(live)||null;
+  }
   #rememberCameraSender(sender){const t=this.pc?.getTransceivers?.().find(x=>x.sender===sender);if(t)this.cameraTx=t;return sender;}
   #cameraStatus(){if(this.s?.dualVideo)this.#sendSignal({type:'call-sdp',to:this.s.peer});}
   async #restoreVideoAfterShare(){

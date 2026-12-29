@@ -159,4 +159,19 @@ test('dual-video sender preserves camera and microphone, reuses distinct screen 
   cm.remote.addTrack(remoteCam);cm.remote.addTrack(remoteScreen);trans[0].receiver.track=remoteCam;trans.push({mid:'9',receiver:{track:remoteScreen}});cm.remoteScreenMid='9';cm.s.peerSharing=true;
   assert.equal(cm.remoteVideoRole(remoteCam),'camera');assert.equal(cm.remoteVideoRole(remoteScreen),'screen');
   assert.deepEqual(cm.remoteVideoStream('camera').getTracks(),[remoteCam]);assert.deepEqual(cm.remoteVideoStream('screen').getTracks(),[remoteScreen]);
+  assert.equal(cm.recordingVideoTrack(cm.remoteVideoStream('screen')),remoteScreen);
+  assert.equal(cm.recordingVideoTrack(cm.remoteVideoStream('camera')),remoteCam);
+  assert.equal(cm.recordingVideoTrack(null),remoteScreen);
+  assert.equal(cm.recordingVideoTrack(new MediaStream([{kind:'video',readyState:'live',muted:false}])),remoteScreen);
+  cm.s.peerCamOn=false;assert.equal(cm.recordingVideoTrack(cm.remoteVideoStream('camera')),remoteScreen);
+});
+
+test('audio-only dual call shares screen without opening or enabling a camera',async()=>{
+  const vt=track('video'),{cm,added}=setup([stream(vt)]);
+  cm.s.dualVideo=true;cm.s.camOn=false;cm.cam=null;cm.cameraTx=null;
+  let cameraRequests=0;cm.env.mediaDevices.getUserMedia=async()=>{cameraRequests++;throw Error('Камеру нельзя включать автоматически');};
+  cm.pc.addTransceiver=(t,p)=>{assert.equal(p.direction,'sendonly');const x=sender(t);added.push(x);return {sender:x,mid:'1'};};
+  await cm.startShare({id:'screen:0',audio:false});
+  assert.equal(cameraRequests,0);assert.equal(cm.s.camOn,false);assert.equal(cm.cam,null);assert.equal(cm.cameraTx,null);assert.equal(cm.shareTx.sender.track,vt);
+  await cm.stopShare();assert.equal(cm.shareTx.sender.track,null);assert.equal(cameraRequests,0);
 });
