@@ -43,17 +43,17 @@ boot().catch((e) => { console.error(e); root.append(h('pre', { style: { padding:
 async function boot() {
   let r = {};
   try { r = await loadStateEx(native); } catch (e) { console.error('load', e); r = { problem: 'idb', detail: (e && e.message) || String(e) }; }
-  if (r.st) { native.mainLogWrite?.('аккаунт открыт: ' + r.st.profile.id); return startMain(r.st); }
+  if (r.st) { native.mainLogWrite?.('аккаунт открыт'); return startMain(r.st); }
   if (r.mirror) {
     // локальная база сообщений пропала (повреждена или очищена), но ключ и токен устройства целы: остаёмся в том же аккаунте
     const m = r.mirror, st = emptyState();
     st.serverUrl = m.serverUrl; st.profile = { id: m.id, name: m.name || m.id, bio: m.bio || '', token: m.token, pub: m.pub, priv: m.priv };
-    native.mainLogWrite?.('локальная база не найдена — аккаунт ' + m.id + ' восстановлен из секрета устройства, история пуста');
+    native.mainLogWrite?.('локальная база восстановлена из ключа устройства');
     startMain(st);
     toast('Аккаунт сохранён, но историю сообщений на этом компьютере найти не удалось', 9000);
     return;
   }
-  if (r.problem) { native.mainLogWrite?.('не удалось открыть сохранённый аккаунт: ' + r.problem + ' — ' + r.detail); return problemScreen(r); }
+  if (r.problem) { native.mainLogWrite?.('не удалось открыть сохранённый аккаунт'); return problemScreen(r); }
   const n = sessionStorage.getItem('bag.notice') || ''; sessionStorage.removeItem('bag.notice'); onboarding(n);
 }
 
@@ -271,7 +271,9 @@ function updateBadge() {
 function checkUpdates() {
   setTimeout(async () => {
     const [inf, r] = await Promise.all([native.info(), native.checkUpdate()]);
-    if (r && cmpVer(r.version, inf.version) > 0) ui.banner.replaceChildren(h('div', { class: 'banner', onclick: () => openUrl(r.url) }, '⬇ Доступна новая версия BAG ' + r.version + ' — нажмите, чтобы скачать'));
+    if (r && cmpVer(r.version, inf.version) > 0) ui.banner.replaceChildren(h('div', { class: 'banner', onclick: async () => {
+      const result=await native.downloadUpdate(r.version);toast(result?.message||'Не удалось проверить обновление');
+    } }, '⬇ Доступна новая версия BAG ' + r.version + ' — скачать с проверкой SHA-256'));
   }, 8000);
 }
 

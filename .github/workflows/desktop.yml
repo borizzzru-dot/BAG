@@ -22,8 +22,8 @@ jobs:
         run: npm test
       - name: Интерфейс и звонок в настоящем Electron
         run: |
-          sudo apt-get update -y && sudo apt-get install -y xvfb libnss3 libgtk-3-0t64 libasound2t64 libgbm1 || true
-          xvfb-run -a npm run test:ui
+          sudo apt-get update -y && sudo apt-get install -y xvfb libnss3 libgtk-3-0t64 libasound2t64 libgbm1 gnome-keyring dbus-x11
+          dbus-run-session -- bash -c 'set -e; printf "%s" "bag-ci-disposable-keyring" | gnome-keyring-daemon --unlock; eval "$(gnome-keyring-daemon --start --components=secrets)"; export GNOME_KEYRING_CONTROL BAG_TEST_OS_KEYRING=1 XDG_CURRENT_DESKTOP=GNOME; xvfb-run -a npm run test:ui'
 
   build:
     needs: test
@@ -34,6 +34,17 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
       - run: npm ci
+      - name: Real Windows DPAPI across process restarts
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "bag-dpapi-fixture"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          try {
+            & .\node_modules\.bin\electron.cmd test/dpapi-windows.cjs seed $dir
+            if ($LASTEXITCODE -ne 0) { throw "DPAPI seed failed" }
+            & .\node_modules\.bin\electron.cmd test/dpapi-windows.cjs verify $dir
+            if ($LASTEXITCODE -ne 0) { throw "DPAPI restart verification failed" }
+          } finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
       - run: npm run dist
       - uses: actions/upload-artifact@v4
         with:

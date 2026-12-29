@@ -9,7 +9,7 @@ const freePort = async (want) => (want && (await listenOn(want))) || (await list
 module.exports.launch = async function launch(port, dataDir, extra = []) {
   port = await freePort(port);
   const electron = require('electron');
-  const p = spawn('xvfb-run', ['-a', electron, '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${dataDir}`, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', ...extra, path.join(__dirname, '..')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const p = spawn('xvfb-run', ['-a', electron, '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${dataDir}`, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', ...(process.env.BAG_TEST_OS_KEYRING==='1' ? ['--password-store=gnome-libsecret'] : []), ...extra, path.join(__dirname, '..')], { stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; p.stdout.on('data', (d) => (log += d)); p.stderr.on('data', (d) => (log += d));
   let target;
   for (let i = 0; i < 80 && !target; i++) { await sleep(500); try { const l = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); target = l.find((t) => t.type === 'page' && t.url.startsWith('app://')); } catch {} }

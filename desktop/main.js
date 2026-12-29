@@ -21,18 +21,18 @@ function savePrefs() { try { fs.writeFileSync(prefsFile(), JSON.stringify(prefs)
 
 // ---------- секреты (закрытый ключ и токен устройства): защита Windows + резервная копия, см. vault.js ----------
 const { createVault, createMainLog } = require('./vault.js');
-let vault = null, mlog = null;
+const { createDataVault, createHashSessions, protectedStorage } = require('./data-vault.js');
+const { selectRelease, releases, downloadVerified, cmp } = require('./verified-update.js');
+let vault = null, dataVault = null, hashSessions = null, mlog = null;
 const mainLog = (t) => { try { mlog?.write(t); } catch {} };
 function initVault() {
   const dir = app.getPath('userData');
   try { fs.mkdirSync(dir, { recursive: true }); } catch {}
   mlog = createMainLog(path.join(dir, 'bag-main.log'));
   vault = createVault({ dir, safeStorage, log: mainLog });
-  let osKey = 'нет файла';
-  try { osKey = JSON.parse(fs.readFileSync(path.join(dir, 'Local State'), 'utf8'))?.os_crypt?.encrypted_key ? 'есть' : 'нет в файле'; } catch {}
-  let sec = 'нет';
-  try { sec = ['secret.bin', 'secret.rec'].filter((f) => fs.existsSync(path.join(dir, f))).join('+') || 'нет'; } catch {}
-  mainLog(`запуск ${app.getVersion()}; Electron ${process.versions.electron}; ${process.platform}; данные: ${dir}; ${process.env.PORTABLE_EXECUTABLE_DIR ? 'портативная; ' : ''}защита ОС: ${safeStorage.isEncryptionAvailable() ? 'доступна' : 'нет'}; ключ защиты в Local State: ${osKey}; файлы секрета: ${sec}`);
+  dataVault = createDataVault({ dir, safeStorage });
+  hashSessions = createHashSessions();
+  mainLog('запуск '+app.getVersion()+'; Electron '+process.versions.electron+'; '+process.platform+'; защита ОС: '+(protectedStorage(safeStorage)?'доступна':'нет'));
 }
 
 // ---------- окно ----------
@@ -94,7 +94,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://bag/')) { e.preventDefault(); if (/^https?:\/\//i.test(url)) shell.openExternal(url); } });
-  win.webContents.on('render-process-gone', (_e, d) => { mainLog('окно аварийно закрылось: ' + JSON.stringify(d)); if (!quitting) { console.error('renderer gone', d); win.reload(); } });
+  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
   win.on('session-end', () => mainLog('завершение сеанса Windows'));
 }
 function send(ch, ...a) { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); }
@@ -135,13 +135,31 @@ function setupSession() {
 
 // ---------- IPC ----------
 function setupIpc() {
-  ipcMain.handle('secret:get', () => { const r = vault.get(); mainLog('чтение секрета: ' + (r.value ? 'прочитан (' + r.source + ')' : 'нет данных')); return r.value; });
-  ipcMain.handle('secret:set', (_e, o) => vault.set(o));
-  ipcMain.handle('secret:clear', () => { mainLog('секрет удалён (выход из аккаунта)'); return vault.clear(); });
-  ipcMain.handle('secret:protected', () => safeStorage.isEncryptionAvailable());
-  ipcMain.handle('secret:info', () => vault.info());
-  ipcMain.handle('mainlog:read', () => mlog?.read() || '');
-  ipcMain.on('mainlog:write', (_e, t) => mainLog('окно: ' + String(t).slice(0, 300)));
+  const trusted=e=>{
+    if(!win||win.isDestroyed()||e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw Error('Untrusted IPC sender');
+    const u=new URL(e.senderFrame.url);
+    if(u.protocol!=='app:'||u.hostname!=='bag'||u.pathname!=='/ui/index.html')throw Error('Untrusted IPC origin');
+  };
+  const sensitive=(channel,fn)=>ipcMain.handle(channel,(e,...args)=>{trusted(e);return fn(...args);});
+  sensitive('secret:get', () => { const r = vault.get(); mainLog('чтение секрета: ' + (r.value ? 'прочитан' : 'нет данных')); return r.value; });
+  sensitive('secret:set', o => vault.set(o));
+  sensitive('secret:clear', () => { mainLog('секрет удалён'); return vault.clear(); });
+  sensitive('secret:protected', () => protectedStorage(safeStorage));
+  sensitive('secret:info', () => vault.info());
+  sensitive('data:init', allowCreate=>dataVault.ensure(allowCreate===true));
+  sensitive('data:token', key=>dataVault.token(key));
+  sensitive('data:seal', (key,bytes)=>dataVault.seal(key,bytes));
+  sensitive('data:open', (key,bytes)=>dataVault.open(key,bytes));
+  sensitive('data:clear', ()=>{hashSessions.clear();return dataVault.clear();});
+  sensitive('data:hash-start', ()=>hashSessions.start());
+  sensitive('data:hash-update', (id,bytes)=>hashSessions.update(id,bytes));
+  sensitive('data:hash-finish', id=>hashSessions.finish(id));
+  sensitive('data:hash-cancel', id=>hashSessions.cancel(id));
+  sensitive('mainlog:read', () => mlog?.read() || '');
+  // Never accept arbitrary renderer text as a persistent log line (it may
+  // contain account IDs, message text, URLs, stack traces or credentials).
+  ipcMain.on('mainlog:write', e=>{try{trusted(e);mainLog('диагностическое событие окна');}catch(_){}});
+
 
   ipcMain.handle('screens:list', async () => {
     const list = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true });
@@ -169,19 +187,25 @@ function setupIpc() {
     if (typeof p.autostart === 'boolean') { prefs.autostart = p.autostart; app.setLoginItemSettings({ openAtLogin: p.autostart, args: p.autostart ? ['--hidden'] : [] }); }
     savePrefs(); return true;
   });
-  ipcMain.handle('file:save', async (_e, name, bytes) => {
-    const r = await dialog.showSaveDialog(win, { defaultPath: path.basename(String(name || 'file')) });
+  sensitive('file:save', async (name, bytes) => {
+    if(!(bytes instanceof Uint8Array)&&!(bytes instanceof ArrayBuffer))return false;
+    const data=Buffer.from(bytes);if(data.length>100*1024*1024)return false;
+    const r = await dialog.showSaveDialog(win, { defaultPath: path.basename(String(name || 'file').slice(0,240)) });
     if (r.canceled || !r.filePath) return false;
-    await fs.promises.writeFile(r.filePath, Buffer.from(bytes)); return true;
+    // Explicit export is intentionally plaintext at the owner's destination.
+    await fs.promises.writeFile(r.filePath, data); return true;
   });
-  ipcMain.handle('file:open', async (_e, opts) => {
+  sensitive('file:open', async opts => {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: opts?.filters });
     if (r.canceled || !r.filePaths[0]) return null;
     const p = r.filePaths[0]; const st = await fs.promises.stat(p);
-    if (st.size > (opts?.maxBytes || 3 * 1024 * 1024)) return { tooBig: true, name: path.basename(p), size: st.size };
-    return { name: path.basename(p), size: st.size, bytes: await fs.promises.readFile(p) };
+    const limit=Number.isSafeInteger(opts?.maxBytes)?Math.min(100*1024*1024,Math.max(1,opts.maxBytes)):3*1024*1024;
+    if (!st.isFile()||st.size > limit) return { tooBig: true, name: path.basename(p), size: st.size };
+    const bytes=await fs.promises.readFile(p);
+    if(bytes.length>limit)return {tooBig:true,name:path.basename(p),size:bytes.length};
+    return { name: path.basename(p), size: bytes.length, bytes };
   });
-  ipcMain.on('open-external', (_e, url) => { if (/^https?:\/\//i.test(String(url))) shell.openExternal(String(url)); });
+  ipcMain.on('open-external', (e, url) => { try{trusted(e);if (/^https?:\/\//i.test(String(url))) shell.openExternal(String(url));}catch(_){} });
   // ---------- расшифровка голосовых: языковая модель Vosk скачивается один раз и хранится на этом компьютере ----------
   let sttBusy = null;
   ipcMain.handle('stt:reset', () => { try { fs.rmSync(sttFile(), { force: true }); } catch {} return true; }); // повреждённую модель удаляем — при следующей попытке скачается заново
@@ -207,18 +231,30 @@ function setupIpc() {
     return true;
   });
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform, portable: !!process.env.PORTABLE_EXECUTABLE_DIR }));
-  ipcMain.handle('update:check', async () => {
-    try {
-      const r = await net.fetch('https://api.github.com/repos/borizzzru-dot/BAG/releases?per_page=30', { headers: { 'User-Agent': 'BAG-Desktop', Accept: 'application/vnd.github+json' } });
-      if (!r.ok) return null;
-      const list = await r.json();
-      const rel = list.find((x) => /^win-v\d/.test(x.tag_name) && !x.draft);
-      return rel ? { version: rel.tag_name.replace(/^win-v/, ''), url: rel.html_url, notes: String(rel.body || '').slice(0, 600) } : null;
-    } catch { return null; }
+  let updateBusy=false;
+  const portable=()=>!!process.env.PORTABLE_EXECUTABLE_DIR;
+  sensitive('update:check',async()=>{
+    try{return selectRelease(await releases(net.fetch.bind(net)),portable());}catch(_){return null;}
+  });
+  sensitive('update:download',async version=>{
+    if(updateBusy)return {ok:false,message:'Обновление уже скачивается'};
+    updateBusy=true;
+    try{
+      if(typeof version!=='string'||version.length>20)return {ok:false,message:'Некорректная версия'};
+      const found=selectRelease(await releases(net.fetch.bind(net)),portable(),version);
+      if(!found||cmp(found.version,app.getVersion())<=0)return {ok:false,message:'Не удалось подтвердить новую версию и SHA-256'};
+      const target=await dialog.showSaveDialog(win,{title:'Сохранить проверенное обновление BAG',defaultPath:found.name,filters:[{name:'Приложение Windows',extensions:['exe']}]});
+      if(target.canceled||!target.filePath)return {ok:false,message:'Скачивание отменено'};
+      await downloadVerified({fetch:net.fetch.bind(net),asset:found,dest:target.filePath});
+      shell.showItemInFolder(target.filePath);
+      return {ok:true,message:'Файл скачан, размер и SHA-256 проверены. Запустите установщик вручную.'};
+    }catch(_){return {ok:false,message:'Не удалось скачать или подтвердить целостность обновления'};}
+    finally{updateBusy=false;}
   });
 }
 
 app.on('second-instance', showWin);
+app.on('will-quit',()=>{hashSessions?.clear();dataVault?.close();});
 let flushed = false;
 app.on('before-quit', (e) => {
   quitting = true; if (!flushed) mainLog('выход: before-quit');
