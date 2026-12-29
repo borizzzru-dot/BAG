@@ -708,7 +708,7 @@ wss.on('connection', (ws, req) => {
       ws.durableAck = m.durableAck === true;
       ws.deferredFiles = m.deferredFiles === true && ws.durableAck;
       ws.chunkedFiles = !!largeFiles && m.chunkedFiles === true && ws.deferredFiles;
-      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null, durableAck: ws.durableAck, maxFrameBytes: MAX_FRAME, deferredFiles: fileStorageAvailable && ws.deferredFiles, chunkedFiles: ws.chunkedFiles, maxAttachmentBytes: ws.chunkedFiles ? LARGE_MAX : 5 * 1024 * 1024, storyAudience: rec.storyAudience || 'public', storyContacts: rec.storyContacts || [] });
+      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null, durableAck: ws.durableAck, maxFrameBytes: MAX_FRAME, deferredFiles: fileStorageAvailable && ws.deferredFiles, chunkedFiles: ws.chunkedFiles, maxAttachmentBytes: ws.chunkedFiles ? LARGE_MAX : 5 * 1024 * 1024, storyAudience: rec.storyAudience || 'public', storyContacts: rec.storyContacts || [], storyPolicyGuard: true });
       flushPending(ws);
       if (rec.stories) sendStorySnapshot(ws, id); // свои статусы и статистика на всех устройствах
       updatePresence(id);
@@ -978,6 +978,8 @@ wss.on('connection', (ws, req) => {
           saveUsers(); fanoutAudience(ws.id, audience);
           send(ws, { type: 'privacy-ok', storyAudience: users[ws.id].storyAudience, storyContacts: users[ws.id].storyContacts || [],
             storyAudienceUpdate: m.storyAudienceUpdate === true, storyContactsUpdate: m.storyContactsUpdate === true });
+          // Only other authenticated devices of this same account see its ACL.
+          for (const other of conns(ws.id)) if (other !== ws) send(other, { type: 'story-policy', storyAudience: users[ws.id].storyAudience, storyContacts: users[ws.id].storyContacts || [] });
         }
         if (typeof m.storyViews === 'boolean') ws.storyViews = m.storyViews;
         // Explicit hide/show takes effect immediately, never held by grace.
@@ -1007,6 +1009,17 @@ wss.on('connection', (ws, req) => {
       case 'status': {
         // статус (stories) получают те, кто подписан на автора
         if (!str(m.sid, 60) || !FIELD_ID_RE.test(m.sid)) { rejectStatus(ws, m, ws.id, 'bad-frame'); return; }
+        // Optional compare-and-publish for clients advertising a confirmed ACL.
+        // Check atomically before persistence/fanout; old Android packets are unchanged.
+        if (Object.hasOwn(m, 'expectedStoryAudience') || Object.hasOwn(m, 'expectedStoryContacts')) {
+          const audience = users[ws.id].storyAudience || 'public';
+          const contacts = audience === 'contacts' ? [...new Set(users[ws.id].storyContacts || [])].sort() : [];
+          const expected = Array.isArray(m.expectedStoryContacts) && m.expectedStoryContacts.length <= 1000 && m.expectedStoryContacts.every(id=>idOf(id)===id)
+            ? [...new Set(m.expectedStoryContacts.map(idOf).filter(Boolean))].sort() : null;
+          if (m.expectedStoryAudience !== audience || expected === null || expected.length !== contacts.length || expected.some((id,i)=>id!==contacts[i])) {
+            rejectStatus(ws,m,ws.id,'story-policy-changed'); return;
+          }
+        }
         const out = { type: 'status', from: ws.id, sid: m.sid, text: String(m.text || '').slice(0, 500), color: m.color | 0, time: Date.now() };
         if (typeof m.img === 'string' && m.img.length > 100 && m.img.length <= STORY_IMG_MAX) out.img = m.img;   // фото-статус: JPEG в base64
         // репост чужого статуса: кто автор оригинала и когда он был опубликован
