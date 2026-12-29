@@ -17,9 +17,9 @@ before(async () => {
 });
 after(() => { apps.forEach((a) => a.kill()); srv?.kill(); });
 
-async function newApp(n, name, id) {
+async function newApp(n, name, id, extra=[]) {
   const dir = mkdtempSync(join(tmpdir(), 'bagui-'));
-  const a = await launch(9300 + n + Math.floor(Math.random() * 50) * 10, dir);
+  const a = await launch(9300 + n + Math.floor(Math.random() * 50) * 10, dir, extra);
   a.dir = dir;
   apps.push(a);
   await a.until(`!!document.querySelector('.onb')`);
@@ -29,7 +29,7 @@ async function newApp(n, name, id) {
 }
 
 test('регистрация в интерфейсе, чат и обмен сообщениями между двумя окнами', async () => {
-  const a = await newApp(1, 'Алиса', 'ui_alice'), b = await newApp(2, 'Боб', 'ui_bob');
+  const a = await newApp(1, 'Алиса', 'ui_alice',['--bag-pip-test','--bag-focus-test']), b = await newApp(2, 'Боб', 'ui_bob',['--bag-pip-test','--bag-focus-test']);
   // Алиса ищет Боба по ID и пишет
   await a.ev(`(()=>{const s=document.querySelector('.search input');s.value='ui_bob';s.dispatchEvent(new Event('input'));})()`);
   await a.until(`!!document.querySelector('.chat-i')`);
@@ -59,6 +59,42 @@ test('видеозвонок между двумя окнами Electron: сое
   // у обоих пошёл поток видео
   await a.until(`(()=>{const v=document.querySelector('.call video.remote');return v&&v.srcObject&&v.videoWidth>0})()`, 20000);
   await b.until(`(()=>{const v=document.querySelector('.call video.remote');return v&&v.srcObject&&v.videoWidth>0})()`, 20000);
+  assert.equal(await a.ev(`__bag.calls.s.dualVideo&&__bag.calls.s.enc&&__bag.calls.s.peerCamOn`),true);
+  assert.equal(await b.ev(`__bag.calls.s.dualVideo&&__bag.calls.s.enc&&__bag.calls.s.peerCamOn`),true);
+  await a.ev(`window.__cameraSender=__bag.calls.cameraTx.sender;window.__cameraTrack=__cameraSender.track;`);
+  // The actual native fullscreen transition fills the monitor, with all call tiles hidden.
+  const oldFocusWindow=await a.ev(`native.callFocusState()`);
+  await rclick(a,'.call video.remote');
+  await a.until(`native.callFocusState().then(s=>s.fullscreen&&s.engaged&&document.querySelector('.call.focus-video')&&Math.abs(s.bounds.width-screen.width)<=2&&Math.abs(s.bounds.height-screen.height)<=2)`,15000);
+  assert.equal(await a.ev(`(()=>{const c=document.querySelector('.call');return ['.ctl','.top','.pip','.self-pip','.share-badge'].every(q=>getComputedStyle(c.querySelector(q)).display==='none')&&c.dataset.mainRole==='camera'&&Math.round(c.getBoundingClientRect().top)===0&&Math.round(c.getBoundingClientRect().bottom)===innerHeight})()`),true);
+  assert.equal(await a.ev(`__bag.calls.cam.enabled&&__bag.calls.cameraTx.sender.track===__cameraTrack`),true);
+  await rclick(a,'.call video.remote');
+  await a.until(`native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring&&!document.querySelector('.call.focus-video'))`,15000);
+  assert.deepEqual((await a.ev(`native.callFocusState()`)).bounds,oldFocusWindow.bounds);
+  await rclick(a,'.call video.remote');await a.until(`native.callFocusState().then(s=>s.fullscreen&&s.engaged)`);
+  for(const type of ['keyDown','keyUp'])await a.cdp('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
+  await a.until(`native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring)`);
+  assert.deepEqual((await a.ev(`native.callFocusState()`)).bounds,oldFocusWindow.bounds);
+  // Настоящее сворачивание BrowserWindow: видео собеседника переиспользуется без второй аудиодорожки.
+  try{
+  await a.ev(`window.__callPc=__bag.calls.pc;window.__audioCount=document.querySelectorAll('audio').length;native.minimizeCallWindow()`);
+  await a.until(`native.callWindowState().then(s=>s.enabled&&s.hidden)`,15000);
+  await a.until(`native.callPipState().then(s=>s.open&&s.visible&&s.top)`,15000);
+  const pip=await a.ev(`native.callPipState()`);
+  assert.equal(pip.top,true);assert.ok(pip.bounds.width>=220&&pip.bounds.height>=132);
+  await a.until(`(()=>{const w=window.open('','bag-cam-auto');const v=w?.document.querySelector('video');return v?.videoWidth>0&&v.muted&&v.srcObject.getTracks().length===1&&v.srcObject.getVideoTracks()[0].id===__bag.calls.remote.getVideoTracks()[0].id&&!w.document.querySelector('button,audio')})()`,15000);
+  assert.equal(await a.ev(`__bag.calls.pc===__callPc&&document.querySelectorAll('audio').length===__audioCount`),true);
+  await a.ev(`native.moveCallPip(${pip.bounds.x-50},${pip.bounds.y-40})`);
+  await a.until(`native.callPipState().then(s=>s.open&&(s.bounds.x!==${pip.bounds.x}||s.bounds.y!==${pip.bounds.y}))`);
+  await a.ev(`native.show()`);
+  await a.until(`native.callPipState().then(s=>!s.open)`);
+  await a.until(`document.querySelector('.call video.remote').videoWidth>0&&__bag.calls.pc===__callPc`);
+  }catch(error){
+    console.log('PiP fixture state',await a.ev(`Promise.all([native.callWindowState(),native.callPipState()])`).catch(()=>null));
+    await a.ev(`native.show();__bag.calls.hangUp()`).catch(()=>{});
+    await b.until(`!document.querySelector('.call')`,10000).catch(()=>{});
+    throw error;
+  }
   // выключение микрофона
   await a.ev(`document.querySelector('.call .cbtn[title="Микрофон"]').click()`);
   await a.until(`document.querySelector('.call .cbtn[title="Микрофон"]').classList.contains('off')`);
@@ -81,10 +117,115 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.ev(`[...document.querySelectorAll('.dlg .btn.primary')].pop().click()`);
   await a.until(`/Вы показываете экран/.test(document.querySelector('.call .share-badge')?.textContent||'') && getComputedStyle(document.querySelector('.call .share-badge')).display!=='none'`, 20000);
   await b.until(`document.querySelector('.call.sharing-view')`, 15000);
+  assert.equal(await a.ev(`document.querySelector('.call video.remote').srcObject===null`),true,'кадр собеседника не должен попасть в захват своего экрана');
+  // Both real peer video feeds arrive through the same encrypted call, neither is the local preview.
+  await b.until(`(()=>{const c=document.querySelector('.call'),big=c.querySelector('video.remote'),small=c.querySelector('.pip video');return c.dataset.mainRole==='screen'&&c.dataset.secondaryRole==='camera'&&big.videoWidth>0&&small.videoWidth>0&&big.srcObject.getVideoTracks()[0].id!==small.srcObject.getVideoTracks()[0].id&&__bag.calls.remoteVideoRole(big.srcObject.getVideoTracks()[0])==='screen'&&__bag.calls.remoteVideoRole(small.srcObject.getVideoTracks()[0])==='camera';})()`,20000);
+  assert.equal(await a.ev(`__bag.calls.cameraTx.sender===__cameraSender&&__cameraSender.track===__cameraTrack&&__bag.calls.shareTx.sender.track!==__cameraTrack&&__cameraTrack.enabled`),true);
+  assert.equal(await b.ev(`document.querySelector('.call .feed-label').textContent+'|'+document.querySelector('.call .pip .lbl').textContent`),'Экран собеседника|Камера собеседника');
+  await rclick(b,'.call .pip');
+  await b.until(`document.querySelector('.call').dataset.mainRole==='camera'&&document.querySelector('.call').dataset.secondaryRole==='screen'`);
+  assert.equal(await b.ev(`document.querySelector('.call .feed-label').textContent+'|'+document.querySelector('.call .pip .lbl').textContent`),'Камера собеседника|Экран собеседника');
+  await rclick(b,'.call .pip');
+  await b.until(`document.querySelector('.call').dataset.mainRole==='screen'`);
+  // Immersive screen mode keeps the two remote feeds plus an optional, separately closeable self preview.
+  const beforePeerFull=await b.ev(`native.callFocusState()`);
+  await rclick(b,'.call video.remote');
+  await b.until(`native.callFocusState().then(s=>s.fullscreen&&s.engaged&&document.querySelector('.call.focus-video')?.dataset.mainRole==='screen'&&document.querySelector('.call').dataset.secondaryRole==='camera'&&getComputedStyle(document.querySelector('.call .self-pip')).display!=='none'&&document.querySelector('.call .self-pip video').videoWidth>0)`,15000);
+  assert.equal(await b.ev(`getComputedStyle(document.querySelector('.call .ctl')).display==='none'&&getComputedStyle(document.querySelector('.call .top')).display==='none'&&getComputedStyle(document.querySelector('.call .pip')).display!=='none'`),true);
+  await rclick(b,'.call .pip');
+  await b.until(`document.querySelector('.call.focus-video')?.dataset.mainRole==='camera'&&document.querySelector('.call').dataset.secondaryRole==='screen'`);
+  assert.equal(await b.ev(`native.callFocusState().then(s=>s.fullscreen&&s.engaged)`),true);
+  await rclick(b,'.call .self-pip .self-close');
+  await b.until(`getComputedStyle(document.querySelector('.call .self-pip')).display==='none'`);
+  assert.equal(await b.ev(`__bag.calls.s.camOn&&__bag.calls.cam.enabled&&__bag.calls.cameraTx.sender.track===__bag.calls.cam&&native.callFocusState().then(s=>s.engaged)`),true);
+  await b.ev(`document.querySelector('.call video.remote').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:250,clientY:250}))`);
+  await b.until(`[...document.querySelectorAll('.cm button')].some(x=>x.textContent.includes('Показать моё видео'))`);
+  await b.ev(`[...document.querySelectorAll('.cm button')].find(x=>x.textContent.includes('Показать моё видео')).click()`);
+  await b.until(`getComputedStyle(document.querySelector('.call .self-pip')).display!=='none'`);
+  await rclick(b,'.call .pip');
+  await b.until(`document.querySelector('.call.focus-video')?.dataset.mainRole==='screen'`);
+  await rclick(b,'.call video.remote');
+  await b.until(`native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring&&!document.querySelector('.call.focus-video'))`);
+  assert.deepEqual((await b.ev(`native.callFocusState()`)).bounds,beforePeerFull.bounds);
+  // The receiver's native floating window follows the remote camera, never the shared screen.
+  await b.ev(`native.minimizeCallWindow()`);
+  await b.until(`native.callPipState().then(s=>s.open&&s.visible&&s.top)`,15000);
+  await b.until(`(()=>{const w=window.open('','bag-cam-auto');const v=w?.document.querySelector('video');return v?.videoWidth>0&&__bag.calls.remoteVideoRole(__bag.calls.remote.getVideoTracks().find(t=>t.id===v.srcObject.getVideoTracks()[0].id))==='camera'})()`,15000);
+  await b.ev(`native.show()`);await b.until(`native.callPipState().then(s=>!s.open)`);
+  // Camera toggle while sharing sends no replacement of the screen or microphone track.
+  await a.ev(`window.__screenTrack=__bag.calls.shareTx.sender.track;document.querySelector('.call .cbtn[title="Камера"]').click()`);
+  await b.until(`!__bag.calls.s.peerCamOn&&document.querySelector('.call').dataset.mainRole==='screen'&&document.querySelector('.call').dataset.secondaryRole===''`);
+  assert.equal(await a.ev(`__bag.calls.s.sharing&&__bag.calls.shareTx.sender.track===__screenTrack&&!__cameraTrack.enabled&&__bag.calls.mic.enabled===false`),true);
+  await a.ev(`document.querySelector('.call .cbtn[title="Камера"]').click()`);
+  await b.until(`__bag.calls.s.peerCamOn&&document.querySelector('.call').dataset.mainRole==='screen'&&document.querySelector('.call').dataset.secondaryRole==='camera'`);
+  assert.equal(await a.ev(`__bag.calls.s.enc&&__bag.calls.xStats().enc>0`),true);
+  assert.equal(await b.ev(`__bag.calls.s.enc&&__bag.calls.xStats().dec>0`),true);
+
   await a.ev(`(document.querySelector('.call .cbtn[title="Ещё"]').click(), document.querySelector('.moremenu .mi[title="Остановить показ экрана"]').click())`);
   await b.until(`!document.querySelector('.call.sharing-view')`, 15000);
-  await a.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
-  await a.until(`!document.querySelector('.call')`); await b.until(`!document.querySelector('.call')`, 10000);
+  await a.until(`document.querySelector('.call video.remote').srcObject===__bag.calls.remoteVideoStream('camera')&&__bag.calls.shareTx.sender.track===null&&__cameraSender.track===__cameraTrack`);
+  // Синтетический звук вместо недоступного Linux WASAPI: настоящий WebAudio, WebRTC, E2EE и интерфейс выбора экрана.
+  await a.ev(`(()=>{const c=__bag.calls, env=c.env, oldNative=env.native, oldMedia=env.mediaDevices;
+    window.__shareOriginal={oldNative,oldMedia};
+    const ac=new AudioContext(), osc=ac.createOscillator(), dst=ac.createMediaStreamDestination();
+    osc.frequency.value=880; osc.connect(dst); osc.start(); ac.resume(); window.__shareTone={ac,osc};
+    env.native={...oldNative, chooseScreen:async(id)=>{await oldNative.chooseScreen(id,false);return {audioAllowed:true,excluded:true};}};
+    env.mediaDevices={getDisplayMedia:async(constraints)=>{const video=await oldMedia.getDisplayMedia({video:constraints.video,audio:false});const t=dst.stream.getAudioTracks()[0];t.getSettings=()=>({restrictOwnAudio:true});return new MediaStream([...video.getVideoTracks(),t]);}};
+  })()`);
+  await a.ev(`document.querySelector('.call .cbtn[title="Ещё"]').click();document.querySelector('.moremenu .mi[title="Показать экран"]').click()`);
+  await a.until(`!!document.querySelector('.shot')`);
+  await a.ev(`[...document.querySelectorAll('.dlg .btn.primary')].pop().click()`);
+  await a.until(`__bag.calls.s.shareAudio && !document.querySelector('.share-badge input').disabled`, 20000);
+  await b.until(`__bag.calls.remote.getAudioTracks().some(t=>__bag.calls.remoteAudioRole(t)==='sys' && !t.muted)`,20000);
+  await b.ev(`(()=>{const c=__bag.calls,t=c.remote.getAudioTracks().find(t=>c.remoteAudioRole(t)==='sys'),ac=new AudioContext(),n=ac.createAnalyser();ac.createMediaStreamSource(new MediaStream([t])).connect(n);ac.resume();window.__shareMeter={ac,n};window.__shareRms=()=>{const x=new Float32Array(n.fftSize);n.getFloatTimeDomainData(x);return Math.sqrt(x.reduce((s,v)=>s+v*v,0)/x.length)}})()`);
+  await b.until(`__shareRms()>0.05`,20000);
+  await b.until(`document.querySelector('.call').dataset.mainRole==='screen'&&document.querySelector('.call').dataset.secondaryRole==='camera'`);
+  await a.ev(`(()=>{const r=document.querySelector('.share-badge input');r.value=0;r.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  await b.until(`__shareRms()<0.005`,15000);
+  assert.equal(await a.ev(`__bag.calls.mic.enabled`),false);
+  await a.ev(`(()=>{const r=document.querySelector('.share-badge input');r.value=100;r.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  await b.until(`__shareRms()>0.05`,15000);
+  await a.ev(`(document.querySelector('.call .cbtn[title="Ещё"]').click(), document.querySelector('.moremenu .mi[title="Остановить показ экрана"]').click())`);
+  await a.until(`!__bag.calls.s.sharing && !__bag.calls.sysAudio && !__bag.calls.sysSender.track`);
+  await b.until(`!document.querySelector('.call.sharing-view')`);
+  await a.ev(`__shareTone.osc.stop();__shareTone.ac.close();__bag.calls.env.native=__shareOriginal.oldNative;__bag.calls.env.mediaDevices=__shareOriginal.oldMedia;`);
+  await b.ev(`__shareMeter.ac.close()`);
+  // Windows 10 with two distinct endpoints, simulated OS only: real screen capture, media tracks and call UI.
+  // The fake explicit sink routes into a WebAudio destination (no real speaker / no fake claim of native WASAPI coverage).
+  await a.ev(`(()=>{const c=__bag.calls,oldNative=__bag.native,oldEnvNative=c.env.native,oldMedia=c.env.mediaDevices,OldAC=window.AudioContext,md=navigator.mediaDevices,enumerate=md.enumerateDevices;
+    const ac=new OldAC(),osc=ac.createOscillator(),dst=ac.createMediaStreamDestination();osc.frequency.value=660;osc.connect(dst);osc.start();ac.resume();
+    const t=dst.stream.getAudioTracks()[0];t.getSettings=()=>({restrictOwnAudio:false});
+    const devices=[{deviceId:'default',groupId:'speakers',label:'Default speakers'},{deviceId:'real-speakers',groupId:'speakers',label:'Speakers'},{deviceId:'real-headphones',groupId:'headphones',label:'USB Headphones'}].map(x=>({...x,kind:'audiooutput'}));
+    class SimSink extends EventTarget { constructor(opts){super();this.ac=new OldAC();this.destination=this.ac.createMediaStreamDestination();this.sinkId=opts.sinkId;}get state(){return this.ac.state;} async setSinkId(id){this.sinkId=id;}resume(){return this.ac.resume();}close(){return this.ac.close();}createMediaStreamSource(st){return this.ac.createMediaStreamSource(st);}createGain(){return this.ac.createGain();} }
+    window.__win10={oldNative,oldEnvNative,oldMedia,OldAC,enumerate,ac,osc,t,verified:false};
+    window.AudioContext=SimSink;md.enumerateDevices=async()=>devices;
+    __bag.native={...oldNative,screenAudioCapability:async()=>({mode:'endpoint'})};
+    c.env.native={...oldEnvNative,screenAudioCapability:async()=>({mode:'endpoint'}),chooseScreen:async(id,audio,verified)=>{window.__win10.verified=verified;await oldEnvNative.chooseScreen(id,false);return {audioAllowed:!!verified,endpoint:!!verified};}};
+    c.env.mediaDevices={getDisplayMedia:async(constraints)=>{window.__win10.constraints=constraints;const video=await oldMedia.getDisplayMedia({video:constraints.video,audio:false});return new MediaStream([...video.getVideoTracks(),t]);}};
+  })()`);
+  await a.ev(`document.querySelector('.call .cbtn[title="Ещё"]').click();document.querySelector('.moremenu .mi[title="Показать экран"]').click()`);
+  await a.until(`!!document.querySelector('.dlg select[aria-label="Устройство для голоса собеседника"]')`);
+  assert.equal(await a.ev(`[...document.querySelector('.dlg select[aria-label="Устройство для голоса собеседника"]').options].map(o=>o.value).join('|')`),'|real-headphones');
+  await a.ev(`(()=>{const sel=document.querySelector('.dlg select[aria-label="Устройство для голоса собеседника"]');sel.value='real-headphones';sel.dispatchEvent(new Event('change',{bubbles:true}));[...document.querySelectorAll('.dlg .btn.primary')].pop().click();})()`);
+  await a.until(`__bag.calls.s.shareAudio&&__bag.calls.screenAudioRoute&&__win10.verified&&__win10.constraints.audio.restrictOwnAudio===false`,20000);
+  assert.equal(await a.ev(`[...document.querySelectorAll('audio')].every(x=>x.muted&&x.paused)&&__bag.calls.mic.enabled===false`),true);
+  await b.until(`__bag.calls.remote.getAudioTracks().some(t=>__bag.calls.remoteAudioRole(t)==='sys'&&!t.muted)`,20000);
+  await b.ev(`(()=>{const c=__bag.calls,t=c.remote.getAudioTracks().find(t=>c.remoteAudioRole(t)==='sys'),ac=new AudioContext(),n=ac.createAnalyser();ac.createMediaStreamSource(new MediaStream([t])).connect(n);ac.resume();window.__shareMeter={ac,n};window.__shareRms=()=>{const x=new Float32Array(n.fftSize);n.getFloatTimeDomainData(x);return Math.sqrt(x.reduce((s,v)=>s+v*v,0)/x.length)}})()`);
+  await b.until(`__shareRms()>0.05`,20000);
+  await a.ev(`navigator.mediaDevices.dispatchEvent(new Event('devicechange'))`);
+  await a.until(`__bag.calls.s.sharing&&!__bag.calls.s.shareAudio&&!__bag.calls.screenAudioRoute&&__win10.t.readyState==='ended'&&[...document.querySelectorAll('audio')].every(x=>!x.muted)`,10000);
+  await b.until(`__shareRms()<0.005`,15000);
+  await a.ev(`(document.querySelector('.call .cbtn[title="Ещё"]').click(),document.querySelector('.moremenu .mi[title="Остановить показ экрана"]').click())`);
+  await a.until(`!__bag.calls.s.sharing`);
+  await a.ev(`(()=>{const t=__win10,c=__bag.calls;t.osc.stop();t.ac.close();__bag.native=t.oldNative;c.env.native=t.oldEnvNative;c.env.mediaDevices=t.oldMedia;window.AudioContext=t.OldAC;navigator.mediaDevices.enumerateDevices=t.enumerate;})()`);
+  await b.ev(`__shareMeter.ac.close()`);
+  const beforeHangup=await a.ev(`native.callFocusState()`);
+  await rclick(a,'.call video.remote');await a.until(`native.callFocusState().then(s=>s.fullscreen&&s.engaged)`);
+  await b.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
+  await a.until(`!document.querySelector('.call')&&native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring)`);
+  await b.until(`!document.querySelector('.call')`,10000);
+  assert.deepEqual((await a.ev(`native.callFocusState()`)).bounds,beforeHangup.bounds);
+
 });
 
 // настоящий щелчок мыши по центру элемента (программный .click() обходит mousedown и скрывает ошибки меню)
@@ -673,4 +814,35 @@ test('BAG glass appearance at 100/125/150/200%: keyboard, narrow layout, no clip
  await a.cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-transparency',value:'reduce'},{name:'prefers-reduced-motion',value:'reduce'}]});await sleep(200);
  if(await a.ev(`matchMedia('(prefers-reduced-transparency: reduce)').matches`))assert.equal(await a.ev(`__bag.glassAppearance.accessible&&__bag.glassAppearance.colors.chrome===1`),true);
  await a.cdp('Emulation.setEmulatedMedia',{features:[]});
+});
+
+test('Обновления: реальное меню О программе, загрузка, отмена, явное подтверждение и сохранение данных', async()=>{
+ const a=await newApp(99,'Updater','ui_updater');
+ // Test-only synthetic native boundary, not a production update flag or real executable.
+ await a.ev(`(()=>{window.__updateFixture={calls:[],listener:null,resolve:null,active:false};const f=__updateFixture;
+ const ctx=window.__bag;ctx.native={...ctx.native,info:async()=>({version:'0.6.1',electron:'fixture',chrome:'fixture'}),checkUpdate:async()=>({version:'0.6.2',size:2048}),onUpdateProgress:fn=>(f.listener=fn,()=>{f.listener=null;}),downloadUpdate:v=>{f.calls.push('download:'+v);return new Promise(resolve=>f.resolve=resolve)},cancelUpdate:async()=>{f.calls.push('cancel');f.resolve({ok:false,message:'Скачивание отменено'});},launchUpdate:async v=>{f.calls.push('launch:'+v);return {ok:true,message:'Окно установки открыто.'};}};const prepare=ctx.prepareUpdate;ctx.prepareUpdate=async()=>{f.calls.push('save');return prepare();};})()`);
+ await rclick(a,'.side-h .ibtn[title="Настройки"]');
+ await a.until(`!!document.querySelector('.ov nav button[data-t="about"]')`);
+ await rclick(a,'.ov nav button[data-t="about"]');
+ const section='section[aria-label="Обновления BAG"]';
+ await a.until(`!!document.querySelector('${section}')`);
+ const button=async text=>{const sel=await a.ev(`(()=>{const b=[...document.querySelectorAll('${section} button')].find(x=>x.textContent===${JSON.stringify(text)});if(!b)return null;b.dataset.updateTest='yes';return '[data-update-test="yes"]';})()`);assert(sel);await rclick(a,sel);await a.ev(`document.querySelector('[data-update-test="yes"]')?.removeAttribute('data-update-test')`);};
+ await button('Проверить обновления');await a.until(`document.querySelector('${section}').textContent.includes('0.6.2')`);
+ await button('Скачать обновление');await a.until('typeof __updateFixture.resolve==="function"');
+ await a.ev(`__updateFixture.listener({state:'downloading',received:1024,total:2048})`);
+ await a.until(`document.querySelector('${section} progress').value===50`);
+ await button('Отменить скачивание');await a.until(`document.querySelector('${section}').textContent.includes('Скачивание отменено')`);
+ await button('Скачать обновление');await a.until(`__updateFixture.calls.filter(v=>v.startsWith('download')).length===2`);
+ await a.ev(`__updateFixture.resolve({ok:true,ready:true,message:'Файл проверен'})`);
+ await a.until(`document.querySelector('${section}').textContent.includes('Установить обновление')`);
+ assert.equal(await a.ev(`__updateFixture.calls.some(x=>x.startsWith('launch:'))`),false);
+ // The native confirmation belongs to the main process (synthetic boundary
+ // returns a cancellation first). No launch happens merely on download.
+ await a.ev(`__bag.native.launchUpdate=async v=>{__updateFixture.calls.push('confirm:'+v);return {ok:false,message:'Установка отменена'};}`);
+ await button('Установить обновление');await a.until(`document.querySelector('${section}').textContent.includes('Установка отменена')`);
+ assert.equal(await a.ev(`__updateFixture.calls.some(x=>x.startsWith('launch:'))`),false);
+ await a.ev(`__bag.native.launchUpdate=async v=>{__updateFixture.calls.push('launch:'+v);return {ok:true,message:'Окно установки открыто.'};}`);
+ await button('Установить обновление');
+ await a.until(`__updateFixture.calls.includes('launch:0.6.2')`);
+ assert.deepEqual(await a.ev('__updateFixture.calls.slice(-2)'),['save','launch:0.6.2']);
 });

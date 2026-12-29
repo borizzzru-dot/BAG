@@ -1,7 +1,7 @@
 {
   "name": "bag-desktop",
   "productName": "BAG",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "BAG — мессенджер для Windows: чаты, звонки и показ экрана; один аккаунт с Android",
   "main": "main.js",
   "type": "commonjs",
@@ -10,10 +10,10 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-concurrency=1 test/call-policy.test.js test/crypto.test.js test/data-vault.test.js test/delivery.test.js test/group.test.js test/groupchat.test.js test/integration.test.js test/klipy-media.test.js test/media-policy.test.js test/richchat.test.js test/search.test.js test/share-audio.test.js test/social.test.js test/sttmodel.test.cjs test/themes.test.js test/vault.test.js test/verified-update.test.js test/video-orientation.test.js test/xenc.test.js",
-    "test:ui": "node --test --test-concurrency=1 test/ui.test.js test/klipy-media-ui.test.js test/media-ui.test.js test/social-ui.test.js test/storage-ui.test.js",
+    "test": "node --test --test-concurrency=1 test/call-policy.test.js test/crypto.test.js test/data-vault.test.js test/delivery.test.js test/group.test.js test/groupchat.test.js test/integration.test.js test/klipy-media.test.js test/media-policy.test.js test/richchat.test.js test/search.test.js test/share-audio.test.js test/social.test.js test/sttmodel.test.cjs test/themes.test.js test/titlebar.test.js test/vault.test.js test/verified-update.test.js test/video-orientation.test.js test/xenc.test.js",
+    "test:ui": "node --test --test-concurrency=1 test/ui.test.js test/klipy-media-ui.test.js test/media-ui.test.js test/social-ui.test.js test/storage-ui.test.js test/titlebar-ui.test.js",
     "dist": "electron-builder --win nsis portable --x64 --publish never",
-    "test:windows": "node --test --test-concurrency=1 test/call-policy.test.js test/crypto.test.js test/data-vault.test.js test/group.test.js test/klipy-media.test.js test/media-policy.test.js test/richchat.test.js test/search.test.js test/share-audio.test.js test/sttmodel.test.cjs test/themes.test.js test/vault.test.js test/verified-update.test.js test/video-orientation.test.js test/xenc.test.js"
+    "test:windows": "node --test --test-concurrency=1 test/call-policy.test.js test/crypto.test.js test/data-vault.test.js test/group.test.js test/klipy-media.test.js test/media-policy.test.js test/richchat.test.js test/search.test.js test/share-audio.test.js test/sttmodel.test.cjs test/themes.test.js test/titlebar.test.js test/titlebar-win.test.js test/vault.test.js test/verified-update.test.js test/video-orientation.test.js test/xenc.test.js"
   },
   "devDependencies": {
     "electron": "^45.8.2",

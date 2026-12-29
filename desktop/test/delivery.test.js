@@ -5,7 +5,7 @@ import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { register,linkJoin,BagClient } from '../src/core/client.js';
+import { register,linkJoin,BagClient,emptyState } from '../src/core/client.js';
 import * as F from '../src/core/attachment-wire.js';
 import * as C from '../src/core/crypto.js';
 const PORT=20000+Math.floor(Math.random()*1000),url='ws://127.0.0.1:'+PORT;
@@ -134,4 +134,118 @@ test('durable group status is accepted by all intended recipients, not delivered
  assert.deepEqual([...m.acceptedBy].sort(),['grp_bb','grp_cc']);assert.notEqual(m.status,'delivered');
  const c2=start(c.durable.snapshot,c.io);await until(()=>c2.c.state.messages[gid]?.some(x=>x.id===m.id));await until(()=>m.status==='delivered');
  assert.deepEqual([...m.receivedBy].sort(),['grp_bb','grp_cc']);
+});
+
+// Offline multi-device replay: Android-shaped encrypted fixtures and bounded ACK window.
+async function historyAccount(id='sync_owner'){
+  const pair=await C.generateKeyPair(), state=emptyState();
+  state.serverUrl='ws://127.0.0.1:1';state.profile={id,name:id,token:crypto.randomUUID(),...pair};
+  return state;
+}
+async function historySync(state,n,opts={}){
+  const id='s-'+n,mid='mid-'+n,me=state.profile.id,key=await C.sharedKey(state.profile.priv,state.profile.pub);
+  const body={k:'msg',peer:'sync_peer',mid,text:'Android '+n,ts:1000+n,...opts};
+  return {type:'sync',id,from:me,to:me,deliveryId:'d-'+n,enc:await C.sealText(key,`sync|${me}|${me}|${id}`,JSON.stringify(body))};
+}
+function historyTransport(packets,committed){
+  const acks=[],other=[],sockets=[];let queue=packets.slice(),pending=new Map(),violation=null;
+  class Socket{
+    constructor(){this.readyState=1;this.bufferedAmount=0;sockets.push(this);queueMicrotask(()=>this.onopen?.());}
+    recv(m){if(this.readyState===1)this.onmessage?.({data:JSON.stringify(m)});}
+    fill(){while(this.readyState===1&&pending.size<4&&queue.length){let m=queue.shift();pending.set(m.deliveryId,m);this.recv(m);}}
+    send(raw){
+      const m=JSON.parse(raw);
+      if(m.type==='hello'){queueMicrotask(()=>{this.recv({type:'hello-ok',durableAck:true});this.fill()});return;}
+      if(m.type==='delivery-ack'){
+        if(!committed(m.deliveryId))violation='ACK before commit: '+m.deliveryId;
+        acks.push(m.deliveryId);pending.delete(m.deliveryId);this.fill();
+      }else other.push(m);
+    }
+    close(){if(this.readyState===3)return;this.readyState=3;queue=[...pending.values(),...queue];pending.clear();this.onclose?.({code:1006});}
+  }
+  return {Socket,acks,other,sockets,get violation(){return violation},get remaining(){return pending.size+queue.length;}};
+}
+test('own Android history catches up in bounded durable batches without notifications, duplicates or wrong time',async()=>{
+  const state=await historyAccount(), packets=[];
+  for(let i=0;i<24;i++)packets.push(await historySync(state,i));
+  let snapshot=structuredClone(state),saves=0,notifications=0;
+  const t=historyTransport(packets,id=>snapshot.deliverySeen?.some(x=>x.startsWith(id+':')));
+  const c=new BagClient({state,WS:t.Socket,persistState:async s=>{saves++;await sleep(24);snapshot=structuredClone(s);return true;}});
+  c.on('message',()=>notifications++);const began=Date.now();c.start();
+  try{
+    await until(()=>t.acks.length===packets.length);
+    assert.equal(t.violation,null);assert.equal(t.remaining,0);
+    assert.equal(snapshot.messages.sync_peer.length,24);
+    assert.deepEqual(snapshot.messages.sync_peer.map(x=>x.time),Array.from({length:24},(_,i)=>1000+i));
+    assert.ok(snapshot.messages.sync_peer.every(x=>x.fromMe));assert.equal(snapshot.chats.sync_peer.unread,0);assert.equal(notifications,0);
+    console.log('sync 24 frames: strict writes='+saves+', ms='+ (Date.now()-began));
+    assert.ok(saves<=8,'24 history frames should use ~6 strict transactions plus initial save; actual '+saves);
+    const replay=packets[0];t.sockets.at(-1).recv(replay);
+    await until(()=>t.acks.length===25);
+    assert.equal(snapshot.messages.sync_peer.length,24);assert.equal(notifications,0);
+  }finally{c.stop();}
+});
+test('failed batch persistence leaves server envelopes unacknowledged and reconnect replay durable',async()=>{
+  const state=await historyAccount('sync_fail'),packets=await Promise.all([0,1,2,3].map(n=>historySync(state,n)));
+  let snapshot=structuredClone(state),fail=true,failCount=0;
+  const t=historyTransport(packets,id=>snapshot.deliverySeen?.some(x=>x.startsWith(id+':')));
+  const c=new BagClient({state,WS:t.Socket,persistState:async s=>{
+    // Ignore hello-triggered empty save. Fail only after actual changes.
+    if(fail&&s.deliverySeen?.length){failCount++;return false;}
+    snapshot=structuredClone(s);return true;
+  }});
+  c.start();
+  try{
+    await until(()=>failCount>0);
+    assert.equal(t.acks.length,0);assert.equal(t.remaining,4);
+    fail=false;
+    await until(()=>t.acks.length===4);
+    assert.equal(t.violation,null);assert.equal(snapshot.messages.sync_peer.length,4);
+  }finally{c.stop();}
+});
+test('mixed valid history / tampered cryptographic envelope / live incoming: no false ACK or own notification',async()=>{
+  const state=await historyAccount('sync_mixed'),peer=await historyAccount('sync_peer'),key=await C.sharedKey(peer.profile.priv,state.profile.pub);
+  state.contacts.push({id:peer.profile.id,name:'Peer',pub:peer.profile.pub});
+  const bad=await historySync(state,1);bad.enc='forged';
+  const live={type:'msg',from:peer.profile.id,to:state.profile.id,id:'live-1',deliveryId:'live-d',ts:9000,enc:await C.sealText(key,`msg|${peer.profile.id}|${state.profile.id}|live-1`,JSON.stringify({text:'hello',name:'Peer'}))};
+  const packets=[await historySync(state,0),bad,live,await historySync(state,2)];
+  let snapshot=structuredClone(state),notifications=0;
+  const t=historyTransport(packets,id=>snapshot.deliverySeen?.some(x=>x.startsWith(id+':')));
+  const c=new BagClient({state,WS:t.Socket,persistState:async s=>{snapshot=structuredClone(s);return true;}});
+  c.on('message',()=>notifications++);c.start();
+  try{
+    await until(()=>t.acks.length===3);
+    assert.equal(t.violation,null);assert.ok(!t.acks.includes(bad.deliveryId));assert.equal(t.remaining,1);
+    assert.equal(snapshot.messages.sync_peer.length,3);assert.equal(snapshot.chats.sync_peer.unread,1);assert.equal(notifications,1);
+    assert.ok(t.other.some(x=>x.type==='ack'&&x.id==='live-1'));assert.ok(!t.other.some(x=>x.type==='ack'&&x.id.startsWith('s-')));
+  }finally{c.stop();}
+});
+
+
+test('actual server offline linked Windows history replays Android sync quietly with durable ACK and no duplicate',async()=>{
+  const a=await mk('hist_owner'),code=await a.c.createLinkCode();
+  const linkedState=await linkJoin({url,code,device:'Windows-history-test'});
+  const count=24, original=Array.from({length:count},(_,i)=>1000+i);
+  // Android wire sync envelope: copies only to existing linked devices;
+  // no direct-message recipient or history injection beyond this test socket.
+  for(let i=0;i<count;i++){
+    const packet=await historySync(a.c.state,i);
+    const {deliveryId,from,...send}=packet;
+    assert.equal(a.c.send(send),true);
+  }
+  // Server accepts persisted self-sync queue before linked device connects.
+  // A protocol lookup over the same socket acts as an ordering barrier.
+  assert.ok((await a.c.lookup('hist_owner')).found);
+  let snapshot=structuredClone(linkedState),saves=0,notifications=0;
+  const w=new BagClient({state:linkedState,persistState:async s=>{saves++;await sleep(24);snapshot=structuredClone(s);return true;}});
+  clients.push(w);w.on('message',()=>notifications++);w.start();
+  await until(()=>snapshot.messages.sync_peer?.length===count);
+  await sleep(500);
+  assert.equal(snapshot.chats.sync_peer.unread,0);assert.equal(notifications,0);
+  assert.deepEqual(snapshot.messages.sync_peer.map(x=>x.time),original);
+  assert.ok(snapshot.messages.sync_peer.every(x=>x.fromMe));
+  assert.ok(saves<=count/2+3,'actual server did not batch writes: '+saves);
+  let offline=false;const off=w.on('conn',v=>{if(v==='offline')offline=true;});
+  w.reconnect();await until(()=>offline&&w.conn==='online');off();await sleep(500);
+  assert.equal(snapshot.messages.sync_peer.length,count);assert.equal(notifications,0);
 });

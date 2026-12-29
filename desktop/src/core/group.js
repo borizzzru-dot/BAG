@@ -3,6 +3,7 @@
 //  call-offer {gid, g:'inv', members, video}  — приглашение (без SDP);  call-sdp {gid, g:'join'} — «я вошёл»;
 //  call-sdp {gid, g:'sdp', d:{type,sdp}, xk?, xa?};  ice {gid, ...};  call-sdp {gid, g:'add', who};  call-end / call-reject {gid}.
 // Идеальное согласование (perfect negotiation): вежливая сторона — с большим id. Первым предлагает SDP тот, кто уже в комнате.
+import { LiveAudioRoute } from './audio-route.js';
 import { Emitter } from './client.js';
 import { callIceServers,browserNetworkBudget,videoBudget,availableOutgoing,tuneRtpSender } from './call-policy.js';
 import * as X from './xenc.js';
@@ -19,6 +20,9 @@ export class GroupCall extends Emitter {
     this.c = client; this.getPrefs = getPrefs; this.calls = calls; this.env = env;
     this.g = null; this.legs = new Map(); this.mic = null; this.cam = null; this.screen = null; this.timers = {};
     this.local = new MediaStream();
+    this.audioRoute=new LiveAudioRoute({mediaDevices:env.mediaDevices,getPrefs,getTrack:()=>this.mic,
+      replaceMic:(id,valid)=>this.#replaceMic(id,valid),onRoute:r=>this.emit('audio-route',r),
+      onError:()=>this.emit('notice','Не удалось переключить микрофон')});
     client.on('call-signal', (m) => { if (m.gid) this.#onSignal(m).catch((e) => console.error('group signal', e)); });
   }
   get active() { return !!this.g; }
@@ -48,6 +52,7 @@ export class GroupCall extends Emitter {
   #syncLocal() { this.local.getTracks().forEach((t) => this.local.removeTrack(t)); [this.mic, this.screen || this.cam].filter(Boolean).forEach((t) => { if (t.kind === 'video') this.local.addTrack(t); }); }
   #videoTrack() { return this.screen || this.cam || null; }
   #stopLocal() {
+    this.audioRoute.stop();
     for (const t of [this.mic, this.cam, this.screen]) { try { t?.stop(); } catch {} }
     this.mic = this.cam = this.screen = null; this.local.getTracks().forEach((t) => this.local.removeTrack(t));
   }
@@ -63,7 +68,7 @@ export class GroupCall extends Emitter {
       if (video) { this.cam = await this.#getCam(); if (!this.cam) this.emit('notice', 'Камера недоступна — вы видите других без своего видео'); }
       this.#syncLocal();
     } catch (e) { this.g = null; this.#stopLocal(); throw e; }
-    this.#emit();
+    this.#emit();void this.audioRoute.start();
     const mem = [this.me, ...ids];
     for (const id of ids) this.c.sendCall({ type: 'call-offer', to: id, gid: g.gid, g: 'inv', members: mem, video: !!video });
     this.timers.ring = setTimeout(() => { if (this.g && !this.legs.size) this.leave('Никто не ответил'); }, RING_MS);
@@ -88,7 +93,7 @@ export class GroupCall extends Emitter {
     g.phase = 'active';
     this.c.sendCall({ type: 'call-taken', to: this.me, gid: g.gid, peer: g.from });   // остальные мои устройства перестают звонить
     for (const id of g.members) if (id !== this.me) this.c.sendCall({ type: 'call-sdp', to: id, gid: g.gid, g: 'join' });
-    this.#emit();
+    this.#emit();void this.audioRoute.start();
     this.timers.ring = setTimeout(() => { if (this.g && !this.legs.size) this.leave('Никого нет в звонке'); }, CONNECT_MS);
   }
   decline() {
@@ -264,6 +269,30 @@ export class GroupCall extends Emitter {
   }
 
   // ---------- управление ----------
+  get audioSink(){return this.audioRoute.sink;}
+  refreshAudioRoute(){return this.audioRoute.refresh();}
+  async switchMic(id){this.getPrefs().mic=id;return this.audioRoute.refresh();}
+  async #replaceMic(deviceId,valid){
+    const room=this.g,old=this.mic,p=this.getPrefs(),moved=[];let t;
+    if(!room||room.phase!=='active'||!old||!valid())return false;
+    const current=()=>valid()&&this.g===room&&this.mic===old;
+    try{
+      t=(await this.env.mediaDevices.getUserMedia({audio:{deviceId:deviceId?{exact:deviceId}:undefined,echoCancellation:p.aec,noiseSuppression:p.ns,autoGainControl:p.agc,channelCount:1}})).getAudioTracks()[0];
+      if(!t)throw Error('no-mic');t.enabled=false;
+      if(!current())return false;
+      for(const leg of this.legs.values()){
+        if(!current())return false;
+        for(const sender of leg.pc.getSenders().filter(x=>x.track===old)){await sender.replaceTrack(t);moved.push(sender);}
+      }
+      if(!current())return false;
+      t.enabled=old.enabled;this.mic=t;old.stop();this.#emit();return true;
+    }finally{
+      if(t&&this.mic!==t){
+        if(this.g===room&&this.mic===old)for(const sender of moved)if(sender.track===t)await sender.replaceTrack(old).catch(()=>{});
+        t.stop();
+      }
+    }
+  }
   setMic(on) { if (this.mic) this.mic.enabled = !!on; this.#emit(); }
   async setCam(on) {
     if (!this.g || this.g.phase !== 'active') return false;

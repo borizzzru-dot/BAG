@@ -2,10 +2,12 @@ import { h, clear, avatar, fmtLastSeen, fmtSize } from './util.js';
 import { renderProfile, renderStoryPrivacy } from './social-ui.js';
 import { ico } from './icons.js';
 import { CallManager } from '../core/call.js';
+import { distinctOutputRoutes } from '../core/endpoint-route.js';
 import { FILTERS, searchChat } from './search.js';
 import { ctx, savePrefs, applyTheme, toast, errText, open } from './ctx.js';
 import { glassSettings } from './glass-settings.js';
 import { designPalette } from './glass-design.js';
+import { updatePanel } from './update-ui.js';
 
 let modalCounter=0;
 export function modal(title, body, { cls = '', buttons = [], onClose } = {}) {
@@ -29,15 +31,14 @@ const setrow = (title, sub, control) => h('div', { class: 'setrow' }, h('div', n
 
 async function deviceLists() {
   let list = await navigator.mediaDevices.enumerateDevices();
-  if (list.some((d) => d.kind !== 'videoinput' && !d.label)) { // без разрешения Chromium не отдаёт названия
-    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop()); list = await navigator.mediaDevices.enumerateDevices(); } catch {}
-  }
+  // Device names may be hidden until permission; don't open a microphone
+  // solely to fill a settings list. The user can explicitly test it below.
   const by = (k) => list.filter((d) => d.kind === k && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
   return { mic: by('audioinput'), cam: by('videoinput'), spk: by('audiooutput') };
 }
 function devSelect(label, items, key, onchange) {
   const sel = h('select', { class: 'inp', onchange: (e) => { ctx.prefs[key] = e.target.value; savePrefs(); onchange?.(e.target.value); } },
-    h('option', { value: '' }, 'По умолчанию (системное)'), items.map((d, i) => h('option', { value: d.deviceId, selected: ctx.prefs[key] === d.deviceId }, d.label || `${label} ${i + 1}`)));
+    h('option', { value: '' }, key==='cam'?'По умолчанию (системное)':'Автоматически (гарнитура)'), key!=='cam'?h('option',{value:'default',selected:ctx.prefs[key]==='default'},'Системное по умолчанию'):null, items.map((d, i) => h('option', { value: d.deviceId, selected: ctx.prefs[key] === d.deviceId }, d.label || `${label} ${i + 1}`)));
   return h('label', { class: 'field' }, h('span', null, label), sel);
 }
 
@@ -85,14 +86,14 @@ export async function openSettings(tab = 'profile') {
       audio: [
         slider('Громкость собеседника', () => ctx.prefs.vol ?? 100, (v) => { ctx.prefs.vol = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); }, 0, 100, 5, (v) => v + '%'),
         slider('Громкость звука экрана собеседника', () => ctx.prefs.volSys ?? 100, (v) => { ctx.prefs.volSys = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); }, 0, 100, 5, (v) => v + '%'),
-      devSelect('Микрофон', dev.mic, 'mic', (v) => ctx.calls?.s && ctx.calls.switchMic(v).catch(() => toast('Не удалось переключить микрофон'))),
+      devSelect('Микрофон', dev.mic, 'mic', (v) => {const call=ctx.group?.active?ctx.group:ctx.calls;void call?.switchMic(v).catch(()=>toast('Не удалось переключить микрофон'));}),
         devSelect('Динамики / наушники', dev.spk, 'spk', () => window.dispatchEvent(new Event('bag-sink'))),
         h('div', { class: 'row' }, testBtn, spkTest), h('div', { class: 'meter', style: { margin: '10px 0 4px' } }, meter),
         h('h3', null, 'Обработка голоса'),
         setrow('Подавление эха', 'Встроенное в Chromium (WebRTC AEC3). Не даёт собеседнику слышать самого себя', sw(ctx.prefs.aec, live('aec'))),
         setrow('Шумоподавление', 'WebRTC Noise Suppression: клавиатура, вентилятор, фон', sw(ctx.prefs.ns, live('ns'))),
         setrow('Автоусиление микрофона', 'Выравнивает громкость голоса', sw(ctx.prefs.agc, live('agc'))),
-        h('p', { class: 'hint' }, 'Изменения применяются к следующему звонку. Лучшее качество без эха — в наушниках.'),
+        h('p', { class: 'hint' }, 'В режиме «Автоматически» BAG переключает микрофон и звук на подключённую гарнитуру и возвращает системные устройства при отключении. Ручной выбор сохраняется. Если список устройств пуст, проверьте микрофон и откройте настройки снова. Обработка голоса применяется к следующему звонку.'),
         (() => {
           const nameEl = h('small', null, ctx.prefs.ringName ? 'Файл: ' + ctx.prefs.ringName : 'Стандартная мелодия');
           const inp = h('input', { type: 'file', accept: 'audio/*', style: 'display:none', onchange: async (e) => {
@@ -131,7 +132,7 @@ export async function openSettings(tab = 'profile') {
         h('h3', null, 'Показ экрана'),
         h('label', { class: 'field' }, h('span', null, 'Качество'), h('select', { class: 'inp', onchange: (e) => live('shareRes')(e.target.value) }, [['720', '720p'], ['1080', '1080p'], ['native', 'Исходное разрешение']].map(([v, l]) => h('option', { value: v, selected: ctx.prefs.shareRes === v }, l)))),
         h('label', { class: 'field' }, h('span', null, 'Частота кадров'), h('select', { class: 'inp', onchange: (e) => live('shareFps')(Number(e.target.value)) }, [15, 30, 60].map((v) => h('option', { value: v, selected: Number(ctx.prefs.shareFps) === v }, v + ' к/с')))),
-        setrow('Передавать звук компьютера', 'Звук без самого звонка: собеседник не слышит себя. Нужна Windows 11 или новее, иначе звук не передаётся', sw(ctx.prefs.shareAudio, live('shareAudio'))),
+        setrow('Передавать звук компьютера', 'Без звука звонка: Windows 11, либо Windows 10 с двумя отдельными подтверждёнными аудиовыходами', sw(ctx.prefs.shareAudio, live('shareAudio'))),
 ],
       general: [
         h('h3', null, 'Поведение звонков'),
@@ -250,11 +251,12 @@ export async function openSettings(tab = 'profile') {
           h('button', { class: 'btn', onclick: () => { dlog('проверка', 'тестовая запись'); draw(); } }, 'Тестовая запись')),
         h('p', { class: 'hint' }, 'В отчёт попадают версия программы, настройки звонков и последние события и ошибки. Содержимое переписки, ключи и пароли в него не входят.'));
     },
-    async about(p) {
+    async about(p,reg) {
       const inf = await ctx.native.info();
-      const upd = h('div', { class: 'hint' });
+      const update=updatePanel({native:ctx.native,info:inf,prepare:()=>ctx.prepareUpdate?.(),busy:()=>!!ctx.calls?.busy});
+      reg(update.dispose);
       p.append(h('h3', null, 'BAG для Windows ' + inf.version), h('p', { class: 'hint' }, `Electron ${inf.electron} · Chromium ${inf.chrome}${inf.portable ? ' · портативная версия' : ''}`), h('p', { class: 'hint' }, 'Сервер: ' + st.serverUrl),
-        h('button', { class: 'btn', onclick: async () => { upd.textContent = 'Проверяю…'; const r = await ctx.native.checkUpdate(); if (!r) upd.textContent = 'Не удалось проверить или версий для Windows ещё нет.'; else if (cmpVer(r.version, inf.version) > 0) { clear(upd); upd.append(`Доступна версия ${r.version}. `, h('button', { class: 'btn', onclick: async () => { upd.textContent='Скачиваю и проверяю…'; const result=await ctx.native.downloadUpdate(r.version);upd.textContent=result?.message||'Не удалось подтвердить обновление'; } }, 'Скачать с проверкой SHA-256')); } else upd.textContent = 'У вас последняя версия.'; } }, 'Проверить обновления'), upd,
+        update.panel,
         h('h3', null, 'Лицензии'), h('p', { class: 'hint' }, 'Электрон и Chromium (MIT, BSD-3-Clause и др.), WebRTC — BSD-3-Clause, шумо- и эхоподавление — встроенные модули WebRTC (BSD-3-Clause). Программа распространяется без нарушения лицензий компонентов; полный перечень — в файле LICENSES.chromium.html рядом с программой.'),
         h('h3', null, 'Аккаунт'), h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox('Выйти из аккаунта?', 'Переписка и ключ будут удалены с этого компьютера. Вернуться можно по коду с другого вашего устройства — но история до этого момента останется только там.', 'Выйти', true)) { m.close(); ctx.logout(); } } }, 'Выйти из аккаунта на этом компьютере'));
     },
@@ -318,13 +320,19 @@ export function openContactPicker(peer) {
 /** Выбор источника показа экрана (свой диалог вместо системного, чтобы был выбор «со звуком»). */
 export async function pickScreen() {
   const items = await ctx.native.listScreens();
+  const capability=await ctx.native.screenAudioCapability?.().catch(()=>({mode:'none'}))||{mode:'none'};
+  const endpointMode=capability.mode==='endpoint'&&ctx.calls.s?.phase==='active';
+  const routes=endpointMode&&typeof AudioContext.prototype.setSinkId==='function'?distinctOutputRoutes(await navigator.mediaDevices.enumerateDevices().catch(()=>[])):[];
   return new Promise((res) => {
-    let sel = items.find((s) => s.screen)?.id || items[0]?.id, audio = ctx.prefs.shareAudio, done = false;
+    let sel = items.find((s) => s.screen)?.id || items[0]?.id, audio = ctx.prefs.shareAudio, done = false, route='';
     const fin = (v) => { if (!done) { done = true; res(v); } };
     const grid = h('div', { class: 'shots' });
     const draw = () => { clear(grid); items.forEach((s) => grid.append(h('div', { class: 'shot' + (s.id === sel ? ' on' : ''), onclick: () => { sel = s.id; draw(); }, ondblclick: () => { sel = s.id; go(); } }, s.thumb ? h('img', { src: s.thumb }) : h('div', { style: { aspectRatio: '16/10' } }), h('span', null, (s.screen ? '🖥 ' : '') + s.name)))); };
-    const go = () => { if (!sel) return; fin({ id: sel, audio }); mm.close(); };
-    const mm = modal('Что показать?', h('div', null, grid, setrow('Передавать звук компьютера', 'Без звука самого звонка (Windows 11 и новее)', sw(audio, (v) => { audio = v; ctx.prefs.shareAudio = v; savePrefs(); })), h('p', { class: 'hint' }, 'Для звука лучше выбирать экран целиком. Голос собеседника и звуки программы в показ не попадают. Если Windows не умеет их отделять (версия старше Windows 11), звук компьютера не передаётся — чтобы собеседник не слышал себя.')),
+    const go = () => { if (!sel) return; fin({ id: sel, audio: endpointMode ? !!route : audio, ...(endpointMode&&route?{route}: {}) }); mm.close(); };
+    const mm = modal('Что показать?', h('div', null, grid, endpointMode?h('div',null,
+      h('label',{class:'field'},h('span',null,'Звук экрана (Windows 10)'),h('select',{class:'inp','aria-label':'Устройство для голоса собеседника',onchange:e=>{route=e.target.value;}},h('option',{value:''},'Только экран, без системного звука'),routes.map(d=>h('option',{value:d.id},'Голос звонка: '+d.label)))),
+      h('p',{class:'hint'},routes.length?'Системный звук будет захватываться с устройства Windows по умолчанию: '+routes[0].defaultLabel+'. Выберите другое устройство для голоса собеседника (например USB-гарнитуру). При смене или отключении аудиоустройства передача системного звука остановится.':'Для передачи системного звука без эха на Windows 10 нужны два подтверждённо разных аудиовыхода. Выберите отдельную гарнитуру и повторите показ. Пока доступен показ без звука.'))
+      :h('div',null,setrow('Передавать звук компьютера','Без звука самого звонка (Windows 11 и новее)',sw(audio,(v)=>{audio=v;ctx.prefs.shareAudio=v;savePrefs();})),h('p',{class:'hint'},capability.mode==='process'?'Для звука лучше выбирать экран целиком. Голос собеседника в показ не попадает.':'Без безопасного захвата системного звука доступен только показ изображения.'))),
       { cls: 'lg', onClose: () => fin(null), buttons: [{ label: 'Отмена' }, { label: 'Показать', cls: 'primary', onclick: () => { go(); return false; } }] });
     draw();
   });
