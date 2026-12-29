@@ -264,7 +264,7 @@ function refreshVideos() {
   updatePops();updateAutoPop();
 }
 function toggleGrid(){
- if(focusEngaged)return;windowLayout.grid=!windowLayout.grid;refreshVideos();
+ if(focusEngaged||els.gridBtn?.disabled)return;windowLayout.grid=!windowLayout.grid;refreshVideos();
 }
 function tileTools(readRole){
  const root=h('div',{class:'tile-tools',role:'group'});
@@ -278,7 +278,8 @@ function tileTools(readRole){
 }
 function renderWindowLayout(bigRole,bigSrc,smallRole,smallSrc,ownSrc){
  const n=Number(!!bigSrc)+Number(!!smallSrc)+Number(!!ownSrc);
- const grid=windowLayout.grid&&!focusEngaged&&n>=2&&!!bigSrc;
+ const canGrid=!focusEngaged&&n>=2&&!!bigSrc;
+ const grid=windowLayout.grid&&canGrid;
  overlay.classList.toggle('grid-view',grid);overlay.dataset.gridCount=String(n);
  els.gridBtn?.setAttribute('aria-pressed',String(grid));
  if(els.gridBtn){els.gridBtn.disabled=!canGrid;els.gridBtn.title=grid?'Крупный план':'Сетка видео';els.gridBtn.setAttribute('aria-label',els.gridBtn.title);}
