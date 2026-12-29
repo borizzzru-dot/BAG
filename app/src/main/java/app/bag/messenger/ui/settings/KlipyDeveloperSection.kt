@@ -191,7 +191,6 @@ internal fun KlipyDeveloperSection() {
                                 }
                             }
                         }) { Text("Войти по биометрии") }
-                    TextButton({ disableBiometric() }, enabled = !pending) { Text("Отключить биометрию") }
                 }
                 if (biometricAvailable) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

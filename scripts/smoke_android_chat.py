@@ -844,7 +844,7 @@ def main():
             tap("Разработчик")
             find("Пароль разработчика")
             find("Для проверки требуется подключение к серверу.")
-            assert not any(n.get("text") in ("Показать ключ", "Копировать", "KLIPY API: ключ") for n in nodes()), "Offline non-owner developer section disclosed unlocked controls"
+            assert not any(n.get("text") in ("Показать ключ", "Копировать", "KLIPY API: ключ", "Войти по биометрии", "Отключить биометрию") for n in nodes()), "Offline non-owner developer section disclosed unlocked controls"
             back()
             if story_error is not None:
                 raise story_error
