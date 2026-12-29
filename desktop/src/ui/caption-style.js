@@ -42,14 +42,20 @@ export function captionInset(doc=document){
 }
 export function installCaptionGeometry(){
   const overlay=navigator.windowControlsOverlay,root=document.documentElement;
+  let nativeFullscreen=false;
   const update=()=>{
-    const rect=overlay?.visible?overlay.getTitlebarAreaRect():null;
+    // Electron 45 on Windows can retain the most recent custom WCO rectangle
+    // while the real native caption has zero height. Native window state wins.
+    const rect=!nativeFullscreen&&overlay?.visible?overlay.getTitlebarAreaRect():null;
     root.dataset.captionOverlay=rect&&rect.height>0&&rect.width>0?'on':'off';
   };
   if(overlay){
     overlay.addEventListener('geometrychange',update);
     window.addEventListener('resize',update);
   }
+  const fullscreenState=state=>{if(typeof state?.fullscreen==='boolean'){nativeFullscreen=state.fullscreen;update();}};
+  window.native?.onCallFocusState?.(fullscreenState);
+  window.native?.callFocusState?.()?.then(fullscreenState).catch(()=>{});
   update();
 }
 export function applyCaptionTheme(theme,appearance,native){

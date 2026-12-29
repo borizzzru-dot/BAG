@@ -102,7 +102,7 @@ function automaticPipMenu(w) {
 // This keeps Windows hit testing, system menus, Snap Layouts, DPI scaling,
 // maximize/restore and the existing minimize/close-to-tray behavior.
 const CAPTION_HEIGHT=36;
-let captionOverlayEnabled=false,captionLast=null,captionSaveTimer=null;
+let captionOverlayEnabled=false,captionLast=null,captionSaveTimer=null,captionNativeHeight=CAPTION_HEIGHT;
 const captionHex=v=>typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v);
 function captionColors(v){
   if(!v||!captionHex(v.color)||!captionHex(v.symbolColor))return null;
@@ -125,13 +125,24 @@ function applyWindowCaption(value){
   const requested=captionColors(value);if(!requested)return null;
   const actual=nativeCaptionSystem()||requested;
   if(!captionLast||captionLast.color!==actual.color||captionLast.symbolColor!==actual.symbolColor){
-    try{win.setTitleBarOverlay({color:actual.color,symbolColor:actual.symbolColor,height:CAPTION_HEIGHT});captionLast=actual;}
+    try{win.setTitleBarOverlay({color:actual.color,symbolColor:actual.symbolColor,height:captionNativeHeight});captionLast=actual;}
     catch{return null}
   }
   if(!actual.system&&(prefs.captionPalette?.color!==requested.color||prefs.captionPalette?.symbolColor!==requested.symbolColor)){
     prefs.captionPalette=requested;clearTimeout(captionSaveTimer);captionSaveTimer=setTimeout(savePrefs,300);
   }
   return actual;
+}
+// Electron 45.8.2 WinFrameView::TitlebarHeight is zero for fullscreen && !maximized,
+ // but LayoutWindowControlsOverlay reports the custom height independently (stale 36px).
+ // Temporarily use the system height calculation, preserving the actual theme colors.
+function setFullscreenCaption(on){
+  if(process.platform!=='win32'||!captionOverlayEnabled||!win||win.isDestroyed())return true;
+  const height=on?0:CAPTION_HEIGHT;
+  if(captionNativeHeight===height)return true;
+  const colors=captionLast||captionInitial();
+  try{win.setTitleBarOverlay({color:colors.color,symbolColor:colors.symbolColor,height});captionNativeHeight=height;return true;}
+  catch(e){mainLog('fullscreen caption geometry: '+String(e?.message||e));return false;}
 }
 // Native immersive call view. This state belongs only to the trusted main call UI;
 // it is not browser HTML fullscreen or a fake enlarged window.
@@ -140,7 +151,7 @@ const alive=()=>!!win&&!win.isDestroyed();
 const sameBounds=(a,b)=>!!a&&!!b&&['x','y','width','height'].every(k=>a[k]===b[k]);
 function callFocusState(){
   const w=alive()?win:null;
-  return {active:focusCallActive,engaged:!!focusBefore&&!!w?.isFullScreen(),fullscreen:!!w?.isFullScreen(),maximized:!!w?.isMaximized(),bounds:w?.getBounds()||null,normalBounds:w?.getNormalBounds()||null,restoring:!!focusRestore};
+  return {active:focusCallActive,engaged:!!focusBefore&&!!w?.isFullScreen(),fullscreen:!!w?.isFullScreen(),maximized:!!w?.isMaximized(),bounds:w?.getBounds()||null,normalBounds:w?.getNormalBounds()||null,restoring:!!focusRestore,captionHeight:captionOverlayEnabled?captionNativeHeight:null};
 }
 function reportCallFocus(){send('call-focus:state',callFocusState());}
 function restoreCallFocusBounds(){
@@ -176,8 +187,9 @@ function leaveCallFocus(force=false){
       if(!wasFull&&!snap.fullscreen)focusCancel={until:Date.now()+3000,snapshot:focusRestore};
       // Also request false if enter is still in flight.
       if(wasFull||!snap.fullscreen)w.setFullScreen(false);
+      if(!wasFull)setFullscreenCaption(false);
       restoreCallFocusBounds();
-      if(wasFull)setTimeout(()=>{if(alive()&&!win.isFullScreen()&&focusAwaitLeave){focusAwaitLeave=false;restoreCallFocusBounds();reportCallFocus();}},500);
+      if(wasFull)setTimeout(()=>{if(alive()&&!win.isFullScreen()&&focusAwaitLeave){focusAwaitLeave=false;setFullscreenCaption(false);restoreCallFocusBounds();reportCallFocus();}},500);
     }
   }else restoreCallFocusBounds();
   reportCallFocus();
@@ -191,7 +203,19 @@ async function changeCallFocus(on){
       const token=++focusSeq;focusCancel=null;
       const snap={fullscreen:w.isFullScreen(),maximized:w.isMaximized(),bounds:w.getBounds(),normalBounds:w.getNormalBounds()};
       focusBefore=snap;
-      try{if(!w.isFullScreen())w.setFullScreen(true);}catch{focusBefore=null;reportCallFocus();return callFocusState();}
+      try{
+        // On Windows the native WCO frame view only collapses its caption controls
+        // for non-maximized fullscreen. Snapshot the maximized state first and
+        // leave maximization before entering fullscreen, then restore it on exit.
+        if(process.platform==='win32'&&captionOverlayEnabled&&!snap.fullscreen&&w.isMaximized()){
+          w.unmaximize();
+          for(let i=0;i<80&&alive()&&focusBefore===snap&&w.isMaximized();i++)await new Promise(r=>setTimeout(r,25));
+          if(focusBefore!==snap||!alive())return callFocusState();
+          if(w.isMaximized()){leaveCallFocus();return callFocusState();}
+        }
+        if(!setFullscreenCaption(true)){leaveCallFocus();return callFocusState();}
+        if(!w.isFullScreen())w.setFullScreen(true);
+      }catch{leaveCallFocus();return callFocusState();}
       for(let i=0;i<80&&alive()&&focusBefore===snap&&focusSeq===token&&!w.isFullScreen();i++)await new Promise(r=>setTimeout(r,25));
       if(focusBefore===snap&&!w.isFullScreen())leaveCallFocus();
     }
@@ -212,6 +236,7 @@ function createWindow() {
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true, backgroundThrottling: false },
   };
+  captionNativeHeight=CAPTION_HEIGHT;
   captionOverlayEnabled=process.platform==='win32'||(process.platform==='linux'&&!app.isPackaged&&process.argv.includes('--bag-caption-test'));
   if(captionOverlayEnabled){
     const initial=captionInitial();captionLast=initial;
@@ -239,9 +264,9 @@ function createWindow() {
     else restoreCallFocusBounds();
     if(!mainHidden())closeAutomaticPip();send('call-window:state',callWindowState());
   });
-  win.on('enter-full-screen',()=>{if(!focusBefore&&(focusRestore||focusCancel&&Date.now()<focusCancel.until)){focusRestore ||= focusCancel?.snapshot;focusAwaitLeave=true;win.setFullScreen(false);}reportCallFocus();});
+  win.on('enter-full-screen',()=>{setFullscreenCaption(true);if(!focusBefore&&(focusRestore||focusCancel&&Date.now()<focusCancel.until)){focusRestore ||= focusCancel?.snapshot;focusAwaitLeave=true;win.setFullScreen(false);}reportCallFocus();});
   win.on('leave-full-screen',()=>{
-    focusAwaitLeave=false;
+    focusAwaitLeave=false;setFullscreenCaption(false);
     if(focusBefore){const snap=focusBefore;focusRestore=snap.fullscreen?{...snap,bounds:snap.normalBounds,fullscreen:false}:snap;focusBefore=null;focusSeq++;}
     restoreCallFocusBounds();reportCallFocus();
   });
