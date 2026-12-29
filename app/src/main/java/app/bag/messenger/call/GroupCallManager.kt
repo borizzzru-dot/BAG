@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.util.Base64
@@ -223,6 +224,10 @@ class GroupCallManager(
     private var cameraRestart: Job? = null
     private var captureEpoch = 0L
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val routeLease = CallAudioRouteLease(audioManager)
+    private var requestedFocus = CallAudioState.IDLE
+    private var audioRouteRetry: Job? = null
+    private var modeListener: AudioManager.OnModeChangedListener? = null
     private val callAudioFocus = CallAudioFocus(audioManager, ::onFocusChanged) { notice("Звуковой канал временно занят другим приложением") }
 
     init {
@@ -592,15 +597,32 @@ class GroupCallManager(
         }
     }
 
-    private fun tuneSenders(leg: Leg) {
+    private fun tuneSenders(leg: Leg, estimateBps: Long? = null) {
+        val sharing = screenTrack != null
+        val top = if (sharing) shareBps() else 700_000
+        val budget = callVideoTarget(top, repo.state.value.settings.vidAdaptive, readCallNetworkBudget(app),
+            estimateBps, legs.size.coerceAtLeast(1))
         for (s in leg.pc.senders) {
+            if (s.track()?.kind() == MediaStreamTrack.AUDIO_TRACK_KIND) {
+                configureVoicePriority(s)
+                continue
+            }
             if (s.track()?.kind() != MediaStreamTrack.VIDEO_TRACK_KIND) continue
             runCatching {
                 val p = s.parameters
-                val sharing = screenTrack != null
-                p.degradationPreference = if (sharing) RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION else RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
-                p.encodings.forEach { it.maxBitrateBps = if (sharing) shareBps() else 700_000; it.maxFramerate = if (sharing) shareFps else 24 }
-                s.parameters = p
+                val degradation = if (sharing) RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION else RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                val fps = if (sharing) shareFps else 24
+                var changed = p.degradationPreference != degradation
+                p.degradationPreference = degradation
+                p.encodings.forEach {
+                    val previous = it.maxBitrateBps
+                    if (previous == null || kotlin.math.abs(previous - budget) > budget / 10 ||
+                        it.minBitrateBps != null || it.maxFramerate != fps || it.networkPriority != 1 || it.bitratePriority != 1.0) {
+                        it.maxBitrateBps = budget; it.minBitrateBps = null; it.maxFramerate = fps
+                        it.networkPriority = 1; it.bitratePriority = 1.0; changed = true
+                    }
+                }
+                if (changed) s.parameters = p
             }
         }
     }
@@ -834,6 +856,7 @@ class GroupCallManager(
                                 val live = leg.lastFrames >= 0 && frames > leg.lastFrames
                                 leg.lastFrames = frames
                                 if (live != leg.videoLive && legs[leg.peer] === leg) { leg.videoLive = live; publish() }
+                                if (legs[leg.peer] === leg) tuneSenders(leg, availableRtpBudget(report))
                             }
                         }
                     }
@@ -1017,21 +1040,37 @@ class GroupCallManager(
                 if (g === cur) { refreshActualRoute(); publish() }
             }
             communicationListener = listener
+            val mode = AudioManager.OnModeChangedListener { if (g === cur && requestedFocus.enabled) applyFocusRoute() }
+            modeListener = mode
+            audioManager.addOnModeChangedListener(app.mainExecutor, mode)
             audioManager.addOnCommunicationDeviceChangedListener(java.util.concurrent.Executor { Handler(Looper.getMainLooper()).post(it) }, listener)
         }
     }
 
     private fun onFocusChanged(state: CallAudioState) {
-        focused = state.enabled
-        playoutVolume = state.playoutVolume
-        val cur = g ?: return
-        if (focused) {
-            runCatching { audioManager.mode = AudioManager.MODE_IN_COMMUNICATION }
-            applyRoute()
-            publish()
-        }
-        runCatching { audioTrack?.setEnabled(cur.micOn && focused) }
+        requestedFocus = state
+        audioRouteRetry?.cancel(); audioRouteRetry = null
+        applyFocusRoute()
+    }
+
+    private fun applyFocusRoute() {
+        val cur = g
+        val mayUse = cur != null && requestedFocus.enabled && routeLease.claimMode()
+        focused = mayUse
+        playoutVolume = if (mayUse) requestedFocus.playoutVolume else 0.0
+        if (mayUse) { applyRoute(); publish() }
+        runCatching { audioTrack?.setEnabled(cur?.micOn == true && mayUse) }
         for (leg in legs.values) leg.pc.receivers.forEach { (it.track() as? AudioTrack)?.let(::configureRemoteAudio) }
+        if (!mayUse) routeLease.release()
+        if (cur != null && requestedFocus.enabled && (!mayUse || Build.VERSION.SDK_INT < 31) && audioRouteRetry?.isActive != true) {
+            audioRouteRetry = scope.launch {
+                while (g === cur && requestedFocus.enabled && (!focused || Build.VERSION.SDK_INT < 31)) {
+                    delay(500)
+                    val safe = runCatching { callCanClaimCommunicationMode(audioManager.mode) }.getOrDefault(false)
+                    if (g === cur && requestedFocus.enabled && (!focused || !safe)) applyFocusRoute()
+                }
+            }
+        }
     }
 
     private fun configureRemoteAudio(track: AudioTrack) {
@@ -1054,9 +1093,9 @@ class GroupCallManager(
                 val target = if (cur.speakerWanted == true) list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     else bt ?: wired ?: if (cur.speakerWanted != false) list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     else list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-                if (target != null) audioManager.setCommunicationDevice(target) else audioManager.clearCommunicationDevice()
+                routeLease.selectModern(target?.let { device -> { audioManager.setCommunicationDevice(device) } })
             } else {
-                audioManager.isSpeakerphoneOn = cur.speakerWanted ?: !audioManager.isWiredHeadsetOn
+                routeLease.selectLegacySpeaker(cur.speakerWanted ?: !audioManager.isWiredHeadsetOn)
             }
         }
         refreshActualRoute()
@@ -1077,14 +1116,16 @@ class GroupCallManager(
         if (!audioPrepared) return
         audioPrepared = false
         callAudioFocus.stop()
+        requestedFocus = CallAudioState.IDLE
+        audioRouteRetry?.cancel(); audioRouteRetry = null
+        if (android.os.Build.VERSION.SDK_INT >= 31) runCatching { modeListener?.let { audioManager.removeOnModeChangedListener(it) } }
+        modeListener = null
         runCatching { deviceCb?.let { audioManager.unregisterAudioDeviceCallback(it) } }
         deviceCb = null
         if (android.os.Build.VERSION.SDK_INT >= 31) runCatching { communicationListener?.let { audioManager.removeOnCommunicationDeviceChangedListener(it) } }
         communicationListener = null
         focused = false
         playoutVolume = 0.0
-        runCatching { if (android.os.Build.VERSION.SDK_INT >= 31) audioManager.clearCommunicationDevice() }
-        audioManager.isSpeakerphoneOn = false
-        audioManager.mode = AudioManager.MODE_NORMAL
+        routeLease.release()
     }
 }
