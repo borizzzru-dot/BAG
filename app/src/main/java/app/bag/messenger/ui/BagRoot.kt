@@ -98,6 +98,11 @@ import app.bag.messenger.ui.theme.glassShape
 import app.bag.messenger.ui.theme.mainNavigationChromeHeight
 import app.bag.messenger.ui.theme.glassSpacing
 import app.bag.messenger.ui.call.CallScreen
+import app.bag.messenger.ui.call.CallCompanion
+import app.bag.messenger.ui.call.CallCompanionStrip
+import app.bag.messenger.ui.call.LocalCallCompanion
+import app.bag.messenger.ui.call.LocalCallCompanionViewer
+import app.bag.messenger.ui.call.fullCallVisible
 import app.bag.messenger.ui.call.GroupCallScreen
 import app.bag.messenger.call.GPhase
 import app.bag.messenger.ui.chat.ChatScreen
@@ -106,6 +111,7 @@ import app.bag.messenger.ui.chats.ArchiveScreen
 import app.bag.messenger.ui.chats.ChatListScreen
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.MAIN_CHROME_PADDING_DP
+import app.bag.messenger.ui.common.mainNavigationBarHeight
 import app.bag.messenger.ui.common.mainNavigationItemHeight
 import app.bag.messenger.ui.common.mainNavigationWidth
 import app.bag.messenger.ui.common.LocalCalls
@@ -167,7 +173,6 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
     LaunchedEffect(session == null) { if (session != null) minimized = false }
     LaunchedEffect(gsession == null) { if (gsession != null) gMin = false }
     LaunchedEffect(Unit) { gcalls.notices.collect { actions.toast(it) } }
-    LaunchedEffect(pip) { if (pip) { minimized = false; gMin = false } }
     LaunchedEffect(ended) { ended?.let { actions.toast(it); calls.consumeEnded() } }
     fun goChat(id: String) {
         if (id.isBlank() || id.length > 128 || id.any { it.isISOControl() }) return
@@ -205,6 +210,30 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
         launchSingleTop = true; restoreState = true
     }
 
+    var companionViewerVisible by remember { mutableStateOf(false) }
+    val single = session
+    val group = gsession
+    val companion = when {
+        single != null && minimized && !pip -> CallCompanion(
+            title = repo.nameOf(single.peerId), startedAt = single.startedAt,
+            status = if (single.phase == Phase.RINGING) "Вызов…" else "Соединение…",
+            video = single.video, track = remoteVideo, egl = calls.eglBase,
+            mirror = shouldMirrorPreview(remoteVideoContent(single.peerSharing), state.settings.vidMirrorSelf, state.settings.vidMirrorRemote),
+            returnToCall = { minimized = false },
+        )
+        group != null && gMin && !pip -> {
+            val remote = group.peers.firstOrNull { it.video != null }
+            CallCompanion(
+                title = gcalls.titleFor(group.members), startedAt = group.startedAt,
+                status = if (group.phase == GPhase.RINGING) "Приглашение…" else "Соединение…",
+                video = group.video, track = remote?.video, egl = gcalls.eglBase,
+                mirror = shouldMirrorPreview(remoteVideoContent(remote?.sharing == true), state.settings.vidMirrorSelf, state.settings.vidMirrorRemote),
+                returnToCall = { gMin = false },
+            )
+        }
+        else -> null
+    }
+
     // автоматическая проверка обновлений при запуске
     val updater = app.bag.messenger.ui.common.LocalUpdater.current
     val upd by updater.state.collectAsStateWithLifecycle()
@@ -224,16 +253,12 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
             // Always reserve the measured navigation bar space, including enlarged fonts
             // and system insets. No list row or control may sit behind a glass panel.
             Column(Modifier.padding(pad).consumeWindowInsets(pad)) {
-              androidx.compose.runtime.CompositionLocalProvider(app.bag.messenger.ui.theme.LocalBottomInset provides 0.dp) {
-                // плашка «идёт звонок» поверх интерфейса, если звонок свёрнут
-                val s = session
-                AnimatedVisibility(s != null && minimized && !(s.video && remoteVideo != null)) {
-                    if (s != null) ActiveCallBar(s.peerId, s.startedAt, s.phase) { minimized = false }
-                }
-                val gs = gsession
-                AnimatedVisibility(gs != null && gMin) {
-                    if (gs != null) ActiveGroupBar(gcalls.titleFor(gs.members), gs.startedAt, gs.phase) { gMin = false }
-                }
+              androidx.compose.runtime.CompositionLocalProvider(
+                  app.bag.messenger.ui.theme.LocalBottomInset provides 0.dp,
+                  LocalCallCompanion provides companion,
+                  LocalCallCompanionViewer provides { visible: Boolean -> companionViewerVisible = visible },
+              ) {
+                if (companion != null && !companionViewerVisible) CallCompanionStrip(companion)
                 // The default Navigation Compose 700ms crossfade draws two full screens.
                 // That is incorrect for a transparent chat: the old composer remains
                 // visible while the tab bar appears. Only transitions touching a chat
@@ -316,18 +341,18 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
             )
         }
 
-        // свёрнутый видеозвонок: маленькое окно собеседника поверх любого экрана, его можно двигать
-        val sv = session
-        if (sv != null && sv.video && remoteVideo != null && minimized) {
-            val mirror = shouldMirrorPreview(remoteVideoContent(sv.peerSharing), state.settings.vidMirrorSelf, state.settings.vidMirrorRemote)
-            FloatingCallWindow(remoteVideo, calls.eglBase, mirror = mirror) { minimized = false }
+        // Use an immediate visibility switch. A fading full-screen call must
+        // not intercept taps in the chat it just revealed. OS PiP renders the
+        // live call but preserves the in-app minimized state for return.
+        if (fullCallVisible(session != null, minimized, pip)) {
+            session?.let { call ->
+                CallScreen(call, onMinimize = { minimized = true }, onOpenChat = {
+                    minimized = true
+                    goChat(call.peerId)
+                })
+            }
         }
-
-        // экран звонка — поверх всего
-        AnimatedVisibility(session != null && !minimized) {
-            session?.let { CallScreen(it, onMinimize = { minimized = true }) }
-        }
-        AnimatedVisibility(gsession != null && !gMin) {
+        if (fullCallVisible(gsession != null, gMin, pip)) {
             gsession?.let { GroupCallScreen(it, onMinimize = { gMin = true }) }
         }
     }
@@ -340,10 +365,10 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
     val glassEnv = LocalGlass.current
     val glass = glassEnv != null
     val shape = glassShape(RoundedCornerShape(30.dp))
-    val topHeight = mainNavigationChromeHeight()
+    val navigationHeight = mainNavigationBarHeight(mainNavigationChromeHeight().value).dp
     val edgePadding = glassSpacing(MAIN_CHROME_PADDING_DP.dp)
     val gap = 2.dp
-    val tabHeight = mainNavigationItemHeight(topHeight.value, edgePadding.value).dp
+    val tabHeight = mainNavigationItemHeight(navigationHeight.value, edgePadding.value).dp
     BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
         val width = mainNavigationWidth(maxWidth.value, glass, edgePadding.value, gap.value).dp
         Surface(
@@ -356,7 +381,7 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
             tonalElevation = 0.dp, shadowElevation = if (glass) 0.dp else 4.dp,
         ) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = topHeight).padding(edgePadding),
+                Modifier.fillMaxWidth().heightIn(min = navigationHeight).padding(edgePadding),
                 horizontalArrangement = Arrangement.spacedBy(gap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -409,79 +434,5 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun FloatingCallWindow(track: org.webrtc.VideoTrack?, egl: org.webrtc.EglBase, mirror: Boolean, onOpen: () -> Unit) {
-    var drag by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    var area by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    var win by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    LaunchedEffect(area, win) {
-        val maxX = (area.width - win.width).coerceAtLeast(0).toFloat()
-        val maxY = (area.height - win.height).coerceAtLeast(0).toFloat()
-        drag = androidx.compose.ui.geometry.Offset(drag.x.coerceIn(-maxX, 0f), drag.y.coerceIn(0f, maxY))
-    }
-    Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp).onSizeChanged { area = it }) {
-        Box(
-            Modifier.align(Alignment.TopEnd)
-                .offset { androidx.compose.ui.unit.IntOffset(drag.x.toInt(), drag.y.toInt()) }
-                .size(width = 120.dp, height = 170.dp)
-                .onSizeChanged { win = it }
-                .clip(RoundedCornerShape(18.dp)).background(Color.Black)
-                .pointerInput(Unit) {
-                    detectDragGestures { change, amount ->
-                        change.consume()
-                        val maxX = (area.width - win.width).coerceAtLeast(0).toFloat()
-                        val maxY = (area.height - win.height).coerceAtLeast(0).toFloat()
-                        drag = androidx.compose.ui.geometry.Offset((drag.x + amount.x).coerceIn(-maxX, 0f), (drag.y + amount.y).coerceIn(0f, maxY))
-                    }
-                }
-                .pointerInput(Unit) { detectTapGestures { onOpen() } },
-        ) {
-            app.bag.messenger.ui.call.VideoView(track, egl, mirror = mirror, Modifier.fillMaxSize())
-        }
-    }
-}
-
-@Composable
-private fun ActiveCallBar(peerId: String, startedAt: Long?, phase: Phase, onClick: () -> Unit) {
-    val repo = LocalRepo.current
-    val elapsed by produceState(0, startedAt) {
-        while (true) { value = startedAt?.let { ((System.currentTimeMillis() - it) / 1000).toInt() } ?: 0; delay(1000) }
-    }
-    Row(
-        Modifier.fillMaxWidth().background(Color(0xFF2E9E5B)).statusBarsPadding().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Filled.Call, null, tint = Color.White)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            "${repo.nameOf(peerId)} · " + if (startedAt != null) durationText(elapsed) else if (phase == Phase.RINGING) "вызов…" else "соединение…",
-            color = Color.White,
-        )
-        Spacer(Modifier.weight(1f))
-        Text("Вернуться", color = Color.White, style = MaterialTheme.typography.labelLarge)
-    }
-}
-
-/** Плашка «идёт групповой звонок», когда экран звонка свёрнут. */
-@Composable
-private fun ActiveGroupBar(title: String, startedAt: Long?, phase: GPhase, onClick: () -> Unit) {
-    val elapsed by produceState(0, startedAt) {
-        while (true) { value = startedAt?.let { ((System.currentTimeMillis() - it) / 1000).toInt() } ?: 0; delay(1000) }
-    }
-    Row(
-        Modifier.fillMaxWidth().background(Color(0xFF2E9E5B)).statusBarsPadding().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Filled.Call, null, tint = Color.White)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            "$title · " + if (startedAt != null) durationText(elapsed) else if (phase == GPhase.RINGING) "приглашение…" else "соединение…",
-            color = Color.White, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-        )
-        Spacer(Modifier.weight(1f))
-        Text("Вернуться", color = Color.White, style = MaterialTheme.typography.labelLarge)
     }
 }

@@ -326,6 +326,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeCall by calls.session.collectAsStateWithLifecycle()
     val activeGroupCall by groupCalls.session.collectAsStateWithLifecycle()
+    val callCompanion = app.bag.messenger.ui.call.LocalCallCompanion.current
+    val inPip by app.bag.messenger.PipState.active.collectAsStateWithLifecycle()
     var recMode by remember(peerId) { mutableStateOf<String?>(null) }
     var recSec by remember { mutableIntStateOf(0) }
     var recordingPaused by remember { mutableStateOf(false) }
@@ -433,8 +435,12 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         if (vctl != null) cancelRoundVideo() else finishVoice(true)
     }
     androidx.activity.compose.BackHandler(enabled = selectionMode) { clearSelection() }
-    LaunchedEffect(activeCall != null, activeGroupCall != null) {
-        if (activeCall != null || activeGroupCall != null) { openedAttachmentId = null; contextMenu = null }
+    LaunchedEffect(activeCall != null, activeGroupCall != null, callCompanion != null, inPip) {
+        // An incoming/full-screen call takes priority, but an explicitly minimized
+        // call allows local attachments and keeps the selected media stable.
+        if ((activeCall != null || activeGroupCall != null) && callCompanion == null && !inPip) {
+            openedAttachmentId = null; contextMenu = null
+        }
         if (recMode != null && (activeCall != null || activeGroupCall != null)) {
             if (vctl != null) cancelRoundVideo() else finishVoice(true)
             actions.toast("Запись отменена: начался звонок")
@@ -604,7 +610,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     }
 
     fun openMessageAttachment(m: Message, explicitDownload: Boolean = false) {
-        if (selectionMode || recMode != null || activeCall != null || activeGroupCall != null) return
+        if (!app.bag.messenger.ui.call.allowAttachmentOpen(selectionMode, recMode != null,
+            activeCall != null || activeGroupCall != null, callCompanion != null, inPip)) return
         val a = m.att ?: return
         val local = repo.attachments.fileOf(a)
         val action = attachmentOpenAction(local != null, a.remoteSha256 != null, a.size, explicitDownload)
@@ -1209,7 +1216,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
 
     // One viewer per chat, not per lazy-list bubble. It stays stable if a new
     // message arrives/scrolls underneath and dismisses if the selected message is removed.
-    openedAttachmentId?.let { id ->
+    if (!inPip) openedAttachmentId?.let { id ->
         val message = msgs.firstOrNull { it.id == id }
         val a = message?.att
         if (a == null || message == null) LaunchedEffect(id) { openedAttachmentId = null }

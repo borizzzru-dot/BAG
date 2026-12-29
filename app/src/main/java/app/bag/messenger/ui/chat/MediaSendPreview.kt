@@ -3,8 +3,6 @@
 package app.bag.messenger.ui.chat
 
 import android.net.Uri
-import android.widget.MediaController
-import android.widget.VideoView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,7 +29,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
@@ -241,31 +238,7 @@ internal fun MediaSendPreview(
 
 @Composable
 private fun PreviewVideo(item: PreviewMedia) {
-    val ctx = LocalContext.current
-    var failed by remember(item) { mutableStateOf(false) }
-    var playing by remember(item) { mutableStateOf(false) }
-    var ready by remember(item) { mutableStateOf(false) }
-    val view = remember(item) {
-        VideoView(ctx).apply {
-            setVideoURI(Uri.fromFile(item.file))
-            val controller = MediaController(ctx)
-            controller.setAnchorView(this)
-            setMediaController(controller)
-            setOnPreparedListener { ready = true; seekTo(1) }
-            setOnCompletionListener { playing = false }
-            setOnErrorListener { _,_,_ -> failed = true; true }
-        }
-    }
-    DisposableEffect(view) { onDispose { view.stopPlayback(); view.setMediaController(null) } }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        if (!failed) {
-            AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
-            Button(onClick = {
-                if (view.isPlaying) { view.pause(); playing = false }
-                else { view.start(); playing = true }
-            }, enabled = ready, modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)) {
-                Text(if (playing) "Пауза" else "Воспроизвести предпросмотр")
-            }
-        } else Text("Видео не поддерживается этим устройством. Можно отправить оригинал.", color = Color.LightGray)
-    }
+    // Same lifecycle/focus policy as an opened chat video. The sender preview
+    // waits for an explicit play tap and uses muted playback during a call.
+    PlaybackPreview(item.file, video = true, immersive = true, autoPlay = false)
 }

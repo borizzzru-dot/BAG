@@ -172,6 +172,24 @@ def find_tab(label, timeout=8):
         time.sleep(.4)
     raise AssertionError(f"Bottom dock tab not visible: {label}")
 
+def tap_media_tab(label):
+    """Select only the actual bottom media dock, never a matching chat/emoji tile."""
+    for attempt in range(3):
+        node = find_tab(label, timeout=12)
+        x1,y1,x2,y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+        if node.get("selected") == "true":
+            return
+        shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            try:
+                if find_tab(label, timeout=2).get("selected") == "true":
+                    return
+            except AssertionError:
+                pass
+            time.sleep(.25)
+    raise AssertionError(f"Media dock did not select: {label}")
+
 def tap_tab(label, current):
     order=["Галерея","Файл","Геопозиция","Статья","Опрос","Событие","Контакт","Музыка","Задачи"]
     forward=order.index(label)>=order.index(current) if label in order and current in order else True
@@ -349,12 +367,18 @@ def assert_main_nav_geometry():
     top=bounds_for_tag("bag-main-top-bar")
     bottom=bounds_for_tag("bag-main-bottom-bar")
     ratio=(bottom[2]-bottom[0])/(top[2]-top[0])
-    print(f"Main navigation: top={top}, bottom={bottom}, width ratio={ratio:.3f}",flush=True)
+    top_h=top[3]-top[1]
+    bottom_h=bottom[3]-bottom[1]
+    thickness=bottom_h/top_h
+    print(f"Main navigation: top={top}, bottom={bottom}, width ratio={ratio:.3f}, thickness ratio={thickness:.3f}",flush=True)
     assert .88 <= ratio <= .92, f"Main navigation is not 90% of top bar: {ratio}"
-    assert abs((bottom[3]-bottom[1])-(top[3]-top[1])) <= 5, (top,bottom)
+    # Pixel roundoff only; the lower capsule now measures 115% of the upper.
+    assert abs(bottom_h-top_h*1.15) <= 3, (top,bottom,thickness)
     tabs=[tuple(map(int,re.findall(r"\d+",find_tab(name).attrib["bounds"]))) for name in ("Чаты","Контакты","Настройки","Профиль")]
     assert all(bottom[0]<=b[0]<b[2]<=bottom[2] and bottom[1]<=b[1]<b[3]<=bottom[3] for b in tabs), (bottom,tabs)
     assert all(tabs[i][2] <= tabs[i+1][0] for i in range(3)), tabs
+    density=int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
+    assert all(b[2]-b[0] >= 48*density-1 and b[3]-b[1] >= 48*density-1 for b in tabs), (density,tabs)
 
 def assert_story_editor_opaque():
     # Fullscreen editor must cover the chat, keeping controls and footer readable.
@@ -550,7 +574,7 @@ def main():
             assert fixture_counter("requests") == 0, "GIF fetched without consent"
             capture("klipy-unconsented-chat")
             tap("Эмодзи")
-            tap("GIF")
+            tap_media_tab("GIF")
             find("Search KLIPY")
             find("Перед подключением к KLIPY")
             assert fixture_counter("requests") == 0, "Catalog fetched without consent"
@@ -592,7 +616,7 @@ def main():
                 time.sleep(.3)
             assert len(sent) == 1, sent
             tap("Эмодзи")
-            tap("GIF")
+            tap_media_tab("GIF")
             find("Популярные")
             tap("Отключить")
             find("Перед подключением к KLIPY")
@@ -710,7 +734,7 @@ def main():
             find("😀😃")
             capture("emoji-sent")
             tap("Эмодзи")
-            tap("GIF")
+            tap_media_tab("GIF")
             find("Search KLIPY")
             find("Каталог KLIPY не подключён")
             find("Ключ API KLIPY")
@@ -722,7 +746,7 @@ def main():
             back()
             find("Прикрепить")
             tap("Эмодзи")
-            tap("Стикеры")
+            tap_media_tab("Стикеры")
             find("С улыбкой")
             capture("sticker-collection")
             tap("Эмодзи")
@@ -950,7 +974,7 @@ def main():
             find("Стикеры")
             find("GIF")
             capture("emoji")
-            tap("Стикеры")
+            tap_media_tab("Стикеры")
             find("С улыбкой")
             capture("stickers")
             back()
@@ -1089,6 +1113,8 @@ def main():
             shell("am","force-stop",PACKAGE)
             shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
             tap("Настройки")
+            # Verify thickness ratio with the persisted non-default glass scale.
+            assert_main_nav_geometry()
             tap("Визуальная текстура")
             texture_scroll_find("#30BDA7")
             texture_scroll_find("Размер окошек")
@@ -1109,6 +1135,7 @@ def main():
             back()
             settings_title = top_title_geometry("Настройки")
             capture("glass-settings")
+            assert_main_nav_geometry()
             tap("Чаты")
             find_tab("Чаты")
             find("Smoke Peer")
@@ -1200,6 +1227,7 @@ def main():
             find("Пригласить друзей")
             find("Smoke Peer")
             capture("glass-contacts")
+            assert_main_nav_geometry()
             contacts_title=top_title_geometry("Контакты")
             # Open the existing synthetic peer profile, not our owner profile.
             tap("Smoke Peer")
@@ -1260,6 +1288,7 @@ def main():
             find("Smoke User")
             find("Ваши разделы")
             capture("glass-profile")
+            assert_main_nav_geometry()
             profile_title=top_title_geometry("Профиль")
             titles=[settings_title,chats_title,contacts_title,profile_title]
             assert max(t[1] for t in titles)-min(t[1] for t in titles)<=4, f"Inconsistent main toolbar text heights: {titles}"
@@ -1334,13 +1363,18 @@ def main():
             find("Просмотр файла")
             find("Просмотр видео", timeout=20)
             def playback_sample(expected):
-                snapshot = nodes()
-                assert any(n.get("content-desc") == expected for n in snapshot), "Playback unexpectedly changed state: " + expected
+                # nodes() returns a single-pass XML iterator. Materialize one coherent
+                # accessibility snapshot: the elapsed timer precedes the play/pause
+                # button, and repeated scans must not consume either element.
+                snapshot = list(nodes())
+                controls = [n for n in snapshot if n.get("content-desc") == expected]
+                assert len(controls) == 1, "Playback unexpectedly changed state: " + expected
                 elapsed = [n.get("content-desc","").split(": ",1)[1] for n in snapshot
                            if n.get("content-desc","").startswith("Позиция воспроизведения: ")]
-                assert len(elapsed) == 1, f"Expected one playback timer, got {elapsed}"
+                assert len(elapsed) == 1, (f"Expected one playback timer, got {elapsed}; "
+                                           f"labels: {[(n.get('text'), n.get('content-desc')) for n in snapshot]}")
                 mins, secs = map(int, elapsed[0].split(":"))
-                return mins * 60 + secs, next(n for n in snapshot if n.get("content-desc") == expected)
+                return mins * 60 + secs, controls[0]
             def press_control(node):
                 x1,y1,x2,y2=map(int,re.findall(r"\d+",node.attrib["bounds"]))
                 shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
@@ -1403,6 +1437,11 @@ def main():
             find("в очереди: 2")
     except Exception:
         capture("failure")
+        try:
+            shell("uiautomator", "dump", "/sdcard/bag-smoke.xml")
+            (OUT / "failure-ui.xml").write_bytes(adb("exec-out", "cat", "/sdcard/bag-smoke.xml"))
+        except subprocess.CalledProcessError:
+            pass
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))
         crash = adb("logcat", "-b", "crash", "-d")
         (OUT / "crash.txt").write_bytes(crash)
