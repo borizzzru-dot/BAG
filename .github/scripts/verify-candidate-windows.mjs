@@ -1,4 +1,4 @@
-// Only runs on a disposable GitHub-hosted Windows runner. Published 0.6.0 and exact verified CI candidate 0.6.1, no rebuild.
+// Only runs on disposable GitHub-hosted Windows runner. Exact public 0.6.0 and 0.6.1 release bytes, no rebuild.
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdirSync,statSync,createReadStream,writeFileSync,existsSync,readFileSync} from 'node:fs';
@@ -12,29 +12,25 @@ import {Readable} from 'node:stream';
 assert.equal(process.platform,'win32');
 assert.equal(process.env.GITHUB_ACTIONS,'true');
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
-const root=join(process.env.RUNNER_TEMP,'bag-candidate-install-fixture');
+const root=join(process.env.RUNNER_TEMP,'bag-published-061-fixture');
 mkdirSync(root,{recursive:true});const install=join(root,'installed'), profile=join(root,'upgrade-profile'), portableProfile=join(root,'portable-profile');
 mkdirSync(profile,{recursive:true});mkdirSync(portableProfile,{recursive:true});
-const assets=[['0.6.0','Setup',126849348,'cf16674f7ce80e66526804bf2c25ba9c8d7b5243ce36661090572344d6f962ef']];
-const assetPath=(version,kind)=>join(version==='0.6.1'?process.env.BAG_CANDIDATE_DIR:root,`BAG-${kind}-${version}.exe`);
+const assets=[['0.6.0','Setup',126849348,'cf16674f7ce80e66526804bf2c25ba9c8d7b5243ce36661090572344d6f962ef'],['0.6.1','Setup',126871315,'6a58dbbf65592a90e3009b12b130f5e2ebcb79b2744aa74a9d82090a7dcf192e'],['0.6.1','Portable',115613778,'7a6d92b3394666f190a4c0ac3c8482e63a6f408faa4e7f5ca1858fa531cc5f26']];
+const tagResponse=await fetch('https://api.github.com/repos/borizzzru-dot/BAG/git/ref/tags/win-v0.6.1',{headers:{'User-Agent':'BAG-published-install-verification'}});assert(tagResponse.ok);const tag=await tagResponse.json();assert.equal(tag.object.type,'commit');assert.equal(tag.object.sha,'90fed4545f4852871449b0e3a9c7557170ba65d9');console.log('Verified public stable release ref',tag.object.sha);
+const assetPath=(version,kind)=>join(root,`BAG-${kind}-${version}.exe`);
 async function sha(file){const h=createHash('sha256');for await(const b of createReadStream(file))h.update(b);return h.digest('hex');}
 for(const [version,kind,size,digest] of assets){
  const name=`BAG-${kind}-${version}.exe`,url=`https://github.com/borizzzru-dot/BAG/releases/download/win-v${version}/${name}`;
  const release=await fetch(`https://api.github.com/repos/borizzzru-dot/BAG/releases/tags/win-v${version}`,{headers:{'User-Agent':'BAG-published-install-verification'}});
- assert(release.ok,'GitHub release metadata unavailable');const a=(await release.json()).assets.find(x=>x.name===name);
+ assert(release.ok,'GitHub release metadata unavailable');const metadata=await release.json();
+ if(version==='0.6.1'){assert.equal(metadata.tag_name,'win-v0.6.1');assert.equal(metadata.target_commitish,'90fed4545f4852871449b0e3a9c7557170ba65d9');assert.equal(metadata.draft,false);assert.equal(metadata.prerelease,false);}
+ const a=metadata.assets.find(x=>x.name===name);
+ if(version==='0.6.1')assert.equal(a?.id,kind==='Setup'?966916961:966916960);
  assert.equal(a?.digest,'sha256:'+digest);assert.equal(a.size,size);assert.equal(a.browser_download_url,url);
  const r=await fetch(url,{signal:AbortSignal.timeout(300000)});assert(r.ok,'Published asset unavailable');
  await pipeline(Readable.fromWeb(r.body),createWriteStream(assetPath(version,kind),{flags:'wx'}));
  assert.equal(statSync(assetPath(version,kind)).size,size);assert.equal(await sha(assetPath(version,kind)),digest);
  console.log(name,'published size and SHA-256 verified');
-}
-const candidate=process.env.BAG_CANDIDATE_DIR;
-assert(candidate&&candidate.startsWith(process.env.RUNNER_TEMP),'Verified CI candidate directory required');
-for(const kind of ['Setup','Portable']){
- const name='BAG-'+kind+'-0.6.1.exe',file=join(candidate,name);
- assert(existsSync(file)&&statSync(file).size>1000000,'Missing exact candidate artifact '+name);
- // ZIP digest and successful immutable run verified before extracting in workflow.
- console.log(name,'CI artifact SHA256',await sha(file),'bytes',statSync(file).size);
 }
 function run(exe,args,{timeout=180000,verbatim=false}={}){
  return new Promise((resolve,reject)=>{const p=spawn(exe,args,{windowsVerbatimArguments:verbatim,stdio:'ignore',windowsHide:true});const timer=setTimeout(()=>{spawnSync('taskkill',['/PID',String(p.pid),'/T','/F'],{stdio:'ignore'});reject(Error('Timed out: '+exe));},timeout);p.on('error',e=>{clearTimeout(timer);reject(e);});p.on('exit',code=>{clearTimeout(timer);try{assert.equal(code,0,'Nonzero exit: '+exe);resolve();}catch(e){reject(e);}});});
@@ -145,7 +141,7 @@ try{
    const names=(await indexedDB.databases()).map(d=>d.name);
    return names.includes('bag-desktop-encrypted-v1')&&!names.includes('bag-desktop');
  })()`);
- assert.equal(verified,true,'Candidate 0.6.1 did not retain history, attachment and outbox');
+ assert.equal(verified,true,'Published 0.6.1 did not retain history, attachment and outbox');
  assert.equal(readFileSync(join(profile,'secret.bin')).subarray(0,2).toString(),'E2');
  assert.equal(readFileSync(join(profile,'secret.rec')).subarray(0,2).toString(),'R2');
  console.log('Actual NSIS 0.6.0 → 0.6.1 upgrade, no explicit uninstall: synthetic encrypted history, attachment, outbox and OS-protected credentials preserved');
