@@ -70,6 +70,10 @@ async function uiChecks(a,version,dpr,isPortable,label){
  await a.until('!!document.querySelector(".onb") || !!document.querySelector(".app")');
  const info=await a.ev('native.info()');assert.equal(info.version,version);assert.equal(info.platform,'win32');assert.equal(info.portable,isPortable);
  await a.until('document.fonts.status==="loaded"');
+ if(version==='0.6.1'){
+   try{const audio=await a.ev(`(async()=>{try{const d=await navigator.mediaDevices.enumerateDevices();return {rendererAudioOutput:d.filter(x=>x.kind==='audiooutput').length,rendererAudioInput:d.filter(x=>x.kind==='audioinput').length,displayMediaAPI:typeof navigator.mediaDevices.getDisplayMedia==='function'};}catch(_){return {unavailable:true};}})()`);
+   console.log('Renderer audio endpoint visibility (no capture requested)',JSON.stringify(audio));}catch(_){console.log('Renderer audio endpoint visibility unavailable');}
+ }
  const layout=await a.ev(`({dpr:devicePixelRatio, width:innerWidth, scroll:document.documentElement.scrollWidth, fonts:document.fonts.status, visible:document.body.innerText.includes('BAG')})`);
  assert(Math.abs(layout.dpr-dpr)<0.02,'Forced Chromium scale factor mismatch');assert(layout.scroll<=layout.width+1,'Unexpected horizontal body overflow');assert.equal(layout.fonts,'loaded');
  if(version==='0.6.1'){
@@ -142,6 +146,9 @@ try{
 }catch(e){failures.push(e);console.log('Portable verification failure:',e.message);await a?.stop();a=null;}
 try{
  const updated=join(install,'BAG.exe');
+ // Read-only OS audio endpoint census; no audio setting/service changes.
+ const audioOS=spawnSync('powershell.exe',['-NoProfile','-Command',`$s=@(Get-Service Audiosrv,AudioEndpointBuilder -ErrorAction SilentlyContinue|Select-Object Name,@{n='Status';e={$_.Status.ToString()}});$base='HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio';$r=@(Get-ChildItem "$base\\Render" -ErrorAction SilentlyContinue|ForEach-Object{Get-ItemProperty -LiteralPath $_.PSPath -Name DeviceState -ErrorAction SilentlyContinue});$c=@(Get-ChildItem "$base\\Capture" -ErrorAction SilentlyContinue|ForEach-Object{Get-ItemProperty -LiteralPath $_.PSPath -Name DeviceState -ErrorAction SilentlyContinue});[pscustomobject]@{services=$s;renderEndpoints=$r.Count;activeRender=@($r|Where-Object {$_.DeviceState -band 1}).Count;captureEndpoints=$c.Count;activeCapture=@($c|Where-Object {$_.DeviceState -band 1}).Count}|ConvertTo-Json -Compress`],{encoding:'utf8'});
+ if(audioOS.status===0&&audioOS.stdout.trim())console.log('Windows audio endpoint census (no WASAPI capture test)',audioOS.stdout.trim());else console.log('Windows audio endpoint census unavailable');
  // Observe actual Windows shortcuts and PE icon without touching desktop layout.
  const ps=spawnSync('powershell.exe',['-NoProfile','-Command',`$desktop=[Environment]::GetFolderPath('Desktop');$start=[Environment]::GetFolderPath('Programs');$w=New-Object -ComObject WScript.Shell;$links=@(Get-ChildItem -LiteralPath $desktop,$start -Filter 'BAG.lnk' -Recurse -ErrorAction SilentlyContinue|ForEach-Object{$s=$w.CreateShortcut($_.FullName);[pscustomobject]@{Target=$s.TargetPath;Icon=$s.IconLocation}});$links|ConvertTo-Json -Compress`],{encoding:'utf8'});
  if(ps.status===0&&ps.stdout.trim()){
