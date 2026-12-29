@@ -32,7 +32,7 @@ data class Attachment(
     val remoteSha256: String? = null,
 )
 
-data class AttachmentDownloadState(val loading: Boolean, val error: String? = null)
+data class AttachmentDownloadState(val loading: Boolean, val error: String? = null, val progress: Float? = null)
 
 data class Message(
     val id: String,

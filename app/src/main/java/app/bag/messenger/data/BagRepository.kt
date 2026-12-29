@@ -886,7 +886,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 val digest = it.optString("rh")
                 val size = it.optLong("size")
                 if (digest.matches(Regex("[0-9a-f]{64}")) && size in (AttachmentStore.DEFERRED_THRESHOLD + 1)..AttachmentStore.MAX_BYTES &&
-                    !it.has("data")) Attachment(k, AttachmentStore.cleanName(it.optString("name", "file")), it.optString("mime").take(128), size, remoteSha256 = digest)
+                    (size <= AttachmentStore.LEGACY_BYTES || k != "photo") && !it.has("data")) Attachment(k, AttachmentStore.cleanName(it.optString("name", "file")), it.optString("mime").take(128), size, remoteSha256 = digest)
                 else (if (it.has("data")) attachments.saveIncoming(id, k, it.optString("name", "file"), it.optString("mime"), it.optString("data")) else null)
                     ?: Attachment(k, AttachmentStore.cleanName(it.optString("name", "file")), it.optString("mime").take(128), 0, null)
             }
@@ -898,13 +898,16 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     /** Only a direct tap starts this request; no attachment is prefetched. */
     fun downloadAttachment(chatId: String, msgId: String) {
         val msg = _state.value.messages[chatId].orEmpty().firstOrNull { it.id == msgId } ?: return
-        val att = msg.att ?: return
-        val sha = att.remoteSha256 ?: return
+        val original = msg.att ?: return
+        val sha = original.remoteSha256 ?: return
+        if (attachments.fileOf(original) != null) return
         val profile = _state.value.profile ?: return
         val me = profile.id
-        val from = msg.from.ifBlank { chatId }
+        val chunked = original.size > AttachmentStore.LEGACY_BYTES
+        val from = if (msg.fromMe && chunked) me else msg.from.ifBlank { chatId }
+        val wireId = if (msg.fromMe && chunked) "s-$msgId" else msgId
         val index = chatId to msgId
-        if (msg.fromMe || att.path != null || !validAccountId(from) || !validMessageId(msgId)) return
+        if ((msg.fromMe && !chunked) || !validAccountId(from) || !validMessageId(wireId)) return
         if (_attachmentDownloads.value[index]?.loading == true) return
         fun setDownload(status: AttachmentDownloadState?) {
             // Keep only a bounded number of transient failure indicators.
@@ -914,17 +917,74 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 else (map.filterKeys { it != index }.toList().takeLast(31).toMap() + (index to status))
             }
         }
-        if (signaling.state.value != ConnState.ONLINE || !signaling.deferredFiles) {
-            setDownload(AttachmentDownloadState(false, "Нет связи с сервером. Повторите загрузку."))
+        if (signaling.state.value != ConnState.ONLINE || (if (chunked) !signaling.chunkedFiles else !signaling.deferredFiles)) {
+            val error = if (signaling.state.value == ConnState.ONLINE && chunked) "Обновите сервер для передачи больших файлов." else "Нет связи с сервером. Повторите загрузку."
+            setDownload(AttachmentDownloadState(false, error))
             return
         }
         if (!attachmentDownloadMutex.tryLock()) {
             setDownload(AttachmentDownloadState(false, "Другая загрузка выполняется. Повторите позже."))
             return
         }
-        setDownload(AttachmentDownloadState(true))
+        // A non-null path may refer to a removed or invalid local file.
+        // Clear only that stale path, preserving the encrypted remote manifest.
+        val att = original.copy(path = null)
+        if (original.path != null) updateMessage(chatId, msgId) { if (it.att == original) it.copy(att = att) else it }
+        fun stillExpected() = _state.value.profile?.token == profile.token &&
+            _state.value.messages[chatId].orEmpty().any {
+                it.id == msgId && it.fromMe == msg.fromMe &&
+                    (if (it.fromMe && chunked) me else it.from.ifBlank { chatId }) == from &&
+                    it.att?.let { a -> a.remoteSha256 == sha && a.size == att.size && a.path == null } == true
+            }
+        setDownload(AttachmentDownloadState(true, progress = if (chunked) 0f else null))
         attachmentDownloadJob = scope.launch {
+            var temp: File? = null
             try {
+                if (chunked) {
+                    val key = ensurePeerKey(from)
+                    if (key == null) { setDownload(AttachmentDownloadState(false, "Не удалось проверить ключ отправителя.")); return@launch }
+                    val staged = withContext(Dispatchers.IO) {
+                        if (ctx.cacheDir.usableSpace < att.size * 2 + 16L * 1024 * 1024) null else attachments.downloadTemp()
+                    }
+                    if (staged == null) { setDownload(AttachmentDownloadState(false, "Недостаточно свободного места.")); return@launch }
+                    temp = staged
+                    val count = ChunkedAttachment.count(att.size)
+                    val out = withContext(Dispatchers.IO) { staged.outputStream() }
+                    try {
+                        for (part in 0 until count) {
+                            if (!stillExpected()) return@launch
+                            val response = chunkRequest("large-get", from, wireId, JSONObject().put("index", part), download = true)
+                            val reason = response?.optString("reason").orEmpty()
+                            if (response == null || reason.isNotBlank()) {
+                                setDownload(AttachmentDownloadState(false, chunkError(reason))); return@launch
+                            }
+                            val bytes = if (response.optInt("index", -1) == part && response.optInt("total") == count)
+                                withContext(Dispatchers.Default) { ChunkedAttachment.open(key,from,me,wireId,att.size,part,response.optString("enc")) }
+                                else null
+                            if (bytes == null) {
+                                setDownload(AttachmentDownloadState(false, "Не удалось проверить подлинность файла.")); return@launch
+                            }
+                            withContext(Dispatchers.IO) { out.write(bytes) }
+                            setDownload(AttachmentDownloadState(true, progress = minOf(.99f, (part + 1f) / count)))
+                            delay(130L)
+                        }
+                        withContext(Dispatchers.IO) { out.fd.sync() }
+                    } finally { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { out.close() } }
+                    if (!stillExpected()) return@launch
+                    val saved = withContext(Dispatchers.IO) { attachments.commitChunkDownload("$from:$chatId:$msgId",att,staged) }
+                    if (saved == null) { setDownload(AttachmentDownloadState(false, "Файл повреждён или не удалось сохранить.")); return@launch }
+                    if (!stillExpected()) {
+                        if (_state.value.messages.values.flatten().none { it.att?.path == saved.path })
+                            withContext(Dispatchers.IO) { attachments.fileOf(saved)?.delete() }
+                        return@launch
+                    }
+                    updateMessage(chatId,msgId) { if (it.att == att) it.copy(att=saved) else it }
+                    if (!withContext(Dispatchers.IO) { writeState() }) {
+                        updateMessage(chatId,msgId) { if (it.att?.path == saved.path) it.copy(att=att) else it }
+                        setDownload(AttachmentDownloadState(false, "Не удалось сохранить файл. Повторите загрузку."))
+                    } else setDownload(null)
+                    return@launch
+                }
                 val rid = UUID.randomUUID().toString()
                 val response = ask(JSONObject().put("type", "file-get").put("from", from).put("id", msgId).put("rid", rid), 150_000L) {
                     it.optString("type") == "file-result" && it.optString("rid") == rid &&
@@ -960,11 +1020,6 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     setDownload(AttachmentDownloadState(false, "Не удалось проверить подлинность файла."))
                     return@launch
                 }
-                fun stillExpected() = _state.value.profile?.token == profile.token &&
-                    _state.value.messages[chatId].orEmpty().any {
-                        it.id == msgId && !it.fromMe && it.from.ifBlank { chatId } == from &&
-                            it.att?.let { a -> a.remoteSha256 == sha && a.path == null } == true
-                    }
                 if (!stillExpected()) return@launch
                 val saved = withContext(Dispatchers.IO) {
                     if (!stillExpected()) null else runCatching {
@@ -993,9 +1048,28 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { setDownload(AttachmentDownloadState(false, "Ошибка загрузки. Повторите попытку.")) }
             finally {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { temp?.delete() }
                 attachmentDownloadMutex.unlock()
                 if (_attachmentDownloads.value[index]?.loading == true) setDownload(null)
             }
+        }
+    }
+
+    private fun chunkError(reason: String): String = when (reason) {
+        "expired-or-unavailable" -> "Срок хранения файла истёк или файл отсутствует. Попросите отправить его ещё раз."
+        "busy" -> "Сервер занят. Повторите попытку позже."
+        "recipient-update-required", "update-required" -> "Обновите BAG на устройствах получателя для передачи большого файла."
+        "file-storage-full" -> "Хранилище вложений на сервере заполнено. Повторите отправку позже."
+        "file-conflict", "bad-file", "file-order", "file-incomplete" -> "Не удалось проверить большой файл."
+        else -> "Не удалось получить подтверждение сервера. Повторите попытку."
+    }
+
+    private suspend fun chunkRequest(type: String, peer: String, id: String, fields: JSONObject, download: Boolean = false): JSONObject? {
+        val rid = UUID.randomUUID().toString()
+        fields.put("type",type).put("id",id).put("rid",rid).put(if (download) "from" else "to",peer)
+        return ask(fields, 30_000L) {
+            it.optString("type") == "large-result" && it.optString("request") == type &&
+                it.optString("rid") == rid && it.optString("peer") == peer && it.optString("id") == id
         }
     }
 
@@ -1289,7 +1363,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     /** Переслать сообщение в другой чат (вложение берётся из локального файла). */
     fun forwardMessage(target: String, m: Message) {
-        if (m.att?.let { it.remoteSha256 != null && it.path == null } == true) return
+        if (m.att?.let { it.remoteSha256 != null && attachments.fileOf(it) == null } == true) return
         val att = m.att?.let { a ->
             if (a.kind == "poll" || a.kind == "event") {
                 val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
@@ -1574,7 +1648,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         return true
     }
 
-    /** Файл или музыка (до 5 МиБ). Возвращает false, если файл слишком большой или не читается. */
+    /** Файл или музыка (до 100 МиБ). Возвращает false, если файл слишком большой или не читается. */
     fun sendFile(peer: String, uri: android.net.Uri, kind: String): Boolean {
         val id = UUID.randomUUID().toString()
         val a = attachments.importFile(id, uri, kind) ?: return false
@@ -1833,7 +1907,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private suspend fun deferredManifest(m: Message, payload: JSONObject): String? {
         if (!signaling.deferredFiles || !isLargeAttachment(m)) return null
         val a = m.att ?: return null
-        if (a.kind !in setOf("photo", "file", "music", "voice", "vnote") || a.size > AttachmentStore.MAX_BYTES) return null
+        if (a.kind !in setOf("photo", "file", "music", "voice", "vnote") || a.size > AttachmentStore.LEGACY_BYTES) return null
         val hash = withContext(Dispatchers.IO) { attachments.sha256(a) } ?: return null
         return withContext(Dispatchers.Default) {
             val meta = JSONObject().put("kind", a.kind).put("name", a.name).put("mime", a.mime)
@@ -1880,6 +1954,15 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private suspend fun resendNow(m: Message) {
         if (signaling.state.value != ConnState.ONLINE) return
         val me = myId ?: return
+        if ((m.att?.size ?: 0L) > AttachmentStore.LEGACY_BYTES) {
+            try { resendChunked(m,me) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                setStatus(m.chatId,m.id,MsgStatus.FAILED,MsgStatus.SENDING)
+                if (appInForeground) android.widget.Toast.makeText(ctx,"Не удалось отправить большой файл. Повторите отправку.",android.widget.Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         if (m.chatId.startsWith("g-")) { resendGroup(m); return }
         val self = m.chatId == me
         val key = keyFor(m.chatId)
@@ -1930,6 +2013,101 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
         if (ok && (self || !signaling.durableAck)) setStatus(m.chatId, m.id, if (self) MsgStatus.DELIVERED else MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
         else if (m.status != MsgStatus.SENDING) setStatus(m.chatId, m.id, MsgStatus.SENDING)
+    }
+
+    /** Each transfer is routed to one authenticated recipient (or own linked
+     * devices). Only one chunk is in memory until its durable ACK. A transport
+     * restart resumes from the server's acknowledged index, never reuses a
+     * nonce, and leaves the normal message acceptance machinery unchanged. */
+    private suspend fun resendChunked(m: Message, me: String) {
+        val a = m.att ?: return
+        val profile = _state.value.profile ?: return
+        val local = attachments.fileOf(a)
+        fun fail(reason: String) {
+            if (_state.value.profile?.token != profile.token) return
+            setStatus(m.chatId,m.id,MsgStatus.FAILED,MsgStatus.SENDING)
+            if (appInForeground) android.widget.Toast.makeText(ctx,chunkError(reason),android.widget.Toast.LENGTH_LONG).show()
+        }
+        if (!signaling.chunkedFiles) {
+            setStatus(m.chatId,m.id,MsgStatus.FAILED,MsgStatus.SENDING)
+            if (appInForeground) android.widget.Toast.makeText(ctx,"Сервер не поддерживает передачу больших файлов. Обновите сервер и повторите отправку.",android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        if (local == null || a.size !in (AttachmentStore.LEGACY_BYTES + 1)..AttachmentStore.MAX_BYTES || a.kind == "photo") { fail("bad-file"); return }
+        val digest = withContext(Dispatchers.IO) { attachments.sha256(a) } ?: run { fail("bad-file"); return }
+        val group = if (m.chatId.startsWith("g-")) _state.value.chats.find { it.id == m.chatId } else null
+        if (m.chatId.startsWith("g-") && (group == null || me !in group.members || m.chatId in _state.value.departedGroups)) return
+        val peers = if (group != null) group.members.filter { it != me && it !in m.acceptedBy }
+            else if (m.chatId == me) emptyList() else listOf(m.chatId)
+        fun stillSending() = _state.value.profile?.token == profile.token &&
+            _state.value.messages[m.chatId].orEmpty().any { it.id==m.id && it.fromMe && it.status!=MsgStatus.FAILED }
+        val body = JSONObject().put("text",m.text).put("reply",m.replyText.orEmpty()).put("name",profile.name)
+            .put("att",JSONObject().put("kind",a.kind).put("name",a.name).put("mime",a.mime)
+                .put("size",a.size).put("rh",digest))
+        if(group != null) body.put("gid",group.id).put("gt",group.title).put("gm",JSONArray(group.members))
+            .put("go",group.groupOwner).put("gr",group.groupRevision)
+        suspend fun upload(peer:String,key:ByteArray,wireId:String,kind:String,manifestBody:String, sync:Boolean):String? {
+            if (!stillSending() || signaling.state.value!=ConnState.ONLINE) return "network"
+            val manifest=withContext(Dispatchers.Default) { Crypto.sealText(key,aad(kind,me,peer,wireId),manifestBody) }
+            if (manifest.length > 32768) return "bad-file"
+            val begin=chunkRequest("large-begin",peer,wireId,JSONObject().put("size",a.size).put("manifest",manifest))
+                ?:return "network"
+            if (begin.optBoolean("skip") && sync) return null
+            begin.optString("reason").takeIf { it.isNotBlank() }?.let { return it }
+            val count=ChunkedAttachment.count(a.size)
+            val first=begin.optInt("next",-1)
+            if(first !in 0..count) return "bad-file"
+            val src=withContext(Dispatchers.IO) { java.io.RandomAccessFile(local,"r") }
+            try {
+                for(i in first until count) {
+                    if (!stillSending()) return "network"
+                    val bytes=withContext(Dispatchers.IO) {
+                        ByteArray(ChunkedAttachment.length(a.size,i)).also { src.seek(i.toLong()*ChunkedAttachment.CHUNK); src.readFully(it) }
+                    }
+                    val enc=withContext(Dispatchers.Default) { ChunkedAttachment.seal(key,me,peer,wireId,a.size,i,bytes) }
+                    val ack=chunkRequest("large-put",peer,wireId,JSONObject().put("index",i).put("enc",enc)) ?: return "network"
+                    ack.optString("reason").takeIf { it.isNotBlank() }?.let { return it }
+                    if(ack.optInt("next",-1)!=i+1) return "file-order"
+                    delay(130L)
+                }
+            } finally { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { src.close() } }
+            val finished=chunkRequest("large-finish",peer,wireId,JSONObject()) ?:return "network"
+            finished.optString("reason").takeIf { it.isNotBlank() }?.let { return it }
+            if(!finished.optBoolean("done")||finished.optInt("next")!=count) return "file-incomplete"
+            if(!stillSending()) return "network"
+            val packet=JSONObject().put("type",kind).put("to",peer).put("id",wireId).put("enc",manifest).put("largeFile",true)
+            if(!sendMessageFrame(m,packet,reportOversize=!sync)) return "network"
+            if(!sync) noteAcceptance(m)
+            return null
+        }
+
+        for(peer in peers) {
+            val key=keyFor(peer) ?: run {
+                when(messagePeerKey(peer)) {
+                    MessagePeerKey.READY -> Unit
+                    MessagePeerKey.UNAVAILABLE -> fail("unknown-account")
+                    MessagePeerKey.RETRY -> Unit
+                }
+                return
+            }
+            val reason=upload(peer,key,m.id,"msg",body.toString(),false)
+            if(reason!=null) {
+                if(reason !in setOf("network","busy","expired-or-unavailable")) fail(reason)
+                return
+            }
+        }
+        // Best effort sync: legacy linked devices cannot receive >5 MiB. Never
+        // send an oversized eager frame or falsely advertise compatibility.
+        if (_devices.value.any { !it.current }) keyFor(me)?.let { own ->
+            val syncId="s-"+m.id
+            if(validMessageId(syncId)) {
+                val reason=upload(me,own,syncId,"sync",JSONObject(body.toString()).put("k","msg")
+                    .put("peer",m.chatId).put("mid",m.id).put("ts",m.time).toString(),true)
+                if(reason!=null && appInForeground && reason !in setOf("network","busy"))
+                    android.widget.Toast.makeText(ctx,"Большой файл не синхронизирован с другими устройствами: "+chunkError(reason),android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+        if(m.chatId==me) setStatus(m.chatId,m.id,MsgStatus.DELIVERED,MsgStatus.SENDING)
     }
 
     fun retry(m: Message) {
@@ -2023,7 +2201,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         // Keep the encrypted manifest so an explicitly cleared incoming file
         // can be downloaded again while the server's retention window lasts.
         mutate { state -> state.copy(messages = state.messages.mapValues { (_, list) ->
-            list.map { msg -> val a = msg.att; if (!msg.fromMe && a?.remoteSha256 != null) msg.copy(att = a.copy(path = null)) else msg }
+            list.map { msg -> val a = msg.att; if (a?.remoteSha256 != null) msg.copy(att = a.copy(path = null)) else msg }
         }) }
     }
 

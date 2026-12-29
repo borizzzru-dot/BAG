@@ -67,10 +67,12 @@ class Signaling(private val scope: CoroutineScope) {
         private set
     @Volatile var deferredFiles: Boolean = false
         private set
+    @Volatile var chunkedFiles: Boolean = false
+        private set
 
     fun start(serverUrl: String, id: String, name: String, token: String, device: String = "", pub: String = "", push: String = "", hideOnline: Boolean = false, storyViews: Boolean = true, storyAudience: String = "public", storyContacts: List<String> = emptyList()) {
         startRaw(serverUrl, JSONObject().put("type", "hello").put("id", id).put("name", name).put("token", token)
-            .put("device", device).put("pub", pub).put("durableAck", true).put("deferredFiles", true).put("rxFrameBytes", MAX_SIGNAL_FRAME_CHARS).put("hideOnline", hideOnline).put("storyViews", storyViews).put("storyAudience", storyAudience).put("storyContacts", org.json.JSONArray(storyContacts))
+            .put("device", device).put("pub", pub).put("durableAck", true).put("deferredFiles", true).put("chunkedFiles", true).put("rxFrameBytes", MAX_SIGNAL_FRAME_CHARS).put("hideOnline", hideOnline).put("storyViews", storyViews).put("storyAudience", storyAudience).put("storyContacts", org.json.JSONArray(storyContacts))
             .apply { if (push.isNotBlank()) put("fcm", push) })
     }
 
@@ -99,6 +101,7 @@ class Signaling(private val scope: CoroutineScope) {
         frameLimit = LEGACY_SERVER_FRAME_BYTES
         durableAck = false
         deferredFiles = false
+        chunkedFiles = false
         _state.value = ConnState.OFFLINE
     }
 
@@ -203,6 +206,7 @@ class Signaling(private val scope: CoroutineScope) {
                         attempt = 0
                         durableAck = msg.optBoolean("durableAck")
                         deferredFiles = durableAck && msg.optBoolean("deferredFiles")
+                        chunkedFiles = durableAck && msg.optBoolean("chunkedFiles") && msg.optLong("maxAttachmentBytes") >= 100L * 1024 * 1024
                         frameLimit = negotiatedFrameLimit(msg.optInt("maxFrameBytes"))
                         _state.value = ConnState.ONLINE
                     }
@@ -258,6 +262,7 @@ class Signaling(private val scope: CoroutineScope) {
         frameLimit = LEGACY_SERVER_FRAME_BYTES
         durableAck = false
         deferredFiles = false
+        chunkedFiles = false
         _state.value = ConnState.OFFLINE
         emit(g, JSONObject().put("type", "disconnected"))
         if (!running) return
