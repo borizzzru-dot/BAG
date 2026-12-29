@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -43,6 +45,7 @@ object PipState { val active = kotlinx.coroutines.flow.MutableStateFlow(false) }
 
 class MainActivity : ComponentActivity() {
     private var projectionTarget: Pair<String, String>? = null
+    private var swallowedVolumeDown = false
     private val projectionLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
         val d = r.data
         val target = projectionTarget
@@ -70,6 +73,12 @@ class MainActivity : ComponentActivity() {
         val app = application as BagApp
         lifecycleScope.launch {
             kotlinx.coroutines.flow.combine(app.calls.session, app.groupCalls.session) { a, b -> a to b }.collect { (sess, grp) ->
+                // Activity-only keep-awake. Android still allows explicit locking,
+                // proximity blackout and normal sleep while BAG is backgrounded.
+                val ongoing = (sess != null && !(sess.incoming && sess.phase == Phase.RINGING)) ||
+                    grp?.phase == GPhase.ACTIVE
+                if (ongoing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 if (Build.VERSION.SDK_INT >= 27) {
                     setShowWhenLocked(sess != null || grp != null)
                     setTurnScreenOn((sess?.incoming == true && sess.phase == Phase.RINGING) || (grp?.incoming == true && grp.phase == GPhase.RINGING))
@@ -117,6 +126,20 @@ class MainActivity : ComponentActivity() {
 
     private fun updatePip(videoCall: Boolean) {
         if (Build.VERSION.SDK_INT >= 26) runCatching { setPictureInPictureParams(pipParams(videoCall)) }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0) swallowedVolumeDown = (application as BagApp).silenceIncomingCall()
+                if (swallowedVolumeDown) return true
+            }
+            if (event.action == KeyEvent.ACTION_UP && swallowedVolumeDown) {
+                swallowedVolumeDown = false
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStop() {

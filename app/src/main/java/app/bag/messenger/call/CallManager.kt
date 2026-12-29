@@ -3,8 +3,6 @@ package app.bag.messenger.call
 import android.Manifest
 import android.content.pm.PackageManager
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.content.Intent
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -187,15 +185,20 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private val pendingIce = mutableListOf<Pair<String?, IceCandidate>>()
     private var remoteDescSet = false
     private var ringtone: Ringtone? = null
+    private var incomingSilenced = false
+    private var audioPrepared = false
     private var timeoutJob: Job? = null
     private var disconnectJob: Job? = null
     private var connectJob: Job? = null
     private var restartAttempts = 0
-    private var focusRequest: AudioFocusRequest? = null
-    private var focused = true
+    private var focused = false
+    private var playoutVolume = 0.0
     private var communicationListener: AudioManager.OnCommunicationDeviceChangedListener? = null
     private var proximityLock: PowerManager.WakeLock? = null
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val callAudioFocus = CallAudioFocus(audioManager, ::onFocusChanged) {
+        _lastEnded.value = "Звуковой канал временно занят другим приложением"
+    }
 
     init {
         scope.launch { repo.callSignals.collect { runCatching { onSignal(it) } } }
@@ -354,6 +357,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         if (m != null && s.sharing) m.micMuted = s.micOn   // звук устройства продолжает идти при выключенном микрофоне
         else audioTrack?.setEnabled(!s.micOn && focused)
         _session.value = s.copy(micOn = !s.micOn)
+        if (!s.micOn) callAudioFocus.foreground()
     }
 
     fun toggleCamera() {
@@ -427,6 +431,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     /** Приложение вернулось на передний план: если идёт видеозвонок с включённой камерой, проверяем и оживляем камеру. */
     fun onForeground() {
         val s = _session.value ?: return
+        callAudioFocus.foreground()
         if (s.video && s.camOn && videoTrack != null && !s.sharing) restartCamera()
     }
 
@@ -521,6 +526,9 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         }
     }
 
+    /** CallService has actually called startForeground, not just been scheduled. */
+    fun onCallServiceReady() { callAudioFocus.serviceReady() }
+
     fun onForegroundServiceFailed() {
         val s = _session.value ?: return
         if (!s.incoming || s.phase != Phase.RINGING) hangUp("Не удалось запустить службу звонка: проверьте разрешения", CallResult.FAILED)
@@ -573,7 +581,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 if (m.start(proj)) {
                     // выключенный микрофон не должен глушить звук устройства: трек остаётся включённым, а голос обнуляем в миксере
                     m.micMuted = !s.micOn
-                    if (!s.micOn) audioTrack?.setEnabled(true)
+                    if (!s.micOn) audioTrack?.setEnabled(focused)
                     mixer = m; mixerRef = m; withAudio = true
                     // через несколько секунд проверяем, идёт ли звук, и честно говорим, если нет
                     scope.launch {
@@ -685,7 +693,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private fun swapAudioProcessing(voiceMode: Boolean) {
         val f = factory ?: return
         val snd = audioSender ?: return
-        val enabled = audioTrack?.enabled() ?: true
+        val enabled = audioTrack?.enabled() ?: false
         val c = voiceConstraints(repo.state.value.settings, voiceMode)
         runCatching {
             val src = f.createAudioSource(c)
@@ -703,6 +711,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val s = _session.value ?: return
         speakerWanted = !s.speakerOn
         btWanted = false
+        callAudioFocus.foreground()
         applyRoute()
     }
 
@@ -1108,7 +1117,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 if (isCurrent(epoch)) hangUp("Не удалось включить шифрование кадров", CallResult.FAILED)
             }
             val tr = receiver.track()
-            if (tr is AudioTrack) scope.launch { if (isCurrent(epoch)) tr.setEnabled(focused) }
+            if (tr is AudioTrack) scope.launch { if (isCurrent(epoch)) configureRemoteAudio(tr) }
             if (tr is VideoTrack) scope.launch {
                 if (!isCurrent(epoch)) return@launch
                 _remoteVideo.value = tr
@@ -1228,24 +1237,11 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     // ------------------------------------------------------------------ звук
     @Suppress("DEPRECATION")
     private fun prepareAudio() {
-        focused = true
+        audioPrepared = true
+        callAudioFocus.prepare()
         val epoch = generation
-        runCatching {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(
-                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-                ).setOnAudioFocusChangeListener({ focus ->
-                    if (isCurrent(epoch)) onFocusChanged(focus == AudioManager.AUDIOFOCUS_GAIN)
-                }, Handler(Looper.getMainLooper())).build()
-            focusRequest = req
-            val granted = audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            if (!granted) { focused = false; _lastEnded.value = "Звуковой канал занят другим приложением" }
-        }
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         speakerWanted = null
         btWanted = true
-        applyRoute()
         // гарнитуру подключили/отключили посреди звонка — переключаем звук сразу
         val cb = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
@@ -1265,12 +1261,21 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         }
     }
 
-    private fun onFocusChanged(gain: Boolean) {
-        focused = gain
+    private fun onFocusChanged(state: CallAudioState) {
+        focused = state.enabled
+        playoutVolume = state.playoutVolume
         val s = _session.value ?: return
-        // Silence both microphone and remote playout while another app owns call audio.
-        audioTrack?.setEnabled(gain && (s.micOn || mixer != null))
-        pc?.receivers?.forEach { receiver -> (receiver.track() as? AudioTrack)?.setEnabled(gain) }
+        if (focused) {
+            runCatching { audioManager.mode = AudioManager.MODE_IN_COMMUNICATION }
+            applyRoute()
+        }
+        runCatching { audioTrack?.setEnabled(focused && (s.micOn || mixer != null)) }
+        pc?.receivers?.forEach { receiver -> (receiver.track() as? AudioTrack)?.let(::configureRemoteAudio) }
+    }
+
+    private fun configureRemoteAudio(track: AudioTrack) {
+        runCatching { track.setVolume(playoutVolume) }
+        runCatching { track.setEnabled(focused) }
     }
 
     private fun isBt(d: AudioDeviceInfo): Boolean = when (d.type) {
@@ -1302,6 +1307,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     @Suppress("DEPRECATION")
     private fun applyRoute() {
         val s0 = _session.value ?: return
+        if (!focused) return
         runCatching {
             val bt = btDevice()
             val useBt = bt != null && btWanted
@@ -1349,13 +1355,15 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
     @Suppress("DEPRECATION")
     private fun restoreAudio() {
-        runCatching { focusRequest?.let { audioManager.abandonAudioFocusRequest(it) } }
-        focusRequest = null
+        if (!audioPrepared) return
+        audioPrepared = false
+        callAudioFocus.stop()
         runCatching { deviceCb?.let { audioManager.unregisterAudioDeviceCallback(it) } }
         deviceCb = null
         if (Build.VERSION.SDK_INT >= 31) runCatching { communicationListener?.let { audioManager.removeOnCommunicationDeviceChangedListener(it) } }
         communicationListener = null
-        focused = true
+        focused = false
+        playoutVolume = 0.0
         runCatching {
             if (Build.VERSION.SDK_INT >= 31) audioManager.clearCommunicationDevice()
             else if (audioManager.isBluetoothScoOn) { audioManager.isBluetoothScoOn = false; audioManager.stopBluetoothSco() }
@@ -1365,9 +1373,22 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     }
 
     private fun startRingtone() {
+        incomingSilenced = false
         runCatching {
             ringtone = RingtoneManager.getRingtone(app, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))?.also { it.play() }
         }
+    }
+
+    /** Silence only an unanswered incoming call; it can still be accepted or declined. */
+    fun silenceIncomingRingtone(): Boolean {
+        val s = _session.value ?: return false
+        if (!s.incoming || s.phase != Phase.RINGING) return false
+        stopRingtone()
+        if (!incomingSilenced && repo.state.value.settings.notifyCalls) {
+            incomingSilenced = true
+            Notifier.silenceIncomingCall(app, repo.nameOf(s.peerId), s.video)
+        }
+        return true
     }
 
     private fun stopRingtone() { runCatching { ringtone?.stop() }; ringtone = null }

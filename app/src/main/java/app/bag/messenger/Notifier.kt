@@ -101,23 +101,30 @@ object Notifier {
         post(ctx, ID_WAKE_PENDING, n)
     }
 
-    fun incomingCall(ctx: Context, name: String, video: Boolean, group: Boolean = false) {
+    fun incomingCall(ctx: Context, name: String, video: Boolean, group: Boolean = false, silent: Boolean = false) {
         if (!allowed(ctx)) return
         val n = NotificationCompat.Builder(ctx, CH_CALLS)
             .setSmallIcon(R.drawable.ic_stat_bag)
             .setContentTitle(name).setContentText(if (group) (if (video) "Входящий групповой видеозвонок" else "Входящий групповой звонок") else if (video) "Входящий видеозвонок" else "Входящий звонок")
             .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX)
-            .setOngoing(true).setOnlyAlertOnce(true)
+            .setOngoing(true).setOnlyAlertOnce(true).setSilent(silent)
             .apply {
                 // Android 14+ can prohibit full-screen intents independently of notification permission.
                 // An ordinary high-priority call notification remains the safe fallback.
                 val fullScreenAllowed = Build.VERSION.SDK_INT < 34 ||
                     ctx.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
-                if (fullScreenAllowed) setFullScreenIntent(openIntent(ctx, null, 4), true)
+                if (!silent && fullScreenAllowed) setFullScreenIntent(openIntent(ctx, null, 4), true)
             }
             .setContentIntent(openIntent(ctx, null, 1))
             .build()
         post(ctx, ID_CALL, n)
+    }
+
+    fun silenceIncomingCall(ctx: Context, name: String, video: Boolean, group: Boolean = false) {
+        // Cancel any channel alert currently sounding, then retain an actionable
+        // silent notification without another full-screen launch.
+        cancelIncomingCall(ctx)
+        incomingCall(ctx, name, video, group, silent = true)
     }
 
     fun cancelIncomingCall(ctx: Context) = NotificationManagerCompat.from(ctx).cancel(ID_CALL)

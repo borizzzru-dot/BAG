@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.bag.messenger.call.LinkQuality
@@ -41,8 +44,9 @@ fun QualityBadge(rows: List<Pair<String, LinkQuality>>, relay: Boolean, modifier
     val level = known.minOrNull() ?: 0
     val color = when (level) { 3 -> QGood; 2 -> QMid; 1 -> QBad; else -> Color.White.copy(alpha = 0.4f) }
     Row(
-        modifier.clip(RoundedCornerShape(8.dp)).clickable { open = true }.padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(RoundedCornerShape(8.dp))
+            .semantics { contentDescription = "Качество связи" }.clickable { open = true }.padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
     ) {
         for (i in 1..3) Box(
             Modifier.width(4.dp).height((6 + i * 4).dp)

@@ -64,6 +64,8 @@ class CallService : Service() {
             } else startForeground(Notifier.ID_ONGOING, n)
         }.isSuccess
         if (started) {
+            bag.calls.onCallServiceReady()
+            bag.groupCalls.onCallServiceReady()
             if (share) { bag.calls.onShareServiceReady(); bag.groupCalls.onShareServiceReady() }
         } else {
             if (share) {
