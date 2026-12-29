@@ -21,7 +21,7 @@ android {
         versionCode = 41
         versionName = "0.9.22"
         // Встроенный сервер BAG. Менять адрес можно в Настройки → Сервер (для опытных)
-        buildConfigField("String", "DEFAULT_SERVER", "\"wss://bag.al29bag.site:8443\"")
+        buildConfigField("String", "DEFAULT_SERVER", "\"wss://bag.al29bag.site\"")
         // Публичный STUN нужен только для обнаружения внешнего адреса; медиа идёт напрямую между устройствами
         buildConfigField("String", "STUN_URL", "\"stun:stun.l.google.com:19302\"")
     }
