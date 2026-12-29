@@ -56,6 +56,8 @@ import app.bag.messenger.ui.common.LocalRepo
 import app.bag.messenger.ui.common.TileGlyph
 import app.bag.messenger.ui.common.TileSectionTitle
 import app.bag.messenger.ui.common.bagTile
+import app.bag.messenger.ui.theme.glassWindowHeight
+import app.bag.messenger.ui.theme.glassSpacing
 import app.bag.messenger.ui.theme.GlassTopAppBar
 import app.bag.messenger.ui.theme.LocalGlass
 
@@ -82,7 +84,7 @@ fun ProfileScreen(onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             BoxWithConstraints(
-                Modifier.widthIn(max = 560.dp).fillMaxWidth().bagTile(hero = true, shape = RoundedCornerShape(32.dp)).padding(18.dp),
+                Modifier.widthIn(max = 560.dp).fillMaxWidth().bagTile(hero = true, shape = RoundedCornerShape(32.dp)).padding(glassSpacing(18.dp)),
             ) {
                 val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.25f
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
@@ -156,7 +158,7 @@ private fun ProfileButton(icon: ImageVector, title: String, onClick: () -> Unit,
 private fun Shortcut(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Column(
         modifier.bagTile(shape = RoundedCornerShape(26.dp)).clickable(role = Role.Button, onClick = onClick)
-            .defaultMinSize(minHeight = 134.dp).padding(14.dp),
+            .defaultMinSize(minHeight = glassWindowHeight(134.dp)).padding(glassSpacing(14.dp)),
         verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.Start,
     ) {
         TileGlyph(icon)

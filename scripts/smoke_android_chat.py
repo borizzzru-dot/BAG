@@ -365,6 +365,9 @@ def main():
         ]
         fake["messages"]["smoke_media"].append({"id": "media_pending", "me": False, "text": "", "t": now+len(media), "st": "DELIVERED",
             "att": {"k": "file", "n": "large.bin", "m": "application/octet-stream", "s": 1048576, "rh": "a"*64}})
+        fake["messages"]["smoke_media"].insert(0, {
+            "id": "media_big", "me": False, "text": "", "t": now-10000, "st": "DELIVERED",
+            "att": {"k": "file", "n": "over-20mb.bin", "m": "application/octet-stream", "s": 21*1024*1024, "rh": "b"*64}})
     if phase == "social":
         # Synthetic, public landmark, not a real account's location. No tile
         # provider traffic: the offline card must remain useful without consent.
@@ -397,6 +400,10 @@ def main():
             find("Smoke incoming", timeout=30)
         find("Smoke outgoing")
         if phase == "social":
+            for action in ("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"):
+                for mime in ("image/jpeg", "video/mp4"):
+                    eligible = shell("cmd", "package", "query-activities", "--brief", "-a", action, "-t", mime)
+                    assert PACKAGE in eligible, f"BAG absent from sharesheet: {action}/{mime}"
             # Both call actions are visible and aligned in the header.
             audio = bounds("Звонок")
             video = bounds("Видеозвонок")
@@ -531,10 +538,12 @@ def main():
             find("large.bin")
             find("Загрузить")
             capture("deferred-placeholder")
-            tap("Загрузить")
+            tap("large.bin")
             find("Нет связи с сервером", timeout=15)
             find("Повторить")
             capture("deferred-offline")
+            tap("Закрыть просмотр")
+            find("Прикрепить")
             scroll_find("smoke-archive.bin", forward=False)
             tap("smoke-archive.bin")
             find("Просмотр файла")
@@ -559,7 +568,22 @@ def main():
             tap("Фото")
             find("Просмотр изображения")
             capture("viewer-photo")
+            tap("Сохранить в галерею")
+            find("Открыть сохранённый файл", timeout=25)
+            capture("viewer-saved-to-gallery")
+            exported = shell("content","query","--uri","content://media/external/images/media","--projection","_display_name")
+            assert "smoke-photo" in exported, "Photo was not published to the device gallery"
             back()
+            find("Прикрепить")
+            scroll_find("over-20mb.bin", forward=False)
+            tap("over-20mb.bin")
+            find("Файл больше 20 МБ. Загрузить для просмотра?")
+            capture("large-download-confirmation")
+            tap("Загрузить")
+            find("Нет связи с сервером", timeout=15)
+            find("Повторить")
+            capture("large-download-offline")
+            tap("Закрыть просмотр")
             find("Прикрепить")
         if phase in ("all", "garden"):
             capture("chat")
@@ -684,6 +708,65 @@ def main():
             assert sum(d>12 for d in mode_deltas)>=4, f"Glass modes visually indistinguishable: {mode_deltas}"
             tap("Реалистичный")
             find("Реалистичный")
+            scroll_find("Цвет стекла")
+            tap("Мята")
+            # State is encrypted at rest; verify persisted settings through the
+            # actual user interface across process restarts, not plaintext files.
+            scroll_find("#30BDA7")
+            capture("glass-custom-color")
+            def scale_controls():
+                # Require the size label, its percentage, and the entire slider
+                # in the same accessibility frame before interacting.
+                _,w,h,_ = raw_frame()
+                for _ in range(6):
+                    visible = list(nodes())
+                    label = next((n for n in visible if n.get("text")=="Размер окошек"),None)
+                    slider = next((n for n in visible if n.get("content-desc")=="Размер окошек"),None)
+                    if label is not None and slider is not None:
+                        row = tuple(map(int,re.findall(r"\d+",label.attrib["bounds"])))
+                        sb = tuple(map(int,re.findall(r"\d+",slider.attrib["bounds"])))
+                        values = []
+                        for n in visible:
+                            value = n.get("text","")
+                            if re.fullmatch(r"\d+%",value):
+                                bx1,by1,bx2,by2=map(int,re.findall(r"\d+",n.attrib["bounds"]))
+                                if max(row[1],by1)<min(row[3],by2):
+                                    values.append(value)
+                        if len(values)==1 and sb[3] < h-40 and sb[3]-sb[1]>=20:
+                            return values[0],slider
+                    shell("input","swipe",str(w//2),str(h*3//4),str(w//2),str(h//2),"350")
+                raise AssertionError("Glass size label, value or slider missing")
+            scroll_find("Размер окошек")
+            initial_size, slider = scale_controls()
+            assert initial_size=="100%", "Unexpected default glass size"
+            x1,y1,x2,y2=map(int,re.findall(r"\d+",slider.attrib["bounds"]))
+            shell("input","tap",str(x1+(x2-x1)*4//5),str((y1+y2)//2))
+            size, _ = scale_controls()
+            assert size!="100%", f"Glass panel size did not change: {size}"
+            capture("glass-custom-geometry")
+            # Leaving the screen allows its debounced encrypted state write to finish.
+            back()
+            time.sleep(1.5)
+            shell("am","force-stop",PACKAGE)
+            shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
+            tap("Настройки")
+            tap("Визуальная текстура")
+            scroll_find("#30BDA7")
+            scroll_find("Размер окошек")
+            assert scale_controls()[0]==size, "Glass panel size did not survive restart"
+            scroll_find("Сбросить настройки стекла")
+            tap("Сбросить настройки стекла")
+            back()
+            time.sleep(1.5)
+            shell("am","force-stop",PACKAGE)
+            shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
+            tap("Настройки")
+            tap("Визуальная текстура")
+            scroll_find("HEX-цвет")
+            assert not any("#30BDA7" in n.get("text","") for n in nodes()), "Glass tint did not reset"
+            scroll_find("Размер окошек")
+            assert scale_controls()[0]=="100%", "Glass size did not reset"
+            capture("glass-custom-reset")
             back()
             settings_title = top_title_geometry("Настройки")
             capture("glass-settings")
@@ -775,11 +858,54 @@ def main():
             assert imported == clip.read_bytes(), "Gallery video bytes changed or were corrupted"
             tap("BAG-smoke-video.mp4")
             find("Просмотр файла")
-            find("Видео готово", timeout=20)
+            # A two-second fixture can have reached its end by the first
+            # accessibility dump. Both playing and replay controls are valid.
+            find("Просмотр видео", timeout=20)
             capture("viewer-video")
+            if any("Пауза" in (n.get("text", ""), n.get("content-desc", "")) for n in nodes()):
+                tap("Пауза")
             tap("Воспроизвести")
             tap("Закрыть просмотр")
             find("Прикрепить")
+            # External app sends a genuine scoped URI grant (the adb Intent
+            # parser does not reliably migrate EXTRA_STREAM to ClipData).
+            from android_share_fixture import install_share_fixture, PACKAGE as GALLERY_PACKAGE
+            install_share_fixture(clip, adb)
+            prior_files = {name for name in shell("run-as",PACKAGE,"ls","files/att").splitlines() if name.endswith(".mp4")}
+            assert len(prior_files)==1, "Expected exactly one original queued attachment"
+            sender = f"{GALLERY_PACKAGE}/.ShareActivity"
+            # No-grant attempt must fail closed before showing any recipients.
+            print(shell("am","start","-W","-n",sender,"--ez","without_grant","true"), flush=True)
+            find("Поделиться через BAG")
+            find("Галерея не предоставила безопасный доступ")
+            capture("external-share-invalid-grant")
+            tap("Закрыть")
+            # Grant from the actual independent gallery UID; then cancel once.
+            print(shell("am","start","-W","-n",sender), flush=True)
+            find("Поделиться через BAG")
+            find("Кому отправить?", timeout=35)
+            tap("Smoke Peer")
+            tap("Отмена")
+            assert {name for name in shell("run-as",PACKAGE,"ls","files/att").splitlines() if name.endswith(".mp4")} == prior_files
+            print(shell("am","start","-W","-n",sender), flush=True)
+            find("Поделиться через BAG")
+            find("Кому отправить?", timeout=35)
+            capture("external-share-chooser")
+            tap("Smoke Peer")
+            find("Отправить")
+            capture("external-share-confirm")
+            tap("Отправить")
+            find("Прикрепить",timeout=35)
+            capture("external-share-complete")
+            find("в очереди: 2",timeout=25)
+            added_files = {name for name in shell("run-as",PACKAGE,"ls","files/att").splitlines() if name.endswith(".mp4")} - prior_files
+            assert len(added_files)==1, f"Expected one distinct shared video, found {added_files}"
+            assert adb("exec-out","run-as",PACKAGE,"cat","files/att/"+next(iter(added_files))) == clip.read_bytes(), "Shared MP4 bytes changed"
+            time.sleep(1.5)
+            shell("am","force-stop",PACKAGE)
+            shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity","--es","chat","smoke_peer")
+            find("BAG-smoke-video.mp4")
+            find("в очереди: 2")
     except Exception:
         capture("failure")
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))

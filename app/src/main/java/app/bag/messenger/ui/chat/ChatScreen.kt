@@ -79,6 +79,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -300,7 +301,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     fun sendAsync(job: () -> Boolean) {
         scope.launch {
             val ok = withContext(Dispatchers.IO) { job() }
-            if (!ok) actions.toast("Не удалось отправить: файл больше 5 МБ или недоступен")
+            if (!ok) actions.toast("Не удалось отправить: файл превышает допустимый размер или недоступен")
         }
     }
     // ---- запись голоса и видеокружков (по удержанию кнопки) ----
@@ -462,7 +463,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 }
                 if (ok) sent++ else if (mediaFile) rejectedMedia++
             }
-            if (rejectedMedia > 0) actions.toast("Отправлено $sent из ${chosen.size}. Видео отправляются в исходном виде: до 5 МБ на файл; проверьте размер и доступность.")
+            if (rejectedMedia > 0) actions.toast("Отправлено $sent из ${chosen.size}. Видео отправляются в исходном виде: до 100 МБ на файл (у старых версий меньше); проверьте размер и доступность.")
             else if (sent != chosen.size) actions.toast("Отправлено $sent из ${chosen.size}: проверьте доступность и размер файлов")
             if (uris.size > 10) actions.toast("За один раз отправляются не более 10 файлов")
         }
@@ -514,6 +515,16 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val rev = shown.asReversed()
     val listState = rememberLazyListState()
     LaunchedEffect(msgs.size) { if (!searching && !selectionMode) listState.animateScrollToItem(0) }
+
+    fun openMessageAttachment(m: Message, explicitDownload: Boolean = false) {
+        if (selectionMode || recMode != null || activeCall != null || activeGroupCall != null) return
+        val a = m.att ?: return
+        val local = repo.attachments.fileOf(a)
+        val action = attachmentOpenAction(local != null, a.remoteSha256 != null, a.size, explicitDownload)
+        keyboard?.hide(); focusManager.clearFocus()
+        openedAttachmentId = m.id
+        if (action == AttachmentOpenAction.FETCH) repo.downloadAttachment(m.chatId, m.id)
+    }
 
     Scaffold(
         containerColor = if (garden) Color.Transparent else MaterialTheme.colorScheme.background,
@@ -902,16 +913,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                 }
                             },
                             onToggleSelection = { selectedIds = toggleSelectedMessage(selectedIds, m.id) },
-                            onOpenAttachment = {
-                                if (!selectionMode && recMode == null && activeCall == null && activeGroupCall == null) {
-                                    val a = m.att
-                                    if (a == null || repo.attachments.fileOf(a) == null) actions.toast("Файл недоступен")
-                                    else {
-                                        keyboard?.hide(); focusManager.clearFocus()
-                                        openedAttachmentId = m.id
-                                    }
-                                }
-                            })
+                            onOpenAttachment = { openMessageAttachment(m) },
+                            onDownloadAttachment = { openMessageAttachment(m, explicitDownload = true) })
                     }
                 }
             }
@@ -1057,7 +1060,14 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     openedAttachmentId?.let { id ->
         val a = msgs.firstOrNull { it.id == id }?.att
         if (a == null) LaunchedEffect(id) { openedAttachmentId = null }
-        else AttachmentViewer(a, repo.attachments.fileOf(a), { openedAttachmentId = null }, actions.toast)
+        else {
+            val downloads by repo.attachmentDownloads.collectAsStateWithLifecycle()
+            val local = repo.attachments.fileOf(a)
+            AttachmentViewer(a, local, { openedAttachmentId = null }, actions.toast,
+                download = downloads[peerId to id],
+                onDownload = if (a.remoteSha256 != null && local == null && a.size > 0L) ({ repo.downloadAttachment(peerId, id) }) else null,
+            )
+        }
     }
 }
 
@@ -1125,69 +1135,132 @@ private fun sizeText(b: Long): String = when {
     else -> "$b Б"
 }
 
+/** The thumbnail decodes only a scaled keyframe; playback uses the original file. */
+private fun videoAttachmentThumbnail(file: java.io.File): android.graphics.Bitmap? {
+    if (android.os.Build.VERSION.SDK_INT < 27) return null
+    return runCatching {
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.path)
+            retriever.getScaledFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
+        } finally { runCatching { retriever.release() } }
+    }.getOrNull()
+}
+
 @Composable
-private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit, onOpen: () -> Unit, onLong: () -> Unit = {}) {
+private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit, onOpen: () -> Unit, onDownload: () -> Unit, onLong: () -> Unit = {}) {
     val ctx = LocalContext.current
     val actions = LocalActions.current
     val repo = LocalRepo.current
-    if (a.path == null && a.remoteSha256 != null) {
+    val fileKind = a.kind in setOf("photo", "file", "music", "voice", "vnote")
+    val local = if (fileKind) repo.attachments.fileOf(a) else null
+    val metadata = remember(a.kind, a.name, a.mime) { attachmentPresentation(a.kind, a.name, a.mime) }
+    val presented by produceState(metadata, a.kind, a.name, a.mime, local?.path) {
+        value = metadata
+        if (local != null) value = withContext(Dispatchers.IO) { localAttachmentPresentation(a.kind, a.name, a.mime, local) }
+    }
+    if (fileKind && local == null) {
         val downloads by repo.attachmentDownloads.collectAsStateWithLifecycle()
         val download = downloads[m.chatId to m.id]
         val loading = download?.loading == true
+        val remote = a.remoteSha256 != null && a.size > 0L
         Column(
-            Modifier.widthIn(max = 240.dp).padding(vertical = 2.dp),
+            Modifier.widthIn(max = 240.dp).combinedClickable(onClick = onOpen, onLongClick = onLong).padding(vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
                     Icon(
-                        if (a.kind == "photo") Icons.Outlined.Image else if (isVideoMime(a.mime)) Icons.Default.Videocam else Icons.Outlined.Description,
-                        null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onPrimary,
+                        when (metadata.kind) {
+                            AttachmentPreviewKind.IMAGE -> Icons.Outlined.Image
+                            AttachmentPreviewKind.VIDEO -> Icons.Default.Videocam
+                            AttachmentPreviewKind.AUDIO -> Icons.Outlined.MusicNote
+                            else -> Icons.Outlined.Description
+                        }, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onPrimary,
                     )
                 }
                 Column(Modifier.padding(start = 10.dp).weight(1f, fill = false)) {
-                    Text(a.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                    Text(a.name.ifBlank { "Вложение" }, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                     Text(sizeText(a.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (loading) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("Загрузка…", style = MaterialTheme.typography.bodySmall)
-            } else {
+                val progress = download?.progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                if (progress != null) {
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                    Text("Загрузка… ${(progress * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Загрузка…", style = MaterialTheme.typography.bodySmall)
+                }
+            } else if (remote) {
                 download?.error?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                TextButton(onClick = { repo.downloadAttachment(m.chatId, m.id) }) {
+                if (a.size > ATTACHMENT_AUTO_DOWNLOAD_BYTES && download?.error == null) Text("Нужно загрузить файл", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = onDownload) {
                     Text(if (download?.error == null) "Загрузить" else "Повторить")
                 }
+            } else {
+                Text("Файл недоступен", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onOpen) { Text("Подробнее") }
+            }
+        }
+        return
+    }
+    if (local != null && !presented.active && a.kind in setOf("photo", "file") &&
+        presented.kind in setOf(AttachmentPreviewKind.IMAGE, AttachmentPreviewKind.VIDEO)) {
+        val image = presented.kind == AttachmentPreviewKind.IMAGE
+        if (image && (presented.mime == "image/gif" || (presented.mime == "image/png" && a.name.startsWith("bag-sticker_")))) {
+            InlineBagMedia(a.copy(path = local.path, mime = presented.mime), onOpen)
+            return
+        }
+        val thumbnail by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, local.path, presented.kind) {
+            value = null
+            value = withContext(Dispatchers.IO) {
+                if (image) BoundedImages.decodeFile(local.path, 800)?.asImageBitmap()
+                else videoAttachmentThumbnail(local)?.asImageBitmap()
+            }
+        }
+        val bmp = thumbnail
+        val map = image && a.name == "location-map.png" && parseBagLocation(m.text) != null
+        Column(Modifier.widthIn(max = 240.dp).combinedClickable(onClick = onOpen, onLongClick = onLong)) {
+            Box(
+                Modifier.width(240.dp).then(if (map) Modifier.aspectRatio(320f / 210f)
+                    else if (!image || bmp == null) Modifier.aspectRatio(16f / 9f)
+                    else Modifier.heightIn(max = 320.dp))
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (bmp != null) Image(bmp, if (map) "Карта с отметкой местоположения" else if (image) "Фото" else "Видео",
+                    if (image && !map) Modifier.width(240.dp).heightIn(max = 320.dp) else Modifier.fillMaxSize(),
+                    contentScale = if (map) ContentScale.Fit else ContentScale.Crop)
+                if (!image) Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = .55f), CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.PlayArrow, "Открыть видео", Modifier.size(32.dp), tint = Color.White)
+                } else if (bmp == null) Icon(Icons.Outlined.Image, "Открыть фото", Modifier.size(38.dp), tint = MaterialTheme.colorScheme.primary)
+            }
+            if (!map && (!image || a.kind == "file")) {
+                Text(a.name.ifBlank { if (image) "Фото" else "Видео" }, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 5.dp))
+                Text(sizeText(a.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         return
     }
     when (a.kind) {
-        "photo" -> {
-            val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, a.path) {
-                value = null
-                value = withContext(Dispatchers.IO) { a.path?.let { BoundedImages.decodeFile(it, 800)?.asImageBitmap() } }
-            }
-            val photo = bmp
-            val map = a.name == "location-map.png" && parseBagLocation(m.text) != null
-            if (photo != null) Image(
-                photo, if (map) "Карта с отметкой местоположения" else "Фото", Modifier.width(240.dp)
-                    .then(if (map) Modifier.aspectRatio(320f / 210f) else Modifier.heightIn(max = 320.dp))
-                    .clip(RoundedCornerShape(12.dp)).clickable(onClick = onOpen),
-                contentScale = if (map) ContentScale.Fit else ContentScale.Crop,
-            ) else Text(if (map) "Карта недоступна" else "Фото недоступно", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        "file", "music" -> if (a.kind == "file" && (a.mime.equals("image/gif", true) || (a.mime.equals("image/png", true) && a.name.startsWith("bag-sticker_")))) {
-            InlineBagMedia(a, onOpen)
-        } else Row(Modifier.clickable(onClick = onOpen).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        "photo", "file", "music" -> Row(Modifier.combinedClickable(onClick = onOpen, onLongClick = onLong).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(if (a.kind == "music") Icons.Outlined.MusicNote else if (isVideoMime(a.mime)) Icons.Default.Videocam else Icons.Outlined.Description, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                Icon(when (presented.kind) {
+                    AttachmentPreviewKind.IMAGE -> Icons.Outlined.Image
+                    AttachmentPreviewKind.VIDEO -> Icons.Default.Videocam
+                    AttachmentPreviewKind.AUDIO -> Icons.Outlined.MusicNote
+                    else -> Icons.Outlined.Description
+                }, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onPrimary)
             }
             Column(Modifier.padding(start = 10.dp).widthIn(max = 200.dp)) {
-                Text(a.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                Text(if (a.path == null || java.io.File(a.path).exists()) sizeText(a.size) else "файл удалён", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(a.name.ifBlank { "Файл" }, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                Text(sizeText(a.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         "voice" -> VoiceBubble(a, { actions.toast("Файл недоступен") }, fwd = if (m.forwarded) (m.fwdFrom ?: "") else null)
@@ -1288,7 +1361,7 @@ private fun Bubble(
     myId: String = "", onReact: (String) -> Unit = {}, onEdit: () -> Unit = {}, onDeleteAll: () -> Unit = {},
     pinned: Boolean = false, onPin: () -> Unit = {}, onForward: () -> Unit = {}, onRemind: () -> Unit = {},
     selectionEnabled: Boolean = true, selectionMode: Boolean = false, selectedMessage: Boolean = false,
-    onSelect: () -> Unit = {}, onToggleSelection: () -> Unit = {}, onOpenAttachment: () -> Unit = {},
+    onSelect: () -> Unit = {}, onToggleSelection: () -> Unit = {}, onOpenAttachment: () -> Unit = {}, onDownloadAttachment: () -> Unit = {},
 ) {
     val clip = LocalClipboardManager.current
     val density = LocalDensity.current
@@ -1375,7 +1448,7 @@ private fun Bubble(
                         Text(locationDisplayText(it), Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onOpen = onOpenAttachment, onLong = { if (selectionEnabled) onSelect() }) }
+                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onOpen = onOpenAttachment, onDownload = onDownloadAttachment, onLong = { if (selectionEnabled) onSelect() }) }
                 if (location != null) {
                     Text("Геопозиция", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     if (m.att == null) LocationMapPreview(location, Modifier.width(240.dp), enabled = !selectionMode)

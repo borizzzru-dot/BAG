@@ -4,6 +4,11 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.SurfaceTexture
+import android.graphics.drawable.AnimatedImageDrawable
+import android.os.Build
+import android.net.Uri
 import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.media.AudioAttributes
@@ -12,8 +17,10 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.ParcelFileDescriptor
 import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
+import android.widget.ImageView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -26,7 +33,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -54,9 +60,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.bag.messenger.data.Attachment
+import app.bag.messenger.data.AttachmentDownloadState
 import app.bag.messenger.data.BoundedImages
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -68,10 +77,57 @@ import kotlin.math.min
  * Unrecognised formats expose metadata and explicit share/external-view controls.
  */
 @Composable
-internal fun AttachmentViewer(a: Attachment, file: File?, onDismiss: () -> Unit, toast: (String) -> Unit) {
+internal fun AttachmentViewer(
+    a: Attachment, file: File?, onDismiss: () -> Unit, toast: (String) -> Unit,
+    download: AttachmentDownloadState? = null, onDownload: (() -> Unit)? = null,
+) {
     val ctx = LocalContext.current
-    val kind = remember(a.kind, a.name, a.mime) { attachmentPreviewKind(a.kind, a.name, a.mime) }
-    val active = remember(a.name, a.mime) { isActiveAttachment(a.name, a.mime) }
+    val scope = rememberCoroutineScope()
+    val result by produceState<AttachmentPresentation?>(null, file?.path, a.kind, a.name, a.mime) {
+        value = null
+        value = if (file == null) null else withContext(Dispatchers.IO) {
+            localAttachmentPresentation(a.kind, a.name, a.mime, file)
+        }
+    }
+    val presentation = result
+    val pending = download?.loading == true
+    var saving by remember(file?.path) { mutableStateOf(false) }
+    var saved by remember(file?.path) { mutableStateOf<Uri?>(null) }
+    val mime = presentation?.mime ?: safeExternalMime(a.mime)
+    val contract = remember(mime) { ActivityResultContracts.CreateDocument(mime) }
+    val createDocument = rememberLauncherForActivityResult(contract) { uri ->
+        if (uri != null && file != null && !saving) {
+            scope.launch {
+                saving = true
+                try {
+                    saved = withContext(Dispatchers.IO) { AttachmentExport.saveDocument(ctx, file, uri) }
+                    toast("Файл сохранён")
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { toast("Не удалось сохранить файл") }
+                finally { saving = false }
+            }
+        }
+    }
+    val isGallery = presentation?.let { !it.active && (it.kind == AttachmentPreviewKind.IMAGE && it.mime.startsWith("image/") ||
+        it.kind == AttachmentPreviewKind.VIDEO && it.mime.startsWith("video/")) } == true
+    fun save() {
+        val local = file ?: return
+        val p = presentation ?: return
+        if (saving || pending) return
+        if (Build.VERSION.SDK_INT >= 29) {
+            scope.launch {
+                saving = true
+                try {
+                    saved = withContext(Dispatchers.IO) {
+                        if (Build.VERSION.SDK_INT >= 29) AttachmentExport.saveToPhone(ctx, local, a.name, p) else error("MediaStore unavailable")
+                    }
+                    toast(if (isGallery) "Сохранено в галерею" else "Сохранено в загрузки")
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { toast("Не удалось сохранить файл") }
+                finally { saving = false }
+            }
+        } else createDocument.launch(safeAttachmentExportName(a.name, p))
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
@@ -79,7 +135,7 @@ internal fun AttachmentViewer(a: Attachment, file: File?, onDismiss: () -> Unit,
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize()) {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(end = 16.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Закрыть просмотр") }
@@ -90,42 +146,68 @@ internal fun AttachmentViewer(a: Attachment, file: File?, onDismiss: () -> Unit,
                     }
                 }
                 HorizontalDivider()
-                if (file == null || !file.isFile) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("Файл недоступен")
+                if (pending || file == null || !file.isFile) {
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.Description, null, Modifier.size(60.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text(readableBytes(a.size), style = MaterialTheme.typography.bodyMedium)
+                            if (pending) {
+                                val progress = download?.progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                                if (progress != null) {
+                                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                                    Text("Загрузка… ${(progress * 100).toInt()}%")
+                                } else {
+                                    CircularProgressIndicator()
+                                    Text("Загрузка…")
+                                }
+                                Text("После проверки файл откроется автоматически", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else if (onDownload != null) {
+                                val error = download?.error
+                                if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+                                else Text(if (a.size > ATTACHMENT_AUTO_DOWNLOAD_BYTES) "Файл больше 20 МБ. Загрузить для просмотра?"
+                                    else "Файл ещё не загружен", style = MaterialTheme.typography.titleMedium)
+                                Button(onDownload) { Text(if (error != null) "Повторить" else "Загрузить") }
+                            } else Text("Файл недоступен. Попросите собеседника отправить его ещё раз.")
+                        }
                     }
+                } else if (presentation == null) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) { PreviewLoading() }
                 } else {
                     LaunchedEffect(file.path) { AttachmentHistory.markOpened(ctx, file.path) }
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        key(file.path, kind) {
-                            when (kind) {
-                                AttachmentPreviewKind.IMAGE -> ImageFilePreview(file)
+                        key(file.path, presentation.kind) {
+                            when (presentation.kind) {
+                                AttachmentPreviewKind.IMAGE -> ImageFilePreview(file, presentation.mime)
                                 AttachmentPreviewKind.VIDEO -> PlaybackPreview(file, video = true)
                                 AttachmentPreviewKind.AUDIO -> PlaybackPreview(file, video = false)
                                 AttachmentPreviewKind.PDF -> PdfFilePreview(file)
                                 AttachmentPreviewKind.TEXT -> TextFilePreview(file)
-                                AttachmentPreviewKind.OTHER -> FileDetails(a, file.length(), active)
+                                AttachmentPreviewKind.OTHER -> FileDetails(a, file.length(), presentation.active)
                             }
                         }
                     }
                     HorizontalDivider()
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (!active) TextButton(
-                            { openExternal(ctx, a, file, share = false, toast = toast) },
-                            Modifier.weight(1f),
-                        ) { Text("Открыть в другом приложении", maxLines = 2) }
+                        if (!presentation.active) TextButton(
+                            { openExternal(ctx, a, file, presentation, share = false, toast = toast) },
+                            Modifier.weight(1.2f),
+                        ) { Text("Открыть в другом приложении", maxLines = 3) }
                         TextButton(
-                            { openExternal(ctx, a, file, share = true, toast = toast) },
-                            Modifier.weight(0.8f),
-                        ) {
-                            Icon(Icons.Default.Share, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp)); Text("Поделиться")
+                            { save() }, Modifier.weight(1.1f), enabled = !saving && saved == null,
+                        ) { Text(if (saving) "Сохраняю…" else if (isGallery) "Сохранить в галерею" else if (Build.VERSION.SDK_INT >= 29) "Сохранить в загрузки" else "Сохранить файл", maxLines = 3) }
+                        TextButton({ openExternal(ctx, a, file, presentation, share = true, toast = toast) }, Modifier.weight(.8f)) {
+                            Text("Поделиться", maxLines = 2)
                         }
                     }
+                    if (saved != null && !presentation.active) TextButton(
+                        { saved?.let { openSaved(ctx, it, presentation, toast) } },
+                        Modifier.fillMaxWidth(),
+                    ) { Text("Открыть сохранённый файл") }
+
                 }
             }
         }
@@ -133,21 +215,30 @@ internal fun AttachmentViewer(a: Attachment, file: File?, onDismiss: () -> Unit,
 }
 
 /** Only via the user's explicit button, never automatically when a renderer fails. */
-private fun openExternal(ctx: Context, a: Attachment, local: File, share: Boolean, toast: (String) -> Unit) {
-    if (!share && isActiveAttachment(a.name, a.mime)) return
+private fun openExternal(ctx: Context, a: Attachment, local: File, presentation: AttachmentPresentation, share: Boolean, toast: (String) -> Unit) {
+    if (!share && presentation.active) return
     if (!local.isFile) { toast("Файл недоступен"); return }
     runCatching {
-        // Revalidate canonical containment immediately before granting temporary access.
         val f = local.canonicalFile
         require(f.parentFile == File(ctx.filesDir, "att").canonicalFile)
         val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
-        val mime = safeExternalMime(a.mime)
+        val mime = presentation.mime
         val intent = if (share) Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
             else Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
         intent.clipData = ClipData.newRawUri(a.name, uri)
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         ctx.startActivity(Intent.createChooser(intent, if (share) "Поделиться файлом" else "Открыть файл")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure { toast("Нет приложения для открытия файла") }
+}
+
+private fun openSaved(ctx: Context, uri: Uri, presentation: AttachmentPresentation, toast: (String) -> Unit) {
+    if (presentation.active || uri.scheme != "content") return
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, presentation.mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        intent.clipData = ClipData.newRawUri("Файл", uri)
+        ctx.startActivity(Intent.createChooser(intent, "Открыть сохранённый файл").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.onFailure { toast("Нет приложения для открытия файла") }
 }
 
@@ -194,7 +285,7 @@ private fun PreviewError(label: String) = Box(Modifier.fillMaxSize().padding(24.
 }
 
 private fun readOrientedImage(file: File): Bitmap? {
-    if (file.length() > 64L * 1024 * 1024) return null
+    if (file.length() > 100L * 1024 * 1024) return null
     val original = BoundedImages.decodeFile(file.path, 2048) ?: return null
     val rotation = runCatching { ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
         .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
@@ -217,17 +308,99 @@ private fun readOrientedImage(file: File): Bitmap? {
 }
 
 @Composable
-private fun ImageFilePreview(file: File) {
+private fun ImageFilePreview(file: File, mime: String) {
+    if (Build.VERSION.SDK_INT >= 28 && mime in setOf("image/gif", "image/webp", "image/avif")) {
+        AnimatedImageFilePreview(file)
+    } else StaticImageFilePreview(file, mime == "image/gif" && Build.VERSION.SDK_INT < 28)
+}
+
+@Composable
+private fun StaticImageFilePreview(file: File, stillOnly: Boolean = false) {
     val decoded by produceState<LoadResult<Bitmap>?>(null, file.path) {
         value = withContext(Dispatchers.IO) { LoadResult(runCatching { readOrientedImage(file) }.getOrNull()) }
     }
     val result = decoded
     when {
         result == null -> PreviewLoading()
-        result.value == null -> PreviewError("Не удалось открыть изображение")
+        result.value == null -> PreviewError("Не удалось открыть изображение. Попробуйте другое приложение.")
         else -> {
             val bitmap = remember(result) { result.value.asImageBitmap() }
-            ZoomableImage(bitmap, "Просмотр изображения", Modifier.fillMaxSize(), dark = true)
+            Box(Modifier.fillMaxSize()) {
+                ZoomableImage(bitmap, "Просмотр изображения", Modifier.fillMaxSize(), dark = true)
+                if (stillOnly) Text("Показан первый кадр. Анимация доступна в другом приложении.",
+                    Modifier.align(Alignment.BottomCenter).background(Color.Black.copy(alpha = .7f)).padding(10.dp), color = Color.White)
+            }
+        }
+    }
+}
+
+@androidx.annotation.RequiresApi(28)
+@Composable
+private fun AnimatedImageFilePreview(file: File) {
+    val result by produceState<LoadResult<android.graphics.drawable.Drawable>?>(null, file.path) {
+        value = withContext(Dispatchers.IO) {
+            LoadResult(runCatching {
+                require(file.length() in 1L..(100L * 1024 * 1024))
+                ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, header, _ ->
+                    val w = header.size.width
+                    val h = header.size.height
+                    require(w in 1..32768 && h in 1..32768 && w.toLong() * h <= 120_000_000L)
+                    val ratio = (1200f / maxOf(w, h)).coerceAtMost(1f)
+                    if (ratio < 1f) decoder.setTargetSize((w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1))
+                }
+            }.getOrNull())
+        }
+    }
+    val loaded = result
+    val drawable = loaded?.value
+    if (loaded == null) { PreviewLoading(); return }
+    if (drawable == null) { StaticImageFilePreview(file, stillOnly = true); return }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val animated = drawable as? AnimatedImageDrawable
+    var scale by remember(drawable) { mutableFloatStateOf(1f) }
+    var offset by remember(drawable) { mutableStateOf(Offset.Zero) }
+    var bounds by remember(drawable) { mutableStateOf(IntSize.Zero) }
+    fun clamp(value: Offset, zoom: Float): Offset {
+        val w = drawable.intrinsicWidth.coerceAtLeast(1)
+        val h = drawable.intrinsicHeight.coerceAtLeast(1)
+        if (bounds.width <= 0 || bounds.height <= 0) return Offset.Zero
+        val fit = min(bounds.width / w.toFloat(), bounds.height / h.toFloat())
+        val dx = ((w * fit * zoom - bounds.width) / 2).coerceAtLeast(0f)
+        val dy = ((h * fit * zoom - bounds.height) / 2).coerceAtLeast(0f)
+        return Offset(value.x.coerceIn(-dx, dx), value.y.coerceIn(-dy, dy))
+    }
+    val zoomState = rememberTransformableState { zoom, pan, _ ->
+        val next = (scale * zoom).coerceIn(1f, 5f)
+        offset = clamp(offset * (next / scale) + pan, next)
+        scale = next
+    }
+    DisposableEffect(drawable, lifecycle) {
+        val watcher = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> animated?.start()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> animated?.stop()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(watcher)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) animated?.start()
+        onDispose { lifecycle.removeObserver(watcher); animated?.stop() }
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds().onSizeChanged { bounds = it; offset = clamp(offset, scale) }.transformable(zoomState)) {
+        AndroidView(
+            factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Просмотр изображения" } },
+            update = { view ->
+                if (view.drawable !== drawable) {
+                    view.setImageDrawable(drawable)
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) animated?.start()
+                }
+            },
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
+            },
+        )
+        if (scale > 1.01f) Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = MaterialTheme.shapes.medium) {
+            TextButton({ scale = 1f; offset = Offset.Zero }) { Text("Сбросить масштаб") }
         }
     }
 }
@@ -348,7 +521,7 @@ private fun durationLabel(ms: Int): String {
     else String.format(Locale.ROOT, "%d:%02d", sec / 60, sec % 60)
 }
 
-/** Platform local player, no autoplay, no streaming, no WebView. */
+/** Platform local player. Video starts only after an explicit user-open; audio stays paused. */
 @Composable
 private fun PlaybackPreview(file: File, video: Boolean) {
     val ctx = LocalContext.current
@@ -367,6 +540,23 @@ private fun PlaybackPreview(file: File, video: Boolean) {
     var ratio by remember(file.path) { mutableFloatStateOf(16f / 9f) }
     var audioFocus by remember(file.path) { mutableStateOf<AudioFocusRequest?>(null) }
     var focusDenied by remember(file.path) { mutableStateOf(false) }
+    var autoStarted by remember(file.path) { mutableStateOf(false) }
+    var videoScale by remember(file.path) { mutableFloatStateOf(1f) }
+    var videoOffset by remember(file.path) { mutableStateOf(Offset.Zero) }
+    var videoBounds by remember(file.path) { mutableStateOf(IntSize.Zero) }
+    fun clampVideo(value: Offset, magnification: Float): Offset {
+        if (videoBounds.width <= 0 || videoBounds.height <= 0) return Offset.Zero
+        val fittedW = minOf(videoBounds.width.toFloat(), videoBounds.height * ratio)
+        val fittedH = fittedW / ratio
+        val dx = ((fittedW * magnification - videoBounds.width) / 2f).coerceAtLeast(0f)
+        val dy = ((fittedH * magnification - videoBounds.height) / 2f).coerceAtLeast(0f)
+        return Offset(value.x.coerceIn(-dx, dx), value.y.coerceIn(-dy, dy))
+    }
+    val videoZoom = rememberTransformableState { zoom, pan, _ ->
+        val next = (videoScale * zoom).coerceIn(1f, 5f)
+        videoOffset = clampVideo(videoOffset * (next / videoScale) + pan, next)
+        videoScale = next
+    }
     fun abandonFocus() {
         audioFocus?.let { req -> runCatching { manager?.abandonAudioFocusRequest(req) } }
         audioFocus = null
@@ -452,25 +642,52 @@ private fun PlaybackPreview(file: File, video: Boolean) {
         runCatching { p.start(); playing = true }.onFailure { error = true; ready = false; abandonFocus() }
     }
 
+    // This screen is only reached through a direct attachment tap or its
+    // verified download completion. Never start audio from background state.
+    LaunchedEffect(ready, player, video) {
+        if (video && ready && !autoStarted && lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            autoStarted = true
+            togglePlayback()
+        }
+    }
+
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         BoxWithConstraints(
-            Modifier.weight(1f).fillMaxWidth().background(if (video) Color.Black else MaterialTheme.colorScheme.surface),
+            Modifier.weight(1f).fillMaxWidth().background(if (video) Color.Black else MaterialTheme.colorScheme.surface)
+                .then(if (video) Modifier.clipToBounds().onSizeChanged { videoBounds = it; videoOffset = clampVideo(videoOffset, videoScale) }.transformable(videoZoom) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             if (video) {
                 val width = minOf(maxWidth, maxHeight * ratio)
                 AndroidView(
                     factory = { context ->
-                        SurfaceView(context).apply {
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: SurfaceHolder) { surface = holder.surface }
-                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-                                override fun surfaceDestroyed(holder: SurfaceHolder) { surface = null }
-                            })
+                        TextureView(context).apply {
+                            contentDescription = "Просмотр видео"
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                private var output: Surface? = null
+                                override fun onSurfaceTextureAvailable(texture: SurfaceTexture, w: Int, h: Int) {
+                                    output?.release()
+                                    output = Surface(texture)
+                                    surface = output
+                                }
+                                override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, w: Int, h: Int) = Unit
+                                override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+                                override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                                    if (surface === output) surface = null
+                                    output?.release()
+                                    output = null
+                                    return true
+                                }
+                            }
                         }
                     },
-                    modifier = Modifier.width(width).height(width / ratio),
+                    modifier = Modifier.width(width).height(width / ratio).graphicsLayer {
+                        scaleX = videoScale; scaleY = videoScale; translationX = videoOffset.x; translationY = videoOffset.y
+                    },
                 )
+                if (videoScale > 1.01f) Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = MaterialTheme.shapes.medium) {
+                    TextButton({ videoScale = 1f; videoOffset = Offset.Zero }) { Text("Сбросить масштаб") }
+                }
             } else Icon(Icons.Outlined.MusicNote, "Аудиофайл", Modifier.size(108.dp), tint = MaterialTheme.colorScheme.primary)
             if (!ready && !error) CircularProgressIndicator()
             if (error) Text("Не удалось воспроизвести файл", Modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp),

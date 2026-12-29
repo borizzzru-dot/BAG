@@ -26,9 +26,10 @@ class SignalFrameLimitsTest {
     }
 
     @Test fun fullFiveMiBFileFitsTheEncryptedWireFrame() {
-        assertEquals(5L * 1024 * 1024, AttachmentStore.MAX_BYTES)
-        assertEquals(AttachmentStore.MAX_BYTES, AttachmentStore.MAX_INCOMING_BYTES)
-        val data = ByteArray(AttachmentStore.MAX_BYTES.toInt()) { (it % 251).toByte() }
+        assertEquals(5L * 1024 * 1024, AttachmentStore.LEGACY_BYTES)
+        assertEquals(100L * 1024 * 1024, AttachmentStore.MAX_BYTES)
+        assertEquals(AttachmentStore.LEGACY_BYTES, AttachmentStore.MAX_INCOMING_BYTES)
+        val data = ByteArray(AttachmentStore.LEGACY_BYTES.toInt()) { (it % 251).toByte() }
         val key = ByteArray(32) { it.toByte() }
         val plain = JSONObject().put("text", "fixture")
             .put("att", JSONObject().put("kind", "file").put("name", "test.bin")
