@@ -20,6 +20,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.bag.messenger.crypto.DeveloperBiometricVault
 import app.bag.messenger.data.KlipyDeveloperSession
 import app.bag.messenger.net.ConnState
 import app.bag.messenger.ui.common.LocalRepo
@@ -27,6 +28,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 private fun Context.activity(): Activity? = when (this) {
     is Activity -> this
@@ -54,6 +57,31 @@ internal fun KlipyDeveloperSection() {
         var account by remember { mutableStateOf("") }
         var generation by remember { mutableStateOf(0) }
         var request by remember { mutableStateOf<Job?>(null) }
+        val biometric = remember { DeveloperBiometricVault(context) }
+        val binding = repo.developerBiometricBinding()
+        var biometricAvailable by remember { mutableStateOf(biometric.available() && binding != null) }
+        var enrolled by remember { mutableStateOf(biometric.ready(binding)) }
+        var optIn by remember { mutableStateOf(false) }
+        var promptActive by remember { mutableStateOf(false) }
+
+        fun refreshBiometric() {
+            biometricAvailable = binding != null && biometric.available()
+            enrolled = biometric.ready(binding)
+        }
+
+        fun disableBiometric() {
+            biometric.clear()
+            enrolled = false
+            optIn = false
+        }
+
+        suspend fun canApply(version: Int): Boolean {
+            val resumed = withTimeoutOrNull(15_000) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+            } != null
+            return resumed && generation == version && binding == repo.developerBiometricBinding() &&
+                repo.connection.value == ConnState.ONLINE
+        }
 
         fun lock() {
             generation++
@@ -65,6 +93,8 @@ internal fun KlipyDeveloperSection() {
             pending = false
             account = ""
             message = null
+            promptActive = false
+            optIn = false
         }
 
         // Neither the password nor the owner session survives navigation, even
@@ -74,7 +104,21 @@ internal fun KlipyDeveloperSection() {
             val alreadySecure = window?.attributes?.flags?.and(flag) != 0
             window?.addFlags(flag)
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) lock()
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> {
+                        // A system biometric prompt may temporarily pause this Activity.
+                        // Never keep an unlocked UI visible; ON_STOP cancels even that prompt.
+                        if (promptActive) {
+                            session = null
+                            reveal = false
+                            password = ""
+                            account = ""
+                        } else lock()
+                    }
+                    Lifecycle.Event.ON_STOP -> lock()
+                    Lifecycle.Event.ON_RESUME -> refreshBiometric()
+                    else -> Unit
+                }
             }
             lifecycle.addObserver(observer)
             onDispose {
@@ -106,10 +150,65 @@ internal fun KlipyDeveloperSection() {
                     modifier = Modifier.fillMaxWidth(), enabled = !pending)
                 if (conn != ConnState.ONLINE) Text("Для проверки требуется подключение к серверу.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (enrolled) {
+                    OutlinedButton(
+                        enabled = !pending && biometricAvailable && conn == ConnState.ONLINE,
+                        onClick = {
+                            val ownBinding = binding ?: return@OutlinedButton
+                            password = ""
+                            pending = true
+                            message = null
+                            val version = ++generation
+                            request = scope.launch {
+                                promptActive = true
+                                val secret = try { biometric.unlock(context, ownBinding) }
+                                finally { promptActive = false }
+                                if (secret == null) {
+                                    if (generation == version) {
+                                        pending = false
+                                        refreshBiometric()
+                                        message = "Вход не выполнен. Можно использовать пароль."
+                                    }
+                                    return@launch
+                                }
+                                try {
+                                    if (!canApply(version)) return@launch
+                                    val result = try { repo.openKlipyDeveloper(secret.toString(Charsets.UTF_8)) }
+                                    catch (e: CancellationException) { throw e }
+                                    catch (_: Exception) { null }
+                                    if (generation == version && canApply(version)) {
+                                        pending = false
+                                        session = result
+                                        reveal = false
+                                        if (result == null) {
+                                            disableBiometric()
+                                            message = "Сервер не подтвердил доступ. Войдите по паролю и подключите биометрию заново."
+                                        }
+                                    }
+                                } finally {
+                                    secret.fill(0)
+                                    if (generation == version) pending = false
+                                }
+                            }
+                        }) { Text("Войти по биометрии") }
+                    TextButton({ disableBiometric() }, enabled = !pending) { Text("Отключить биометрию") }
+                }
+                if (biometricAvailable) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Подключить биометрию после проверки пароля")
+                            Text("Пароль будет храниться только в зашифрованном виде на этом устройстве; сервер проверяет каждый вход.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(optIn, { optIn = it }, enabled = !pending)
+                    }
+                }
                 Button(enabled = !pending && password.isNotBlank() && conn == ConnState.ONLINE && profile != null,
                     onClick = {
                         val entered = password
+                        val enroll = optIn && biometricAvailable && binding != null
                         password = ""
+                        optIn = false
                         pending = true
                         message = null
                         val version = ++generation
@@ -117,11 +216,32 @@ internal fun KlipyDeveloperSection() {
                             val result = try { repo.openKlipyDeveloper(entered) }
                             catch (e: CancellationException) { throw e }
                             catch (_: Exception) { null }
-                            if (generation == version && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            if (generation != version || !canApply(version)) return@launch
+                            // A manual password attempt supersedes the old credential, including
+                            // password changes and server refusals. Re-enrollment is explicit.
+                            disableBiometric()
+                            var enrollmentFailed = false
+                            if (result != null && enroll && binding != null) {
+                                val bytes = entered.toByteArray(Charsets.UTF_8)
+                                promptActive = true
+                                try {
+                                    enrollmentFailed = !biometric.enroll(context, binding, bytes)
+                                } finally {
+                                    bytes.fill(0)
+                                    promptActive = false
+                                }
+                            }
+                            if (generation == version && canApply(version)) {
+                                refreshBiometric()
                                 pending = false
                                 session = result
                                 reveal = false
-                                message = if (result == null) "Не удалось подтвердить доступ." else null
+                                message = when {
+                                    result == null -> "Не удалось подтвердить доступ."
+                                    enrollmentFailed -> "Биометрия не подключена. Доступ по паролю сохранён."
+                                    enrolled -> "Биометрия подключена."
+                                    else -> null
+                                }
                             }
                         }
                     }) { Text(if (pending) "Проверка…" else "Открыть раздел") }
@@ -184,6 +304,7 @@ internal fun KlipyDeveloperSection() {
                 Button({ update(granted.accounts + candidate) }, enabled = !pending &&
                     candidate.matches(Regex("[a-z0-9_]{4,20}")) && candidate !in granted.accounts &&
                     granted.accounts.size < 10) { Text("Добавить аккаунт") }
+                if (enrolled) TextButton({ disableBiometric() }, enabled = !pending) { Text("Отключить биометрию") }
                 OutlinedButton({ lock() }) { Text("Заблокировать раздел") }
             }
             message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
