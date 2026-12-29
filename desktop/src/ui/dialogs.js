@@ -1,16 +1,23 @@
 import { h, clear, avatar, fmtLastSeen, fmtSize } from './util.js';
+import { renderProfile, renderStoryPrivacy } from './social-ui.js';
 import { ico } from './icons.js';
 import { CallManager } from '../core/call.js';
 import { FILTERS, searchChat } from './search.js';
 import { ctx, savePrefs, applyTheme, toast, errText, open } from './ctx.js';
+import { glassSettings } from './glass-settings.js';
+import { designPalette } from './glass-design.js';
 
+let modalCounter=0;
 export function modal(title, body, { cls = '', buttons = [], onClose } = {}) {
-  const close = () => { ov.remove(); document.removeEventListener('keydown', esc, true); onClose?.(); };
-  const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  const prior=document.activeElement,heading='bag-dialog-'+(++modalCounter);let closed=false;
+  const top=()=>[...document.querySelectorAll('.ov')].at(-1)===ov;
+  const focusables=()=>[...ov.querySelectorAll('button:not(:disabled),input:not(:disabled):not([type=hidden]):not([type=file]),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex]:not([tabindex="-1"])')].filter(x=>x.getClientRects().length&&getComputedStyle(x).visibility!=='hidden');
+  const close = () => { if(closed)return;closed=true;const wasTop=top();ov.remove();document.removeEventListener('keydown', esc, true);onClose?.();if(wasTop&&prior?.isConnected)prior.focus({preventScroll:true}); };
+  const esc = (e) => { if(!top()||document.querySelector('.social-dialog[open]'))return;if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();}else if(e.key==='Tab'){const a=focusables();const first=a[0],last=a.at(-1);if(!first){e.preventDefault();return;}if(e.shiftKey&&(document.activeElement===first||!ov.contains(document.activeElement))){e.preventDefault();last.focus();}else if(!e.shiftKey&&(document.activeElement===last||!ov.contains(document.activeElement))){e.preventDefault();first.focus();}} };
   const f = buttons.length ? h('div', { class: 'dlg-f' }, buttons.map((b) => h('button', { class: 'btn ' + (b.cls || ''), onclick: async () => { if ((await b.onclick?.(close)) !== false && !b.keep) close(); } }, b.label))) : null;
   const ov = h('div', { class: 'ov', onmousedown: (e) => { if (e.target === ov) close(); } },
-    h('div', { class: 'dlg ' + cls }, h('div', { class: 'dlg-h' }, h('h2', null, title), h('button', { class: 'ibtn', onclick: close, title: 'Закрыть' }, ico('x'))), h('div', { class: 'dlg-b' }, body), f));
-  document.body.append(ov); document.addEventListener('keydown', esc, true);
+    h('div', { class: 'dlg ' + cls, role:'dialog', 'aria-modal':'true','aria-labelledby':heading }, h('div', { class: 'dlg-h' }, h('h2', {id:heading}, title), h('button', { class: 'ibtn', onclick: close, title: 'Закрыть' }, ico('x'))), h('div', { class: 'dlg-b' }, body), f));
+  document.body.append(ov);document.addEventListener('keydown', esc, true);queueMicrotask(()=>{if(top()&&!ov.contains(document.activeElement))focusables()[0]?.focus({preventScroll:true});});
   return { close, el: ov };
 }
 export const confirmBox = (title, text, okLabel = 'Да', danger = false) => new Promise((res) => {
@@ -141,13 +148,7 @@ export async function openSettings(tab = 'profile') {
     };
   };
   const panes = {
-    async profile(p) {
-      const name = h('input', { class: 'inp', value: st.profile.name, maxLength: 40 });
-      p.append(h('div', { class: 'row', style: { margin: '10px 0' } }, avatar(st.profile.id, st.profile.name, 56), h('div', null, h('b', null, st.profile.name), h('div', { class: 'hint sel' }, 'ID: ' + st.profile.id))),
-        h('label', { class: 'field' }, h('span', null, 'Имя (видят собеседники)'), name),
-        h('button', { class: 'btn primary', onclick: () => { const v = name.value.trim(); if (!v) return; c.setName(v); toast('Имя сохранено'); } }, 'Сохранить'),
-        h('p', { class: 'hint' }, 'Один аккаунт работает на Android и Windows: переписка, контакты и ключи шифрования синхронизируются между устройствами.'));
-    },
+    async profile(p,reg) { renderProfile(p,reg); },
     async devices(p, reg) {
       const list = h('div'); const codeBox = h('div');
       const drawList = () => { clear(list); if (!c.devices.length) list.append(h('p', { class: 'hint' }, 'Загрузка…'));
@@ -185,19 +186,20 @@ export async function openSettings(tab = 'profile') {
         setrow('Сворачивать в трей при закрытии', 'Чтобы звонки и сообщения приходили, пока окно закрыто', sw(pr.closeToTray, (v) => ctx.native.prefsSet({ closeToTray: v }))),
         setrow('Запускать вместе с Windows', 'Окно откроется свёрнутым в трей', sw(pr.autostart, (v) => ctx.native.prefsSet({ autostart: v }))));
     },
-    async privacy(p) {
+    async privacy(p,reg) {
       p.append(setrow('Скрыть статус «в сети»', 'Собеседники не увидят, когда вы онлайн', sw(st.settings.hideOnline, (v) => c.setHideOnline(v))),
         setrow('Отчёты о доставке', 'Собеседник видит двойную галочку, когда сообщение доставлено', sw(st.settings.sendReceipts, (v) => { st.settings.sendReceipts = v; c.changed(); })),
         h('p', { class: 'hint' }, 'Сообщения, вложения и сигналы звонков шифруются на вашем устройстве (ECDH P-256 + AES-256-GCM); сервер видит только адресата и размер. Аудио и видео звонков идут напрямую между устройствами (или через ваш TURN-сервер) и шифруются WebRTC. Ключи не защищены прямой секретностью — как и в Android-версии. Сверяйте «номер безопасности» в карточке контакта.'),
         h('p', { class: 'hint' }, 'На обновлённом сервере недоставленные сообщения остаются в ограниченной очереди до подтверждения сохранения получателем, но не более 14 суток. Серверная копия файла доступна для скачивания до 14 суток. При заполнении очереди отправка может быть отклонена. На старом сервере сроки могут быть короче. Сервер не хранит полный архив переписки.'),
         h('p', { class: 'hint' }, 'Закрытый ключ хранится на этом компьютере в зашифрованном виде (Windows DPAPI: расшифровать может только ваша учётная запись Windows). История переписки лежит в профиле приложения без отдельного шифрования.'));
+      renderStoryPrivacy(p,reg);
     },
     async look(p) {
       const { THEMES, buildVars, resolveTheme, ACCENT_PRESETS } = await import('./themes.js');
       const osDark = () => matchMedia('(prefers-color-scheme: dark)').matches;
       const cards = h('div', { class: 'themes' });
       const preview = (th) => {   // миниатюра в цветах темы: боковая панель, чат, пузыри
-        const v = { '--bg': th.base === 'dark' ? '#0f1419' : '#f4f6f9', '--panel': th.base === 'dark' ? '#171e26' : '#ffffff', '--panel2': th.base === 'dark' ? '#1f2833' : '#eef1f5', '--muted': th.base === 'dark' ? '#8a99aa' : '#6b7a8c', '--out1': '#62aefd', '--out2': '#2f7df0', '--in': th.base === 'dark' ? '#202a35' : '#ffffff', ...buildVars(th) };
+        const p=designPalette(th);const v={'--bg':p.bg,'--panel':p.panel,'--panel2':p.panel2,'--muted':p.muted,'--out1':p.outBubble,'--out2':p.outBubble,'--in':p.inBubble};
         return h('div', { class: 'tp', style: { background: v['--bg'] } },
           h('div', { class: 'tl', style: { background: v['--panel'] } }, h('i', { style: { background: v['--out2'], width: '80%' } }), h('i', { style: { background: v['--muted'], width: '60%', opacity: '.5' } }), h('i', { style: { background: v['--muted'], width: '70%', opacity: '.5' } })),
           h('div', { class: 'tr', style: { background: v['--panel2'] } }, h('i', { style: { background: v['--panel'] } }), h('i', { class: 'me', style: { background: `linear-gradient(135deg,${v['--out1']},${v['--out2']})` } })));
@@ -221,9 +223,7 @@ export async function openSettings(tab = 'profile') {
       drawAcc();
       p.append(h('h3', null, 'Тема'), cards, h('h3', null, 'Цвет акцента'), acc,
         h('p', { class: 'hint' }, 'Цвет влияет на свои сообщения, кнопки и выделение; контрастность подбирается автоматически. Окно звонка всегда тёмное.'),
-        h('h3', null, 'Эффекты'),
-        h('label', { class: 'field' }, h('span', null, 'Стекло'), h('select', { class: 'inp', onchange: (e) => { ctx.prefs.fx = e.target.value; savePrefs(); applyTheme(); } }, [['liquid', 'Жидкое стекло (с преломлением)'], ['frosted', 'Матовое стекло (легче для слабых ПК)'], ['off', 'Без эффектов']].map(([v, l]) => h('option', { value: v, selected: (ctx.prefs.fx || 'liquid') === v }, l)))),
-        h('p', { class: 'hint' }, 'Если интерфейс тормозит, выберите «Матовое стекло» или «Без эффектов».'));
+        glassSettings());
     },
     async diag(p, reg) {
       const { diagLines, diagClear, dlog } = await import('./diag.js');
@@ -254,7 +254,7 @@ export async function openSettings(tab = 'profile') {
       const inf = await ctx.native.info();
       const upd = h('div', { class: 'hint' });
       p.append(h('h3', null, 'BAG для Windows ' + inf.version), h('p', { class: 'hint' }, `Electron ${inf.electron} · Chromium ${inf.chrome}${inf.portable ? ' · портативная версия' : ''}`), h('p', { class: 'hint' }, 'Сервер: ' + st.serverUrl),
-        h('button', { class: 'btn', onclick: async () => { upd.textContent = 'Проверяю…'; const r = await ctx.native.checkUpdate(); if (!r) upd.textContent = 'Не удалось проверить или версий для Windows ещё нет.'; else if (cmpVer(r.version, inf.version) > 0) { clear(upd); upd.append(`Доступна версия ${r.version}. `, h('a', { href: '#', class: 'lnk', onclick: (e) => { e.preventDefault(); open(r.url); } }, 'Скачать')); } else upd.textContent = 'У вас последняя версия.'; } }, 'Проверить обновления'), upd,
+        h('button', { class: 'btn', onclick: async () => { upd.textContent = 'Проверяю…'; const r = await ctx.native.checkUpdate(); if (!r) upd.textContent = 'Не удалось проверить или версий для Windows ещё нет.'; else if (cmpVer(r.version, inf.version) > 0) { clear(upd); upd.append(`Доступна версия ${r.version}. `, h('button', { class: 'btn', onclick: async () => { upd.textContent='Скачиваю и проверяю…'; const result=await ctx.native.downloadUpdate(r.version);upd.textContent=result?.message||'Не удалось подтвердить обновление'; } }, 'Скачать с проверкой SHA-256')); } else upd.textContent = 'У вас последняя версия.'; } }, 'Проверить обновления'), upd,
         h('h3', null, 'Лицензии'), h('p', { class: 'hint' }, 'Электрон и Chromium (MIT, BSD-3-Clause и др.), WebRTC — BSD-3-Clause, шумо- и эхоподавление — встроенные модули WebRTC (BSD-3-Clause). Программа распространяется без нарушения лицензий компонентов; полный перечень — в файле LICENSES.chromium.html рядом с программой.'),
         h('h3', null, 'Аккаунт'), h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox('Выйти из аккаунта?', 'Переписка и ключ будут удалены с этого компьютера. Вернуться можно по коду с другого вашего устройства — но история до этого момента останется только там.', 'Выйти', true)) { m.close(); ctx.logout(); } } }, 'Выйти из аккаунта на этом компьютере'));
     },

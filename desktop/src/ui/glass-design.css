@@ -1,0 +1,143 @@
+/* Desktop BAG material: static optical field, no per-message filter, no animated
+   backdrop sampling. Loaded after layout.css; other features retain own layout. */
+html[data-glass-mode] .aurora{background:var(--bgbase)}
+html[data-glass-mode] .aurora i{animation:none;will-change:auto;opacity:.75}
+html[data-glass-mode] .side{background:var(--bag-shell);box-shadow:var(--g-shadow),var(--g-inner)}
+html[data-glass-mode] .chat{background:var(--g-fill2);box-shadow:var(--g-shadow),var(--g-inner)}
+html[data-glass-mode] .app:not(.callchat){gap:var(--bag-unit-gap);padding:var(--bag-unit-gap);grid-template-columns:clamp(264px,28vw,352px) minmax(0,1fr)}
+html[data-glass-mode] .side-h{padding:var(--bag-pad);gap:6px}
+html[data-glass-mode] .side .chat-i{min-height:var(--bag-row-height);margin:1px 7px;padding:var(--bag-chat-pad);border:1px solid transparent;border-radius:var(--r-ctl);box-shadow:none;transition:background-color .12s}
+html[data-glass-mode] .side .chat-i:not(.on):hover,html[data-glass-mode] .side .me:hover{background:var(--bag-hover)}
+html[data-glass-mode] .app.callchat .side .chat-i{margin:3px 8px;padding:7px 0;min-height:0;justify-content:center}
+html[data-glass-mode] .side .chat-i.on{background:var(--bag-selected);color:var(--text);border-color:var(--g-edge);box-shadow:var(--g-inner)}
+html[data-glass-mode] .side .chat-i.on .meta,html[data-glass-mode] .side .chat-i.on .prev{color:var(--muted);opacity:1}
+html[data-glass-mode] .side .chat-i.on .badge{background:var(--bag-primary);color:var(--bag-primary-fg)}
+html[data-glass-mode] .chat-h,html[data-glass-mode] .composer,html[data-glass-mode] .sbar,html[data-glass-mode] .reply-bar,html[data-glass-mode] .pinbar,html[data-glass-mode] .rich-selection{background:var(--bag-chrome);border:1px solid var(--g-edge);border-radius:var(--r-pill);box-shadow:var(--g-shadow),var(--g-inner)}
+html[data-glass-mode] .chat-h{min-height:var(--bag-chrome-height);padding:var(--bag-chat-pad)}
+html[data-glass-mode] .composer{min-height:var(--bag-chrome-height);padding:var(--bag-chat-pad);align-items:center}
+html[data-glass-mode] .composer textarea{min-width:0;border:1px solid var(--line);border-radius:var(--r-ctl);box-shadow:none;background:var(--panel)}
+html[data-glass-mode] .composer textarea:focus{background:var(--panel);border-color:var(--accent);box-shadow:none}
+html[data-glass-mode] .composer .ibtn,html[data-glass-mode] .chat-h .ibtn{flex-shrink:0}
+html[data-glass-mode] .top-stack,html[data-glass-mode] .bot-stack{gap:var(--bag-unit-gap)}
+html[data-glass-mode] .msg{background:var(--in-fill);color:var(--text);box-shadow:var(--g-inner);border-color:var(--g-edge);border-radius:var(--r-bubble)}
+html[data-glass-mode] .msg.me{background:var(--bag-msg-out);color:var(--text);box-shadow:var(--g-inner)}
+html[data-glass-mode] .msg.me .foot,html[data-glass-mode] .msg.me .quote,html[data-glass-mode] .msg.me .file small{color:var(--muted)}
+html[data-glass-mode] .msg.me .lnk,html[data-glass-mode] .msg.me .foot .st.delivered{color:var(--accent)}
+html[data-glass-mode] .msg.me .file .ic{background:var(--bag-primary);color:var(--bag-primary-fg)}
+html[data-glass-mode] .msg.me .quote{border-left-color:var(--accent)}
+html[data-glass-mode] .msg.me .opt{background:var(--bag-hover)}
+html[data-glass-mode] .msg.me .opt i{background:var(--accent)}
+html[data-glass-mode] .msg.me .opt.mine{outline-color:var(--accent)}
+html[data-glass-mode] .msg .hint{color:var(--muted)}
+html[data-glass-mode] .btn:not(.danger),html[data-glass-mode] .inp,html[data-glass-mode] .search .inp{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:var(--r-ctl);box-shadow:none}
+html[data-glass-mode] .btn:not(.danger):hover{background:var(--bag-hover);filter:none}
+html[data-glass-mode] .btn.primary,html[data-glass-mode] .badge,html[data-glass-mode] .banner{background:var(--bag-primary);color:var(--bag-primary-fg);border-color:transparent;box-shadow:none}
+html[data-glass-mode] .btn.primary:hover{background:var(--bag-primary);filter:brightness(.93)}
+html[data-glass-mode] .btn.danger{background:#B32636;color:white;box-shadow:none;border:1px solid transparent}
+html[data-glass-mode] .btn.danger:hover{background:#972131}
+html[data-glass-mode] .sw input:checked+i{background:var(--accent)}
+html[data-glass-mode] .ibtn:hover{background:var(--bag-hover);color:var(--text);box-shadow:none}
+html[data-glass-mode] .menu,html[data-glass-mode] .dlg,html[data-glass-mode] .card,html[data-glass-mode] .incoming,html[data-glass-mode] .toast{background:var(--bag-menu);border-radius:var(--r-card);border-color:var(--g-edge);box-shadow:var(--g-shadow),var(--g-inner);color:var(--text)}
+html[data-glass-mode] .setrow{border-bottom:0;gap:12px;padding:var(--bag-chat-pad) 0}
+html[data-glass-mode] .set nav button.on{background:var(--bag-selected);color:var(--text);box-shadow:none}
+html[data-glass-mode] .day,html[data-glass-mode] .sys{background:var(--bag-menu);color:var(--muted);border-color:var(--g-edge);box-shadow:none}
+html[data-glass-mode] .fchip{border:1px solid transparent;color:var(--muted)}
+html[data-glass-mode] .fchip.on{background:var(--bag-selected);color:var(--text);border-color:var(--g-edge)}
+html[data-glass-mode] .menu button:hover{background:var(--bag-hover)}
+html[data-glass-mode] .call .pop{background:#192230;color:#F7F9FD;border-color:#758298}
+html[data-glass-mode] .call .pop .inp{background:#243143;color:#F7F9FD;border-color:#758298}
+html[data-glass-mode] .call .pop .btn:not(.danger){background:#243143;color:#F7F9FD;border-color:#758298}
+html[data-glass-mode] .call .pop .btn.primary{background:#CEE5FF;color:#142337;border-color:transparent}
+
+/* Limit filter to chrome / menu, never each individual message, contact or card. */
+html[data-glass-mode] :is(.glass,.side,.chat,.chat-h,.composer,.sbar,.reply-bar,.pinbar,.menu,.dlg,.card,.incoming,.toast,.day,.sys,.banner,.ov,.call .pop,.lightbox){backdrop-filter:none;-webkit-backdrop-filter:none}
+html[data-glass-mode=blur] :is(.chat-h,.composer,.menu),html[data-glass-mode=refraction] :is(.chat-h,.composer,.menu){backdrop-filter:blur(var(--bag-blur)) saturate(1.15);-webkit-backdrop-filter:blur(var(--bag-blur)) saturate(1.15)}
+@supports (backdrop-filter:url(#bag-lens)){
+ html[data-glass-mode=refraction][data-glass-depth=on] :is(.chat-h,.composer,.menu){backdrop-filter:url(#bag-lens) blur(var(--bag-blur)) saturate(1.15);-webkit-backdrop-filter:url(#bag-lens) blur(var(--bag-blur)) saturate(1.15)}
+}
+html[data-glass-mode] :is(.btn,.ibtn,.tcard,.chat-i):focus-visible,html[data-glass-mode] :is(input,textarea,select,button,a,[role=button]):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+html[data-glass-mode] .sw input:focus-visible+i{outline:2px solid var(--accent);outline-offset:3px}
+html[data-glass-mode] .call :is(button,input,select):focus-visible,html[data-glass-mode] .gcall :is(button,input,select):focus-visible{outline-color:#fff}
+
+/* Smaller windows: desktop sidebar + chat, not a handset UI. At large scale,
+   use one visible desktop pane with an explicit back control so no controls clip. */
+html[data-glass-mode] :is(.chat-h .grow,.composer textarea,.dlg .grow,.rich-form,.setrow>div,.field,.side,.list){min-width:0}
+html[data-glass-mode] :is(.dlg-h h2,.dlg-f .btn,.setrow,.set nav button,.field>span,.hint,.tn,.rich-option,.rich-selection .btn){overflow-wrap:anywhere;white-space:normal}
+html[data-glass-mode] .dlg-h h2{min-width:0}
+html[data-glass-mode] .dlg-h .ibtn{flex:none}
+html[data-glass-mode] .dlg-f{flex-wrap:wrap}
+html[data-glass-mode] .set{grid-template-columns:minmax(120px,170px) minmax(0,1fr)}
+html[data-glass-mode] .set .pane{min-width:0;overflow-x:hidden}
+html[data-glass-mode] .themes{grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr))}
+html[data-glass-mode] .tcard .tn{flex-wrap:wrap}
+html[data-glass-mode] .setrow input[type=range]{min-width:0;max-width:100%}
+html[data-glass-mode] .chat .msgs{overflow-x:hidden}
+html[data-glass-mode] .msg{min-width:0}
+html[data-glass-mode] .msg .contact{min-width:0;flex-wrap:wrap}
+html[data-glass-mode] .narrow-back{display:none}
+@media(max-width:900px){
+ html[data-glass-mode] .app:not(.callchat){grid-template-columns:minmax(215px,30%) minmax(0,1fr)}
+ html[data-glass-mode] .side-h{gap:3px}
+ html[data-glass-mode] .side-h .ibtn{width:32px;height:32px}
+ html[data-glass-mode] .chat-h{gap:5px}
+ html[data-glass-mode] .composer{gap:2px;padding:6px}
+}
+@media(max-width:650px){
+ html[data-glass-mode] .app:not(.callchat){grid-template-columns:1fr;gap:0}
+ html[data-glass-mode] .app:not(.callchat):has(.chat .composer) .side{display:none}
+ html[data-glass-mode] .app:not(.callchat):not(:has(.chat .composer)) .chat{display:none}
+ html[data-glass-mode] .app:not(.callchat) .narrow-back{display:grid;flex:none}
+ html[data-glass-mode] .app:not(.callchat) .side-h .ibtn{width:38px;height:38px}
+ html[data-glass-mode] .dlg{max-height:calc(100vh - 16px)}
+ html[data-glass-mode] .ov{padding:8px}
+ html[data-glass-mode] .dlg-h{padding:12px 12px 8px}
+ html[data-glass-mode] .dlg-b{padding:6px 12px 12px}
+ html[data-glass-mode] .dlg-f{padding:8px 12px}
+ html[data-glass-mode] .set{height:min(70vh,540px);grid-template-columns:minmax(94px,122px) minmax(0,1fr)}
+ html[data-glass-mode] .set nav{padding:4px}
+ html[data-glass-mode] .set nav button{padding:8px 5px;font-size:12px}
+ html[data-glass-mode] .set .pane{padding:6px 6px 12px}
+ html[data-glass-mode] .setrow{flex-wrap:wrap}
+ html[data-glass-mode] .themes{gap:6px}
+ html[data-glass-mode] .msg{max-width:88%}
+ html[data-glass-mode] .chat .msgs{padding-left:10px;padding-right:10px}
+ html[data-glass-mode] .chat-h,html[data-glass-mode] .composer{flex-wrap:wrap}
+ html[data-glass-mode] .chat-h .t{min-width:80px}
+ html[data-glass-mode] .composer textarea{min-width:90px}
+ html[data-glass-mode] .sbar{flex-wrap:wrap}
+ html[data-glass-mode] .incoming{max-width:calc(100vw - 16px);right:8px}
+}
+
+/* Local settings preview does not use a live capture or GPU; it illustrates
+   tint, radius and edge intensity against Android-inspired colored bands. */
+.bag-glass-preview{position:relative;min-height:120px;display:grid;place-items:center;padding:16px;border-radius:var(--r-card);background:linear-gradient(125deg,var(--a1),var(--a2),var(--a3));overflow:hidden}
+.bag-glass-preview::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(126deg,transparent 0 22px,rgba(127,127,127,.25) 23px 24px,transparent 25px 42px);pointer-events:none}
+.bag-glass-demo{position:relative;display:flex;align-items:center;justify-content:center;gap:12px;min-height:var(--bag-chrome-height);width:min(100%,300px);padding:var(--bag-pad);border:1px solid var(--g-edge);border-radius:var(--r-pill);background:var(--bag-chrome);color:var(--text);box-shadow:var(--g-inner),var(--g-shadow)}
+.bag-glass-settings{display:grid;gap:9px;min-width:0}
+.bag-glass-control{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px;font-size:13px}
+.bag-glass-control input[type=range]{grid-column:1/-1;min-width:0;width:100%;accent-color:var(--accent)}
+.bag-glass-control output{font-variant-numeric:tabular-nums;color:var(--muted)}
+.bag-glass-colors{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.bag-glass-colors input[type=color]{width:46px;height:34px;padding:2px;border:1px solid var(--line);border-radius:var(--r-ctl);background:var(--panel)}
+.bag-glass-check{display:flex;align-items:flex-start;gap:8px}
+.bag-glass-check input{width:18px;height:18px;flex:none;accent-color:var(--accent)}
+@media(prefers-reduced-motion:reduce){
+ html[data-glass-mode] :is(.aurora i,.menu,.dlg,.card,.toast,.tcard,.chat-i,.btn,.ibtn,.msg.flash){animation:none!important;transition:none!important}
+}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more){
+ html[data-glass-mode] :is(.glass,.side,.chat,.chat-h,.composer,.sbar,.reply-bar,.pinbar,.menu,.dlg,.card,.incoming,.toast,.day,.sys,.ov){backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:none}
+ html[data-glass-mode] :is(.side,.chat,.chat-h,.composer,.sbar,.reply-bar,.pinbar,.menu,.dlg,.card,.incoming,.toast,.day,.sys){background:var(--panel);border-color:var(--line)}
+ html[data-glass-mode] .aurora{display:none}
+}
+@media(forced-colors:active){
+ html[data-glass-mode] :is(.side,.chat,.chat-h,.composer,.sbar,.reply-bar,.pinbar,.menu,.dlg,.card,.incoming,.toast,.day,.sys,.msg,.msg.me,.btn,.btn.primary,.inp,.bag-glass-demo){background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none;backdrop-filter:none!important}
+ html[data-glass-mode] .aurora{display:none}
+ html[data-glass-mode] .side .chat-i.on,html[data-glass-mode] .set nav button.on,html[data-glass-mode] .btn.primary{background:Highlight;color:HighlightText;border-color:Highlight}
+ html[data-glass-mode] :focus-visible{outline:2px solid Highlight;outline-offset:2px}
+ html[data-glass-mode] .lnk{color:LinkText;text-decoration:underline}
+}
+
+.bag-glass-demo svg{width:22px;height:22px;flex:none;stroke:currentColor;stroke-width:2;fill:none}
+
+html[data-glass-mode] .conn.connecting{color:var(--bag-warning)}
+html[data-glass-mode] .side .chat-i[aria-current=true] .nm{font-weight:700}

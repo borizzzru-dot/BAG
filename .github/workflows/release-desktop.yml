@@ -10,7 +10,40 @@ permissions:
   contents: write
 
 jobs:
+  protocol:
+    # The deployed BAG signaling service and its SQLite WAL durability use
+    # Linux directory fsync. Keep ALL real-server and fault/restart tests on
+    # the supported server OS; never force the JSON fallback to make CI pass.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+        working-directory: server
+      - name: Production SQLite, migration, durability and server tests
+        run: npm test
+        working-directory: server
+      - run: npm ci
+        working-directory: desktop
+      - name: Full desktop protocol and Android interoperability tests
+        run: npm test
+        working-directory: desktop
+      - name: Интерфейс и звонок в настоящем Electron
+        run: |
+          sudo apt-get update -y && sudo apt-get install -y xvfb libnss3 libgtk-3-0t64 libasound2t64 libgbm1 gnome-keyring dbus-x11
+          dbus-run-session -- bash -c 'set -e; printf "%s" "bag-ci-disposable-keyring" | gnome-keyring-daemon --unlock; eval "$(gnome-keyring-daemon --start --components=secrets)"; export GNOME_KEYRING_CONTROL BAG_TEST_OS_KEYRING=1 XDG_CURRENT_DESKTOP=GNOME; xvfb-run -a npm run test:ui'
+        working-directory: desktop
+
   release:
+    needs: protocol
     runs-on: windows-latest
     defaults: { run: { working-directory: desktop } }
     steps:
@@ -19,19 +52,44 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
       - name: Проверка версии
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           V=$(node -p "require('./package.json').version")
-          [ "win-v$V" = "${{ inputs.tag }}" ] || { echo "Тег ${{ inputs.tag }} не совпадает с версией $V"; exit 1; }
-      - run: npm ci --omit=dev
-        working-directory: server
+          [ "win-v$V" = "$RELEASE_TAG" ] || { echo "Тег $RELEASE_TAG не совпадает с версией $V"; exit 1; }
       - run: npm ci
-      - run: npm test
+      # Node client suites not spawning the Linux signaling service also
+      # run natively on Windows, followed by actual DPAPI restart verification.
+      - name: Windows-native client tests
+        run: npm run test:windows
+      - name: Real Windows DPAPI across process restarts
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "bag-dpapi-fixture"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          try {
+            & .\node_modules\.bin\electron.cmd test/dpapi-windows.cjs seed $dir
+            if ($LASTEXITCODE -ne 0) { throw "DPAPI seed failed" }
+            & .\node_modules\.bin\electron.cmd test/dpapi-windows.cjs verify $dir
+            if ($LASTEXITCODE -ne 0) { throw "DPAPI restart verification failed" }
+          } finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
       - run: npm run dist
+      - name: Verify both Windows artifacts exist
+        shell: pwsh
+        run: |
+          $v = node -p "require('./package.json').version"
+          foreach ($file in @("release/BAG-Setup-$v.exe", "release/BAG-Portable-$v.exe")) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -le 0) {
+              throw "Missing or empty release artifact: $file"
+            }
+          }
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: BAG для Windows ${{ inputs.tag }}
           body: ${{ inputs.notes }}
           files: desktop/release/BAG-*.exe
+          fail_on_unmatched_files: true
           prerelease: true
           make_latest: false

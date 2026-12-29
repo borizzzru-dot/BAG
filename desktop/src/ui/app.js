@@ -7,12 +7,13 @@ import { emojiClusterCount, animateEmojiMessage } from '../core/local-art.js';
 import { BagClient, register, linkJoin, qrLogin, emptyState, normalizeServerUrl, FILE_LIMIT, isGroupId } from '../core/client.js';
 import { CallManager } from '../core/call.js';
 import { isValidCode, normalizeCode } from '../core/crypto.js';
-import { h, $, clear, avatar, avatarColor, fmtClock, fmtListTime, fmtDay, fmtSize, linkify, badgeIcon } from './util.js';
+import { h, $, clear, avatar, avatarColor, fmtClock, fmtListTime, fmtDay, fmtSize, linkify, badgeIcon, setAvatarSource } from './util.js';
 import { ico } from './icons.js';
 import { qrSvg } from './qr.js';
 import { ctx, toast, errText, applyTheme, open as openUrl } from './ctx.js';
 import { loadStateEx, saveState, getBlob, wipe, createAttachmentIO } from './store.js';
 import { openSettings, openInfo, openEventDialog, openContactPicker, confirmBox, cmpVer, modal } from './dialogs.js';
+import { openContacts, openCallHistory, openStories } from './social-ui.js';
 import { initCallUI } from './callui.js';
 import { initGroupUI, openGroupPicker } from './groupui.js';
 import { openCreateGroup, openGroupInfo } from './groupchat.js';
@@ -55,17 +56,17 @@ boot().catch((e) => { console.error(e); root.append(h('pre', { style: { padding:
 async function boot() {
   let r = {};
   try { r = await loadStateEx(native); } catch (e) { console.error('load', e); r = { problem: 'idb', detail: (e && e.message) || String(e) }; }
-  if (r.st) { native.mainLogWrite?.('аккаунт открыт: ' + r.st.profile.id); return startMain(r.st); }
+  if (r.st) { native.mainLogWrite?.('аккаунт открыт'); return startMain(r.st); }
   if (r.mirror) {
     // локальная база сообщений пропала (повреждена или очищена), но ключ и токен устройства целы: остаёмся в том же аккаунте
     const m = r.mirror, st = emptyState();
     st.serverUrl = m.serverUrl; st.profile = { id: m.id, name: m.name || m.id, bio: m.bio || '', token: m.token, pub: m.pub, priv: m.priv };
-    native.mainLogWrite?.('локальная база не найдена — аккаунт ' + m.id + ' восстановлен из секрета устройства, история пуста');
+    native.mainLogWrite?.('локальная база восстановлена из ключа устройства');
     startMain(st);
     toast('Аккаунт сохранён, но историю сообщений на этом компьютере найти не удалось', 9000);
     return;
   }
-  if (r.problem) { native.mainLogWrite?.('не удалось открыть сохранённый аккаунт: ' + r.problem + ' — ' + r.detail); return problemScreen(r); }
+  if (r.problem) { native.mainLogWrite?.('не удалось открыть сохранённый аккаунт'); return problemScreen(r); }
   const n = sessionStorage.getItem('bag.notice') || ''; sessionStorage.removeItem('bag.notice'); onboarding(n);
 }
 
@@ -154,6 +155,7 @@ function startMain(st) {
   client.on('operation-error',()=>toast('Не удалось отправить изменение сообщения.'));
   client.focused = document.hasFocus();
   ctx.client = client; ctx.openChat = null;
+  setAvatarSource(id=>client.social.avatars.get(id)||null);
   ctx.processDue = processDue;
   setInterval(() => { try { processDue(); } catch (e) { console.error(e); } }, 15000); setTimeout(processDue, 3000);
   ctx.calls = new CallManager(client, () => ctx.prefs);
@@ -173,6 +175,9 @@ function startMain(st) {
   native.onFlush?.(async () => { client.flush(); await saving; });
   client.flush();                      // свежий аккаунт сразу записывается на диск, не дожидаясь первого изменения
   setInterval(() => client.flush(), 30000);
+  client.on('social', queue);
+  ctx.calls.on('ended',(_note,result,session,duration)=>client.social.addCall(session,result,duration));
+  let lastGroup=null; ctx.group.on('state',g=>{if(g)lastGroup=g;}); ctx.group.on('ended',()=>{if(lastGroup){const g=lastGroup;lastGroup=null;const peer=g.from===client.me?g.members.find(id=>id!==client.me):g.from;if(peer)client.social.addCall({...g,peer,group:true},g.startedAt?'done':'failed',g.startedAt?Date.now()-g.startedAt:0);}}); ctx.group.on('taken',()=>{lastGroup=null;});
   client.on('state', queue); client.on('presence', queue); client.on('conn', queue); client.on('devices', () => {});
   client.on('typing', (id) => { if (id === ctx.openChat) updateHeader(); });
   client.on('group-removed', (gid) => { if (ctx.openChat === gid) openChat(null); toast('Вы больше не в этой группе'); });
@@ -206,6 +211,7 @@ async function logout() {
 function queue() { if (renderQ) return; renderQ = requestAnimationFrame(() => { renderQ = 0; renderSide(); updateHeader(); renderMessages(); updateBadge(); }); }
 
 // ---------- боковая панель ----------
+const keyboardClick=e=>{if(e.target===e.currentTarget&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.currentTarget.click();}};
 function buildSide() {
   const c = ctx.client, p = c.state.profile;
   ui.conn = h('div', { class: 'conn' });
@@ -215,7 +221,8 @@ function buildSide() {
   ui.banner = h('div');
   ui.search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const t = ui.search.value.trim().toLowerCase(); const first = ui.list.querySelector('.chat-i'); if (first) first.click(); else if (/^[a-z0-9_]{4,20}$/.test(t)) startByLookup(t); } });
   ui.meAv = h('div');
-  ui.side.append(h('div', { class: 'side-h' }, h('div', { class: 'me', onclick: () => openSettings('profile') }, ui.meAv, h('div', { class: 'grow' }, ui.meName, ui.conn)), h('button', { class: 'ibtn', title: 'Создать группу', onclick: () => openCreateGroup() }, ico('users')), h('button', { class: 'ibtn', title: 'Групповой звонок', onclick: () => openGroupPicker() }, ico('video')), h('button', { class: 'ibtn', title: 'Настройки', onclick: () => openSettings() }, ico('gear'))), ui.banner, h('div', { class: 'search' }, ui.search), ui.list);
+  ui.socialNav=h('nav',{class:'social-nav','aria-label':'Разделы BAG'},h('button',{type:'button',onclick:openContacts},'Контакты'),h('button',{type:'button',onclick:()=>{ctx.folder=ctx.folder==='archive'?'all':'archive';renderSide();}},'Архив'),h('button',{type:'button',onclick:openCallHistory},'Звонки'),h('button',{type:'button',onclick:openStories},'Истории'));
+  ui.side.append(h('div', { class: 'side-h' }, h('div', { class: 'me', role:'button',tabIndex:0,'aria-label':'Ваш профиль',onkeydown:keyboardClick,onclick: () => openSettings('profile') }, ui.meAv, h('div', { class: 'grow' }, ui.meName, ui.conn)), h('button', { class: 'ibtn', title: 'Создать группу', onclick: () => openCreateGroup() }, ico('users')), h('button', { class: 'ibtn', title: 'Групповой звонок', onclick: () => openGroupPicker() }, ico('video')), h('button', { class: 'ibtn', title: 'Настройки', onclick: () => openSettings() }, ico('gear'))), ui.banner, ui.socialNav, h('div', { class: 'search' }, ui.search), ui.list);
 }
 
 function lastOf(peer) { const l = ctx.client.state.messages[peer]; return l?.[l.length - 1]; }
@@ -234,32 +241,35 @@ function renderSide() {
   const q = ui.search.value.trim().toLowerCase();
   const ids = new Set(Object.keys(st.chats)); ids.add(c.me);
   let rows = [...ids].map((id) => ({ id, name: c.nameOf(id), last: lastOf(id), ch: st.chats[id] || { unread: 0, lastTime: 0 } }));
-  rows = rows.filter((r) => !r.ch.archived && (!q || r.name.toLowerCase().includes(q) || r.id.includes(q)));
-  rows.sort((a, b) => (a.id === c.me ? 1 : 0) - (b.id === c.me ? 1 : 0) || (b.last?.time || b.ch.lastTime || 0) - (a.last?.time || a.ch.lastTime || 0));
+  rows = rows.filter((r) => (ctx.folder==='archive'?!!r.ch.archived:!r.ch.archived) && (!q || r.name.toLowerCase().includes(q) || r.id.includes(q)));
+  rows.sort((a, b) => Number(!!b.ch.pinned)-Number(!!a.ch.pinned) || (a.id === c.me ? 1 : 0) - (b.id === c.me ? 1 : 0) || (b.last?.time || b.ch.lastTime || 0) - (a.last?.time || a.ch.lastTime || 0));
+  const priorFocus=ui.list.contains(document.activeElement)?document.activeElement?.dataset.chatFocus:null;
   clear(ui.list);
   const flds = st.folders || [];
-  if (ctx.folder && !['all', 'unread'].includes(ctx.folder) && !flds.some((f) => f.id === ctx.folder)) ctx.folder = 'all';
+  if (ctx.folder && !['all', 'unread', 'pinned', 'archive'].includes(ctx.folder) && !flds.some((f) => f.id === ctx.folder)) ctx.folder = 'all';
   ui.list.append(h('div', { class: 'folders' },
-    [['all', 'Все'], ['unread', 'Непрочитанные'], ...flds.map((f) => [f.id, f.name])].map(([k, t]) => h('button', { class: 'fchip' + ((ctx.folder || 'all') === k ? ' on' : ''), onclick: () => { ctx.folder = k; renderSide(); },
+    [['all', 'Все'], ['unread', 'Непрочитанные'], ['pinned', 'Закреплённые'], ...(ctx.folder==='archive'?[['archive','Архив']]:[]), ...flds.map((f) => [f.id, f.name])].map(([k, t]) => h('button', { class: 'fchip' + ((ctx.folder || 'all') === k ? ' on' : ''), onclick: () => { ctx.folder = k; renderSide(); },
       oncontextmenu: flds.some((f) => f.id === k) ? (e) => { e.preventDefault(); menu(e, [['Переименовать…', () => folderPrompt(k)], ['Удалить папку', () => deleteFolder(k), 'dng']]); } : null }, t)),
     h('button', { class: 'fchip', title: 'Новая папка', onclick: () => folderPrompt() }, '＋')));
   if (ctx.folder === 'unread') rows = rows.filter((r) => (r.ch.unread || 0) > 0);
-  else if (ctx.folder && ctx.folder !== 'all') rows = rows.filter((r) => r.ch.folder === ctx.folder);
-  if (q && /^[a-z0-9_]{4,20}$/.test(q) && !rows.some((r) => r.id === q)) ui.list.append(h('div', { class: 'chat-i', onclick: () => startByLookup(q) }, h('div', { class: 'avatar', style: { width: '42px', height: '42px', background: 'var(--accent)' } }, ico('search')), h('div', { class: 'grow' }, h('div', { class: 'nm' }, 'Найти «' + q + '»'), h('div', { class: 'meta' }, 'Начать чат по ID'))));
+  else if (ctx.folder === 'pinned') rows = rows.filter(r=>r.ch.pinned);
+  else if (ctx.folder && !['all','archive'].includes(ctx.folder)) rows = rows.filter((r) => r.ch.folder === ctx.folder);
+  if (ctx.folder!=='archive' && q && /^[a-z0-9_]{4,20}$/.test(q) && !rows.some((r) => r.id === q)) ui.list.append(h('div', { class:'chat-i',role:'button',tabIndex:0,onkeydown:keyboardClick,dataset:{chatFocus:'lookup:'+q},'aria-label':'Найти '+q,onclick:()=>startByLookup(q) }, h('div', { class: 'avatar', style: { width: '42px', height: '42px', background: 'var(--accent)' } }, ico('search')), h('div', { class: 'grow' }, h('div', { class: 'nm' }, 'Найти «' + q + '»'), h('div', { class: 'meta' }, 'Начать чат по ID'))));
   for (const r of rows) {
     const unread = r.ch.unread || 0;
-    ui.list.append(h('div', { class: 'chat-i' + (r.id === ctx.openChat ? ' on' : ''), title: ctx.callChat ? r.name : null, 'data-unread': unread ? (unread > 99 ? '99+' : String(unread)) : null, onclick: () => openChat(r.id), oncontextmenu: (e) => { e.preventDefault(); menu(e, [['Информация', () => info(r.id)], ['В папку…', () => folderMenu(e, r.id)], r.id !== c.me && ['Удалить чат', async () => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(r.id); if (ctx.openChat === r.id) openChat(null); } }, 'dng']]); } },
+    ui.list.append(h('div', { class: 'chat-i' + (r.id === ctx.openChat ? ' on' : ''), title:r.name,role:'button',tabIndex:0,onkeydown:keyboardClick,dataset:{chatFocus:r.id},'aria-current':r.id===ctx.openChat?'true':null,'aria-label':r.name+(unread?' — непрочитанных '+unread:''), 'data-unread': unread ? (unread > 99 ? '99+' : String(unread)) : null, onclick: () => openChat(r.id), oncontextmenu: (e) => { e.preventDefault(); menu(e, [['Информация', () => info(r.id)], [r.ch.pinned?'Открепить чат':'Закрепить чат',()=>c.setPinnedChat(r.id,!r.ch.pinned)], r.id!==c.me&&[r.ch.archived?'Вернуть из архива':'В архив',()=>c.setArchived(r.id,!r.ch.archived)], ['В папку…', () => folderMenu(e, r.id)], r.id !== c.me && ['Удалить чат', async () => { if (await confirmBox('Удалить чат?', 'Чат и история удалятся на этом устройстве.', 'Удалить', true)) { c.deleteChat(r.id); if (ctx.openChat === r.id) openChat(null); } }, 'dng']]); } },
       avatar(r.id, r.name, 42, c.online.has(r.id)),
-      h('div', { class: 'grow' }, h('div', { class: 'top' }, h('span', { class: 'nm' }, r.name), h('span', { class: 'meta' }, fmtListTime(r.last?.time))), h('div', { class: 'prev' }, h('span', null, c.typing.has(r.id) ? 'печатает…' : (r.ch.draft && r.id !== ctx.openChat) ? [h('b', { style: { color: 'var(--danger)' } }, 'Черновик: '), r.ch.draft.replace(/\s+/g, ' ')] : preview(r.last)), unread ? h('span', { class: 'badge' }, unread > 99 ? '99+' : unread) : null))));
+      h('div', { class: 'grow' }, h('div', { class: 'top' }, h('span', { class: 'nm' }, r.ch.pinned?'📌 '+r.name:r.name), h('span', { class: 'meta' }, fmtListTime(r.last?.time))), h('div', { class: 'prev' }, h('span', null, c.typing.has(r.id) ? 'печатает…' : (r.ch.draft && r.id !== ctx.openChat) ? [h('b', { style: { color: 'var(--danger)' } }, 'Черновик: '), r.ch.draft.replace(/\s+/g, ' ')] : preview(r.last)), unread ? h('span', { class: 'badge' }, unread > 99 ? '99+' : unread) : null))));
   }
   if (q.length >= 2) {
     const found = searchAll(st.messages, q, 30);
     if (found.length) ui.list.append(h('div', { class: 'sec' }, 'Сообщения'));
-    for (const r of found) ui.list.append(h('div', { class: 'chat-i', onclick: () => openChat(r.peer, r.m.id) }, avatar(r.peer, c.nameOf(r.peer), 36),
+    for (const r of found) ui.list.append(h('div', { class: 'chat-i',role:'button',tabIndex:0,onkeydown:keyboardClick,dataset:{chatFocus:'msg:'+r.m.id},'aria-label':'Найденное сообщение от '+c.nameOf(r.peer),onclick: () => openChat(r.peer, r.m.id) }, avatar(r.peer, c.nameOf(r.peer), 36),
       h('div', { class: 'grow' }, h('div', { class: 'top' }, h('span', { class: 'nm' }, c.nameOf(r.peer)), h('span', { class: 'meta' }, fmtListTime(r.m.time))), h('div', { class: 'prev' }, h('span', null, hlNodes([snippet(r.m, q)], q))))));
     if (!found.length && !rows.length && !/^[a-z0-9_]{4,20}$/.test(q)) ui.list.append(h('div', { class: 'empty' }, 'Ничего не найдено'));
   }
-  if (!rows.length && !q) ui.list.append(h('div', { class: 'empty' }, h('div', null, h('b', null, 'Чатов пока нет'), h('p', null, 'Введите ID собеседника в поле поиска, чтобы начать общение.'))));
+  if (!rows.length && !q) ui.list.append(h('div', { class: 'empty' }, h('div', null, h('b', null, ctx.folder==='archive'?'Архив пуст':ctx.folder==='pinned'?'Нет закреплённых чатов':'Чатов пока нет'), h('p', null, ctx.folder==='archive'?'Архивированные чаты хранятся на этом устройстве.':'Введите ID собеседника в поле поиска, чтобы начать общение.'))));
+  if(priorFocus)[...ui.list.querySelectorAll('[data-chat-focus]')].find(x=>x.dataset.chatFocus===priorFocus)?.focus({preventScroll:true});
 }
 // ---------- папки чатов ----------
 function folderPrompt(id) {
@@ -287,7 +297,7 @@ async function startByLookup(id) {
   if (!r) { toast('Сервер не ответил'); return; }
   if (!r.found) { toast('Пользователь «' + id + '» не найден'); return; }
   c.ensureContact(r.id, r.name); c.state.chats[r.id] ||= { unread: 0, lastTime: 0 }; c.changed();
-  ui.search.value = ''; openChat(r.id);
+  ui.search.value = ''; ctx.folder='all'; c.setArchived(r.id,false); openChat(r.id);
 }
 function updateBadge() {
   const n = Object.values(ctx.client.state.chats).reduce((a, x) => a + (x.unread || 0), 0);
@@ -296,7 +306,9 @@ function updateBadge() {
 function checkUpdates() {
   setTimeout(async () => {
     const [inf, r] = await Promise.all([native.info(), native.checkUpdate()]);
-    if (r && cmpVer(r.version, inf.version) > 0) ui.banner.replaceChildren(h('div', { class: 'banner', onclick: () => openUrl(r.url) }, '⬇ Доступна новая версия BAG ' + r.version + ' — нажмите, чтобы скачать'));
+    if (r && cmpVer(r.version, inf.version) > 0) ui.banner.replaceChildren(h('div', { class: 'banner', onclick: async () => {
+      const result=await native.downloadUpdate(r.version);toast(result?.message||'Не удалось проверить обновление');
+    } }, '⬇ Доступна новая версия BAG ' + r.version + ' — скачать с проверкой SHA-256'));
   }, 8000);
 }
 
@@ -418,11 +430,13 @@ function updateHeader() {
   const group = isGroupId(peer);
   const typing = c.typing.has(peer), online = c.online.has(peer);
   const sub = group ? (typing ? (c.typing.get(peer).who || 'Кто-то') + ' печатает…' : (c.state.chats[peer]?.members?.length || 0) + ' участн.') : self ? 'заметки для себя' : typing ? 'печатает…' : online ? 'в сети' : '';
-  clear(chatUi.hdr).append(...[avatar(peer, c.nameOf(peer), 40, online && !self && !group), h('div', { class: 'grow t', onclick: () => info(peer) }, h('b', null, c.nameOf(peer)), h('small', { class: typing || (online && !group) ? 'on' : '' }, sub)),
+  const priorHeader=chatUi.hdr.contains(document.activeElement)?(document.activeElement.title||document.activeElement.getAttribute('aria-label')):null;
+  clear(chatUi.hdr).append(...[h('button',{class:'ibtn narrow-back',title:'К списку чатов',onclick:()=>openChat(null)},ico('back')),avatar(peer, c.nameOf(peer), 40, online && !self && !group), h('div', { class: 'grow t', role:'button',tabIndex:0,'aria-label':'Профиль: '+c.nameOf(peer),onkeydown:keyboardClick,onclick: () => info(peer) }, h('b', null, c.nameOf(peer)), h('small', { class: typing || (online && !group) ? 'on' : '' }, sub)),
     !self && !group && h('button', { class: 'ibtn', title: 'Аудиозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, false) }, ico('phone')),
     !self && !group && h('button', { class: 'ibtn', title: 'Видеозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, true) }, ico('video')),
     countFor(peer) > 0 && h('button', { class: 'ibtn wide', title: 'Отложенные и напоминания', onclick: () => openLaterList(peer) }, ico('clock'), h('span', null, String(countFor(peer)))),
     h('button', { class: 'ibtn', title: 'Информация', onclick: () => info(peer) }, ico('info'))].filter(Boolean));
+  if(priorHeader)[...chatUi.hdr.querySelectorAll('button,[role=button]')].find(x=>(x.title||x.getAttribute('aria-label'))===priorHeader)?.focus({preventScroll:true});
 }
 
 // --- сообщения ---
@@ -703,7 +717,7 @@ function jumpTo(id) {
 
 // --- горячие клавиши ---
 window.addEventListener('keydown', (e) => {
-  if (!ctx.client || document.querySelector('.ov')) return;
+  if (!ctx.client || document.querySelector('.ov, .social-dialog[open]')) return;
   const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   if (ctrl && (k === 'f' || k === 'а') && chatUi) { e.preventDefault(); toggleSearch(true); }
   else if (ctrl && (k === 'k' || k === 'л')) { e.preventDefault(); ui.search?.focus(); ui.search?.select(); }
