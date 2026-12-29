@@ -1,6 +1,7 @@
 // Клиент протокола BAG (тот же, что в Android: BagRepository + Signaling).
 // Никакого UI и хранилища внутри: состояние — обычный объект, сохранение — через onChange.
 import * as C from './crypto.js';
+import { LEGACY_BAG_SERVER, serverCandidates, validRoutingBody, callEnvelope, scopedDevice } from './call-policy.js';
 
 export const isGroupId = (id) => typeof id === 'string' && id.startsWith('g-');
 export const FILE_LIMIT = 3 * 1024 * 1024; // кадр сервера 6 МБ, base64 + шифрование добавляют ~40%
@@ -27,15 +28,28 @@ export class Emitter {
 /** Одноразовое подключение (регистрация / присоединение по коду). Возвращает первый ответ сервера или бросает ошибку. */
 function oneShot(url, WS, first, accept, timeoutMs = 12000) {
   return new Promise((resolve, reject) => {
-    let ws, done = false;
+    let ws, done = false, opened = false;
+    const fail = (message) => Object.assign(new Error(message), { beforeOpen: !opened });
     const fin = (fn, v) => { if (done) return; done = true; clearTimeout(t); try { ws.close(); } catch {} fn(v); };
-    const t = setTimeout(() => fin(reject, new Error('timeout')), timeoutMs);
-    try { ws = new WS(url); } catch (e) { fin(reject, new Error('network')); return; }
-    ws.onopen = () => ws.send(JSON.stringify(first));
+    const t = setTimeout(() => fin(reject, fail('timeout')), timeoutMs);
+    try { ws = new WS(url); } catch (e) { fin(reject, fail('network')); return; }
+    ws.onopen = () => { opened = true; try { ws.send(JSON.stringify(first)); } catch { fin(reject, fail('network')); } };
     ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch { return; } if (accept(m)) fin(resolve, m); };
-    ws.onerror = () => fin(reject, new Error('network'));
-    ws.onclose = () => fin(reject, new Error('network'));
+    ws.onerror = () => fin(reject, fail('network'));
+    ws.onclose = () => fin(reject, fail('network'));
   });
+}
+
+async function oneShotWithFallback(url, WS, first, accept) {
+  const candidates = serverCandidates(url);
+  for (let i=0; i<candidates.length; i++) {
+    try { return await oneShot(candidates[i],WS,first,accept); }
+    catch (e) {
+      // A link code may be consumed after sending: never replay a request
+      // that opened a socket or received an application-level rejection.
+      if (!e.beforeOpen || i === candidates.length-1) throw e;
+    }
+  }
 }
 
 /** Новый аккаунт. */
@@ -45,7 +59,7 @@ export async function register({ url, name, id, bio = '', device = 'Windows', WS
   id = String(id).trim().toLowerCase();
   const kp = await C.generateKeyPair();
   const token = crypto.randomUUID();
-  const r = await oneShot(u, WS, { type: 'hello', id, name: name.trim(), token, device, pub: kp.pub, hidden: false },
+  const r = await oneShotWithFallback(u, WS, { type: 'hello', id, name: name.trim(), token, device, pub: kp.pub, hidden: false },
     (m) => m.type === 'hello-ok' || m.type === 'error');
   if (r.type === 'error') throw new Error(r.code || 'error');
   const st = emptyState();
@@ -84,7 +98,7 @@ export async function linkJoin({ url, code, device = 'Windows', WS = globalThis.
 }
 
 /** Содержимое QR-кода входа: код из 20 знаков (из него считаются и «адрес» на сервере, и ключ шифрования) и адрес сервера. */
-export const qrLoginPayload = (serverUrl, code) => `bag://login?c=${encodeURIComponent(C.normalizeCode(code))}&s=${encodeURIComponent(serverUrl)}`;
+export const qrLoginPayload = (serverUrl, code) => `bag://login?c=${encodeURIComponent(C.normalizeCode(code))}&s=${encodeURIComponent(serverCandidates(normalizeServerUrl(serverUrl)).length>1?LEGACY_BAG_SERVER:serverUrl)}`;
 export function parseQrLogin(text) {
   const m = /^bag:\/\/login\?(.+)$/.exec(String(text || '').trim()); if (!m) return null;
   const q = new URLSearchParams(m[1]); const code = C.normalizeCode(q.get('c') || ''), s = normalizeServerUrl(q.get('s') || '');
@@ -98,7 +112,8 @@ export function parseQrLogin(text) {
  */
 export function qrLogin({ url, device = 'Windows', WS = globalThis.WebSocket, onCode = () => {} }) {
   const u = normalizeServerUrl(url);
-  let cancelled = false, cur = null, rejectAll = () => {};
+  let cancelled = false, cur = null, rejectAll = () => {}, endpoint = 0;
+  const candidates = serverCandidates(u);
   const done = new Promise((resolve, reject) => {
     rejectAll = reject;
     if (!u) { reject(new Error('no-url')); return; }
@@ -106,14 +121,21 @@ export function qrLogin({ url, device = 'Windows', WS = globalThis.WebSocket, on
       if (cancelled) return;
       const code = C.newLinkCode(), lk = await C.linkKeys(code), token = crypto.randomUUID();
       if (cancelled) return;
-      let finished = false, gotOk = false, timer = null, sock;
-      const end = (fn, v) => { if (finished) return; finished = true; clearTimeout(timer); try { sock.close(); } catch {} fn(v); };
-      try { sock = new WS(u); } catch { reject(new Error('network')); return; }
+      let finished = false, gotOk = false, opened = false, timer = null, sock;
+      const end = (fn, v) => { if (finished) return; finished = true; clearTimeout(timer); try { sock?.close(); } catch {} fn(v); };
+      const networkError = () => {
+        if (finished || gotOk) return;
+        if (!opened && endpoint+1 < candidates.length) { endpoint++; end(round); }
+        else end(reject,new Error('network'));
+      };
+      try { sock = new WS(candidates[endpoint]); } catch { networkError(); return; }
       cur = sock;
-      sock.onopen = () => sock.send(JSON.stringify({ type: 'link-wait', lid: lk.lid, token, device }));
+      timer = setTimeout(networkError,12000);
+      sock.onopen = () => { opened=true; try { sock.send(JSON.stringify({ type: 'link-wait', lid: lk.lid, token, device })); } catch { networkError(); } };
       sock.onmessage = async (ev) => {
         let m; try { m = JSON.parse(ev.data); } catch { return; }
         if (m.type === 'link-waiting') {
+          clearTimeout(timer);
           onCode({ code, payload: qrLoginPayload(u, code), ttl: m.ttl });
           timer = setTimeout(() => end(round), (m.ttl || 180000) + 1000);   // истёк — показываем новый
         } else if (m.type === 'link-ok') {
@@ -123,8 +145,8 @@ export function qrLogin({ url, device = 'Windows', WS = globalThis.WebSocket, on
           if (m.code === 'busy') end(round); else end(reject, new Error(m.code || 'bad-code'));
         }
       };
-      sock.onerror = () => { if (!gotOk) end(reject, new Error('network')); };
-      sock.onclose = () => { if (!gotOk) end(reject, new Error('network')); };
+      sock.onerror = networkError;
+      sock.onclose = networkError;
     };
     round().catch(reject);
   });
@@ -137,10 +159,11 @@ export class BagClient extends Emitter {
     this.state = state; this.WS = WS; this.device = device; this.onChange = onChange;
     this.conn = 'offline'; // offline | connecting | online
     this.online = new Set(); this.typing = new Map(); this.devices = [];
-    this.turn = null; this.stranger = new Map(); this.lookups = new Map();
+    this.turn = null; this.myDeviceId = ''; this.stranger = new Map(); this.lookups = new Map();
     this.#stopped = true; this.#backoff = 1000;
   }
   #ws = null; #stopped; #backoff; #timers = {}; #lastRx = 0; #linkWaiter = null; #saveT = null; #asks = new Set();
+  #endpoint = 0; #endpointBase = ''; #callOut = Promise.resolve(); #callIn = Promise.resolve(); #outCount=0; #inCount=0;
 
   get me() { return this.state.profile?.id; }
   get priv() { return this.state.profile?.priv; }
@@ -155,7 +178,7 @@ export class BagClient extends Emitter {
   // ---------- соединение ----------
   start() {
     if (!this.#stopped) return;
-    this.#stopped = false; this.#backoff = 1000; this.#open();
+    this.#stopped = false; this.#backoff = 1000; this.#endpoint=0; this.#open();
   }
   stop() {
     this.#stopped = true;
@@ -171,22 +194,36 @@ export class BagClient extends Emitter {
     const p = this.state.profile;
     if (!p || !this.state.serverUrl) return;
     this.#setConn('connecting');
-    let ws;
-    try { ws = new this.WS(this.state.serverUrl); } catch { this.#retry(); return; }
+    const base=normalizeServerUrl(this.state.serverUrl);
+    if (base!==this.#endpointBase) { this.#endpointBase=base; this.#endpoint=0; }
+    const candidates=serverCandidates(base);
+    const rotate=()=>{ this.#endpoint=(this.#endpoint+1)%candidates.length; };
+    let ws, authenticated=false, rejected=false;
+    try { ws = new this.WS(candidates[this.#endpoint] || base); } catch { rotate(); this.#retry(); return; }
     this.#ws = ws;
+    clearTimeout(this.#timers.handshake);
+    this.#timers.handshake=setTimeout(()=>{ if (this.#ws===ws && !authenticated) try { ws.close(); } catch {} },12000);
     ws.onopen = () => {
+      if (this.#ws!==ws) return;
       this.#lastRx = Date.now();
       ws.send(JSON.stringify({ type: 'hello', id: p.id, name: p.name, token: p.token, device: this.device, pub: p.pub, hidden: !!this.state.settings.hideOnline }));
     };
-    ws.onmessage = (ev) => { this.#lastRx = Date.now(); let m; try { m = JSON.parse(ev.data); } catch { return; } this.#handle(m).catch((e) => console.error('handle', m.type, e)); };
+    ws.onmessage = (ev) => {
+      if (this.#ws!==ws) return;
+      this.#lastRx = Date.now(); let m; try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.type==='hello-ok') { authenticated=true; clearTimeout(this.#timers.handshake); }
+      else if (!authenticated && m.type==='error') { rejected=true; clearTimeout(this.#timers.handshake); }
+      this.#handle(m).catch((e) => console.error('handle', m.type, e));
+    };
     ws.onerror = () => {};
     ws.onclose = (ev) => {
       if (this.#ws !== ws) return;
-      this.#ws = null; clearInterval(this.#timers.hb); this.online.clear();
+      this.#ws = null; clearInterval(this.#timers.hb); clearTimeout(this.#timers.handshake); this.online.clear();
       this.#setConn('offline');
       const code = ev?.code;
       if (code === 4001) { this.#stopped = true; this.emit('revoked'); return; }
       if (code === 4000) { this.#stopped = true; this.emit('replaced'); return; }
+      if (!authenticated && !rejected) rotate();
       this.#retry();
     };
   }
@@ -254,7 +291,7 @@ export class BagClient extends Emitter {
     for (const w of [...this.#asks]) if (w.pred(m)) { w.res(m); return; }   // ответы на разовые запросы (вход по QR)
     switch (m.type) {
       case 'hello-ok':
-        this.turn = m.turn || null; this.#backoff = 1000;
+        this.turn = m.turn || null; this.myDeviceId = scopedDevice(m.dev); this.#backoff = 1000;
         this.#setConn('online'); this.#heartbeat();
         this.send({ type: 'devices' });
         this.subscribeAll();
@@ -295,7 +332,10 @@ export class BagClient extends Emitter {
         else if (String(m.kind || '').startsWith('call') || m.kind === 'ice') this.emit('call-undelivered', m);
         break;
       case 'call-offer': case 'call-sdp': case 'call-answer': case 'ice': case 'call-end': case 'call-reject': case 'call-taken':
-        await this.#onCall(m); break;
+        if (this.#inCount>=256) { this.reconnect(); break; }
+        this.#inCount++;
+        { const ws=this.#ws; this.#callIn=this.#callIn.then(async()=>{ if(this.#ws===ws) await this.#onCall(m); }).catch(()=>{}).finally(()=>this.#inCount--); }
+        break;
       default: break;
     }
   }
@@ -634,20 +674,31 @@ export class BagClient extends Emitter {
 
   // ---------- звонки ----------
   /** Тип и адресат открыты (для маршрутизации), тело зашифровано — как в Android. */
-  async sendCall(o) {
-    const me = this.me; if (this.conn !== 'online') return false;
-    const { type, to, ...rest } = o;
-    const key = await this.ensureKey(to); if (!key) return false;
-    const body = { ...rest, t: Date.now() };
-    return this.send({ type, to, enc: await C.sealText(key, `call-${type}|${me}|${to}|`, JSON.stringify(body)) });
+  sendCall(o) {
+    const me = this.me, socket=this.#ws, born=Date.now();
+    if (this.conn !== 'online' || !me || this.#outCount>=256) return Promise.resolve(false);
+    this.#outCount++;
+    const payload={...o};
+    const work=this.#callOut.then(async()=>{
+      if (this.#ws!==socket || this.me!==me || this.conn!=='online' || Date.now()-born>30000) return false;
+      const { type,to,...rest }=payload;
+      const key=await this.ensureKey(to); if (!key || this.#ws!==socket || this.me!==me || Date.now()-born>30000) return false;
+      const body={...rest,t:Date.now()};
+      const enc=await C.sealText(key,`call-${type}|${me}|${to}|`,JSON.stringify(body));
+      if (this.#ws!==socket || this.me!==me) return false;
+      return this.send(callEnvelope(type,to,body,enc));
+    }).catch(()=>false).finally(()=>this.#outCount--);
+    this.#callOut=work; return work;
   }
   async #onCall(m) {
-    const me = this.me, from = String(m.from).toLowerCase();
-    const key = await this.ensureKey(from); if (!key) return;
-    const plain = await C.openText(key, `call-${m.type}|${from}|${me}|`, m.enc || ''); if (plain == null) return;
-    let body; try { body = JSON.parse(plain); } catch { return; }
-    if (m.type === 'call-offer' && Math.abs(Date.now() - (body.t || 0)) > 3 * 60000) return;
-    this.emit('call-signal', { ...body, type: m.type, from, to: me });
+    const me=this.me, from=String(m.from).toLowerCase(), socket=this.#ws;
+    const key=await this.ensureKey(from); if(!key || this.#ws!==socket || this.me!==me) return;
+    const plain=await C.openText(key,`call-${m.type}|${from}|${me}|`,m.enc||''); if(plain==null || this.#ws!==socket || this.me!==me) return;
+    let body; try { body=JSON.parse(plain); } catch { return; }
+    if (!validRoutingBody(body,m)) return;
+    if ((m.type==='call-offer'||body.cid) && (!Number.isFinite(Number(body.t)) || Math.abs(Date.now()-Number(body.t||0))>180000)) return;
+    if (body.toDevice && this.myDeviceId && body.toDevice!==this.myDeviceId) return;
+    this.emit('call-signal',{...body,type:m.type,from,to:me,fromDevice:scopedDevice(m.fromDevice)});
   }
 
   // ---------- устройства / профиль ----------

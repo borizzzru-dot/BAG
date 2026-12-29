@@ -5,6 +5,11 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const os=require('node:os');
+const useSqlite=process.env.BAG_TEST_SQLITE_WAKE==='1';
+const temp=useSqlite?fs.mkdtempSync(path.join(os.tmpdir(),'bag-sqlite-wake-')):null;
+const queueFile=temp?path.join(temp,'pending.json'):'/virtual/queue';
+let sqlite;
 let now = 1700000000000;
 class FakeDate extends Date { static now() { return now; } }
 const data = new Map(), fds = new Map(), wake = [], timers = [], wire = [];
@@ -24,10 +29,20 @@ const fakeFs = {
 };
 class FakeWSS extends EventEmitter { constructor() { super(); this.clients = new Set(); } }
 const mod = { exports: {} };
-const fakeRequire = (n) => n === 'fs' ? fakeFs : n === 'http' ? {createServer:()=>new EventEmitter()} : n === 'ws' ? {WebSocketServer:FakeWSS} : n === './fcm' ? {create:()=>({project:'test-only',wake:async(token,kind)=>{ wake.push({token,kind}); return 'ok'; }})} : require(n);
+const fakeSqlite=useSqlite?(()=>{
+  const api=require('./pending-queue');
+  return {...api,PendingSQLite:class extends api.PendingSQLite{
+    constructor(file,opts){super(file,{...opts,now:()=>now,checkSpace:false});sqlite=this;}
+    tx(fn){
+      if(failQueueWrite){failQueueWrite=false;throw Object.assign(Error('synthetic SQLite failure'),{code:'EIO'});}
+      const result=super.tx(fn);queueCommits++;return result;
+    }
+  }};
+})():null;
+const fakeRequire = (n) => n === './pending-queue' && fakeSqlite ? fakeSqlite : n === 'fs' ? fakeFs : n === 'http' ? {createServer:()=>new EventEmitter()} : n === 'ws' ? {WebSocketServer:FakeWSS} : n === './fcm' ? {create:()=>({project:'test-only',wake:async(token,kind)=>{ wake.push({token,kind}); return 'ok'; }})} : require(n);
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'server.js'),'utf8'), {
   module:mod, require:fakeRequire, __dirname:'/virtual',
-  process:{env:{USERS_FILE:'/virtual/users',PENDING_FILE:'/virtual/queue'}}, Buffer, console, Date:FakeDate,
+  process:{env:{USERS_FILE:'/virtual/users',PENDING_FILE:queueFile,BAG_QUEUE_BACKEND:useSqlite?'sqlite':'json'}}, Buffer, console, Date:FakeDate,
   setInterval(fn,ms) { timers.push({fn,ms}); return {unref(){}}; }, clearInterval(){},
 }, {filename:'server.js'});
 const {wss}=mod.exports;
@@ -43,7 +58,7 @@ function client(id,{push,online=true,durable=true}={}) {
 }
 const sweep=timers.find(t=>t.ms===1000); assert(sweep,'pending wake sweep must run every second');
 const cleanup=timers.find(t=>t.ms===250);assert(cleanup,'durable ACK cleanup sweep must be registered');
-const disk=()=>Object.values(JSON.parse(data.get('/virtual/queue')||'{}')).flat();
+const disk=()=>Object.values(useSqlite?require('./pending-queue').readQueueSnapshot(queueFile,now):JSON.parse(data.get('/virtual/queue')||'{}')).flat();
 const advance=async(ms)=>{now+=ms;sweep.fn();await new Promise(r=>setImmediate(r));};
 const count=(name)=>wake.filter(x=>x.token.includes(name)).length;
 (async()=>{
@@ -72,7 +87,7 @@ const count=(name)=>wake.filter(x=>x.token.includes(name)).length;
  await advance(10000);assert.equal(count('stale'),2);
  await advance(60000);await advance(60000);
  assert.equal(count('awake'),0);assert.equal(count('stale'),2,'fallback retries bounded');assert.equal(count('offline'),3,'one immediate + max two retries');
- const queue=JSON.parse(data.get('/virtual/queue')); assert(Object.values(queue).flat().some(it=>it.out.id==='m2'),'message retained without ACK');
+ assert(disk().some(it=>it.out.id==='m2'),'message retained without ACK');
  // A queue write failure is never reported as accepted, or sent onward.
  failQueueWrite=true;a.sendIn({type:'msg',id:'diskfail',to:'awake_test',enc:'synthetic-encrypted-envelope'});
  assert(a.received.some(x=>x.type==='undelivered'&&x.id==='diskfail'&&x.reason==='storage'));
@@ -85,5 +100,5 @@ const count=(name)=>wake.filter(x=>x.token.includes(name)).length;
  send('awake_test','m7');d.sendIn({type:'delivery-ack',deliveryId:d.received.find(x=>x.id==='m7'&&x.type==='msg').deliveryId});
  failQueueWrite=true;cleanup.fn();assert(disk().some(it=>it.out.id==='m7'),'failed cleanup keeps old durable snapshot for safe replay');
  send('stale_test','m8');assert(!disk().some(it=>it.out.id==='m7'));assert(disk().some(it=>it.out.id==='m8'));
- console.log('OK: prompt durable sender acceptance, ACK batch, crash replay safety, storage failure, legacy delivery, 3s wake and bounded retry');
-})().catch(e=>{console.error(e);process.exitCode=1;});
+ console.log('OK: '+(useSqlite?'SQLite WAL':'legacy JSON')+' prompt durable sender acceptance, ACK batch, crash replay safety, storage failure, legacy delivery, 3s wake and bounded retry');
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{if(sqlite)sqlite.close();if(temp)fs.rmSync(temp,{recursive:true,force:true});});

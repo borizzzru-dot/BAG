@@ -4,6 +4,7 @@
 //  call-sdp {gid, g:'sdp', d:{type,sdp}, xk?, xa?};  ice {gid, ...};  call-sdp {gid, g:'add', who};  call-end / call-reject {gid}.
 // Идеальное согласование (perfect negotiation): вежливая сторона — с большим id. Первым предлагает SDP тот, кто уже в комнате.
 import { Emitter } from './client.js';
+import { callIceServers,browserNetworkBudget,videoBudget,availableOutgoing,tuneRtpSender } from './call-policy.js';
 import * as X from './xenc.js';
 import { toB64, fromB64 } from './crypto.js';
 
@@ -23,14 +24,7 @@ export class GroupCall extends Emitter {
   get active() { return !!this.g; }
   get me() { return this.c.me; }
   #log(t) { this.emit('log', t); }
-  #iceServers() {
-    const t = this.c.turn;
-    if (t?.urls?.length) {
-      const stun = [...new Set(t.urls.map((u) => u.replace(/^turns?:/, 'stun:').replace(/\?.*$/, '')))];
-      return [{ urls: stun }, { urls: t.urls, username: t.username, credential: t.credential }];
-    }
-    return [{ urls: 'stun:stun.l.google.com:19302' }];
-  }
+  #iceServers() { return callIceServers(this.c.turn); }
   #emit() { this.emit('state', this.snapshot()); }
   snapshot() {
     if (!this.g) return null;
@@ -109,29 +103,38 @@ export class GroupCall extends Emitter {
     this.#teardown(); this.emit('ended', note);
   }
   #teardown() {
-    clearTimeout(this.timers.ring); this.calls.ringOff();
+    clearTimeout(this.timers.ring); clearInterval(this.timers.adapt); this.timers.adapt=null; this.calls.ringOff();
     for (const id of [...this.legs.keys()]) this.#dropLeg(id, true);
     this.#stopLocal(); this.g = null; this.emit('state', null);
   }
 
   // ---------- связи ----------
   #makeLeg(peer, xkRaw) {
-    const pc = new this.env.RTCPeerConnection({ iceServers: this.#iceServers(), bundlePolicy: 'max-bundle', ...(this.getPrefs().xenc !== 'off' ? { encodedInsertableStreams: true } : {}) });
-    const leg = { peer, pc, polite: this.me > peer, making: false, ignore: false, remote: new MediaStream(), state: 'connecting', xst: null, xkRaw: null, iceQ: [], restarted: false, sharing: false, timer: null };
+    const pc = new this.env.RTCPeerConnection({ iceServers: this.#iceServers(), bundlePolicy: 'max-bundle', iceTransportPolicy:'all', ...(this.getPrefs().xenc !== 'off' ? { encodedInsertableStreams: true } : {}) });
+    const leg = { peer, pc, polite: this.me > peer, making: false, ignore: false, remote: new MediaStream(), state: 'connecting', xst: null, xkRaw: null, iceQ: [], outgoingIce:[], sigReady:false, restarted: false, sharing: false, timer: null };
     this.legs.set(peer, leg);
-    pc.onicecandidate = (e) => { if (e.candidate) this.c.sendCall({ type: 'ice', to: peer, gid: this.g?.gid, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex, candidate: e.candidate.candidate }); };
+    const room=this.g;
+    if(room) { leg.iceQ.push(...room.ice.filter(x=>x.from===peer).map(x=>x.candidate)); room.ice=room.ice.filter(x=>x.from!==peer); }
+    pc.onicecandidate = e => {
+      if(!e.candidate || this.g!==room || this.legs.get(peer)!==leg) return;
+      const o={type:'ice',to:peer,gid:room.gid,sdpMid:e.candidate.sdpMid,sdpMLineIndex:e.candidate.sdpMLineIndex,candidate:e.candidate.candidate};
+      if(!leg.sigReady) { if(leg.outgoingIce.length<256) leg.outgoingIce.push(o); return; }
+      this.c.sendCall(o);
+    };
     pc.ontrack = (e) => { this.#xHook(leg); if (!leg.remote.getTracks().includes(e.track)) leg.remote.addTrack(e.track); e.track.onended = () => { leg.remote.removeTrack(e.track); this.#emit(); }; this.#emit(); };
     pc.onnegotiationneeded = async () => {
       try {
         leg.making = true; this.#xHook(leg);
         await pc.setLocalDescription();
-        this.c.sendCall({ type: 'call-sdp', to: peer, gid: this.g?.gid, g: 'sdp', d: { type: pc.localDescription.type, sdp: pc.localDescription.sdp }, ...(leg.xkRaw && !leg.offerSent ? { xk: toB64(leg.xkRaw) } : {}) });
-        leg.offerSent = true;
+        if(this.g!==room || this.legs.get(peer)!==leg) return;
+        const sent=await this.c.sendCall({ type: 'call-sdp', to: peer, gid: room.gid, g: 'sdp', d: { type: pc.localDescription.type, sdp: pc.localDescription.sdp }, ...(leg.xkRaw && !leg.offerSent ? { xk: toB64(leg.xkRaw) } : {}) });
+        if(sent && this.g===room && this.legs.get(peer)===leg) { leg.offerSent=true; this.#flushLegIce(leg); }
       } catch (e) { this.#log('negotiation: ' + e.message); } finally { leg.making = false; }
     };
     pc.onconnectionstatechange = () => {
+      if(this.g!==room || this.legs.get(peer)!==leg) return;
       const st = pc.connectionState;
-      if (st === 'connected') { clearTimeout(leg.timer); leg.state = 'connected'; if (this.g && !this.g.startedAt) this.g.startedAt = Date.now(); this.g?.pending.delete(peer); this.#emit(); }
+      if (st === 'connected') { clearTimeout(leg.timer); leg.state = 'connected'; if (this.g && !this.g.startedAt) this.g.startedAt = Date.now(); this.g?.pending.delete(peer); this.#emit(); if(!this.timers.adapt) { this.timers.adapt=setInterval(()=>{ for(const l of this.legs.values()) this.#tuneSenders(l); },4000); this.timers.adapt?.unref?.(); } }
       else if (st === 'failed') { if (!leg.restarted) { leg.restarted = true; try { pc.restartIce(); } catch {} } else { this.emit('notice', 'Связь с ' + this.c.nameOf(peer) + ' потеряна'); this.#dropLeg(peer); } }
       else if (st === 'disconnected') { leg.state = 'weak'; this.#emit(); }
     };
@@ -153,11 +156,21 @@ export class GroupCall extends Emitter {
     const v = pc.addTransceiver('video', { direction: 'sendrecv' }); const vt = this.#videoTrack(); if (vt) v.sender.replaceTrack(vt).catch(() => {});
     this.#tuneSenders(leg);
   }
-  #tuneSenders(leg) {
-    for (const s of leg.pc.getSenders()) {
-      if (s.track?.kind !== 'video') continue;
-      try { const p = s.getParameters(); p.encodings = p.encodings?.length ? p.encodings : [{}]; p.encodings[0].maxBitrate = this.screen ? 2_500_000 : 700_000; s.setParameters(p).catch(() => {}); } catch {}
-    }
+  #flushLegIce(leg) { leg.sigReady=true; for(const o of leg.outgoingIce.splice(0)) this.c.sendCall(o); }
+  async #tuneSenders(leg) {
+    if(leg.tuning || this.legs.get(leg.peer)!==leg) return;
+    leg.tuning=true;
+    try {
+      const stats=await Promise.resolve(leg.pc.getStats?.()).catch(()=>null);
+      if(this.legs.get(leg.peer)!==leg) return;
+      const p=this.getPrefs(), network=browserNetworkBudget(this.env.connection || globalThis.navigator?.connection);
+      const target=videoBudget(this.screen?2500000:700000,p.adaptiveVideo,network.constrained,availableOutgoing(stats),this.legs.size);
+      for(const s of leg.pc.getSenders()) {
+        if(this.legs.get(leg.peer)!==leg) break;
+        if(s.track?.kind==='audio') await tuneRtpSender(s,{audio:true});
+        else if(s.track?.kind==='video') await tuneRtpSender(s,{maxBitrate:target,degradationPreference:this.screen?'maintain-resolution':'balanced'});
+      }
+    } catch {} finally { leg.tuning=false; }
   }
   #dropLeg(peer, quiet = false) {
     const leg = this.legs.get(peer); if (!leg) return;
@@ -178,25 +191,26 @@ export class GroupCall extends Emitter {
     const from = m.from, g = this.g;
     if (m.type === 'call-offer' && m.g === 'inv') return this.#onInvite(m);
     if (m.type === 'call-taken' && from === this.me) { if (g && g.gid === m.gid && g.phase === 'ringing') { this.calls.ringOff(); clearTimeout(this.timers.ring); this.#teardown(); this.emit('taken'); } return; }
-    if (!g || m.gid !== g.gid) return;
+    if (!g || m.gid !== g.gid || !g.members.has(from)) return;
     switch (m.type) {
       case 'call-reject': { g.pending.delete(from); this.emit('notice', this.c.nameOf(from) + (m.reason === 'busy' ? ' занят' : ' отклонил(а) звонок')); this.#emit(); if (g.phase === 'active' && !this.legs.size && !g.pending.size) this.leave('Никто не присоединился'); return; }
       case 'call-end': { g.pending.delete(from); if (this.legs.has(from)) { this.emit('notice', this.c.nameOf(from) + ' вышел(а) из звонка'); this.#dropLeg(from); } else this.#emit(); return; }
       case 'ice': {
-        const leg = this.legs.get(from); if (!leg) return;
+        const leg = this.legs.get(from);
         const cand = { sdpMid: m.sdpMid, sdpMLineIndex: m.sdpMLineIndex, candidate: m.candidate };
-        if (!leg.pc.remoteDescription) leg.iceQ.push(cand); else { try { await leg.pc.addIceCandidate(cand); } catch (e) { if (!leg.ignore) this.#log('ice: ' + e.message); } }
+        if(!leg) { if(g.ice.length<256) g.ice.push({from,candidate:cand}); return; }
+        if (!leg.pc.remoteDescription) { if(leg.iceQ.length<256) leg.iceQ.push(cand); } else { try { await leg.pc.addIceCandidate(cand); } catch (e) { if (!leg.ignore) this.#log('ice: ' + e.message); } }
         return;
       }
       case 'call-sdp': break;
       default: return;
     }
     if (g.phase !== 'active') return;
-    if (m.g === 'add') { for (const id of m.who || []) if (id !== this.me) g.members.add(String(id)); this.#emit(); return; }
+    if (m.g === 'add') { const added=[...new Set(Array.isArray(m.who)?m.who.map(String):[])].filter(id=>id!==this.me&&!g.members.has(id)&&/^[a-z0-9_]{1,64}$/.test(id)); if(g.members.size+1+added.length>MAX_MEMBERS) return; for(const id of added)g.members.add(id); this.#emit(); return; }
     if (!this.#allowed(from)) return;
     if (m.g === 'join') { g.pending.delete(from); clearTimeout(this.timers.ring); if (this.legs.has(from)) this.#dropLeg(from, true); await this.#ensureLegAsOfferer(from); this.#emit(); return; }
     if (m.g === 'share') { const l = this.legs.get(from); if (l) { l.sharing = !!m.on; this.#emit(); } return; }
-    if (m.g === 'sdp' && m.d) await this.#onDescription(from, m);
+    if (m.g === 'sdp' && m.d && ['offer','answer'].includes(m.d.type) && typeof m.d.sdp==='string' && m.d.sdp.length>0 && m.d.sdp.length<=262144) await this.#onDescription(from, m);
   }
   async #onDescription(from, m) {
     let leg = this.legs.get(from), pc;
@@ -227,12 +241,15 @@ export class GroupCall extends Emitter {
       this.#xHook(leg); this.#tuneSenders(leg);
       await pc.setLocalDescription();
       const enc = !!leg.xst && !!m.xk;
-      this.c.sendCall({ type: 'call-sdp', to: from, gid: this.g.gid, g: 'sdp', d: { type: pc.localDescription.type, sdp: pc.localDescription.sdp }, ...(enc ? { xa: 1 } : {}) });
+      if(this.legs.get(from)!==leg || !this.g) return;
+      const sent=await this.c.sendCall({ type: 'call-sdp', to: from, gid: this.g.gid, g: 'sdp', d: { type: pc.localDescription.type, sdp: pc.localDescription.sdp }, ...(enc ? { xa: 1 } : {}) });
+      if(sent && this.legs.get(from)===leg) this.#flushLegIce(leg);
       if (enc) { leg.xst.on = true; this.#xHook(leg); }
     }
   }
   async #onInvite(m) {
     const from = m.from;
+    if(!from || from===this.me || typeof m.gid!=='string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(m.gid) || !Array.isArray(m.members) || m.members.length>MAX_MEMBERS) return;
     if (this.g) {
       if (this.g.gid === m.gid) return;
       this.c.sendCall({ type: 'call-reject', to: from, gid: m.gid, reason: 'busy' }); return;

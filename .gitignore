@@ -12,3 +12,11 @@
 *.keystore
 node_modules/
 server/users.json
+# BAG private runtime state / SQLite queue (never commit keys, DB or spool).
+server/users.json.*
+*.pending
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite.key
+*.rollback.private.json
