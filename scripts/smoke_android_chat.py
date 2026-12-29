@@ -345,8 +345,8 @@ def main():
         find("Smoke outgoing")
         if phase == "features":
             # Long-press on the bubble padding instead of on the text.
-            x1,y1,x2,y2=bounds("Сообщение: Smoke incoming")
-            x=x1+max(8,min(20,(x2-x1)//8)); y=(y1+y2)//2
+            x1,y1,x2,y2=bounds("Smoke incoming")
+            x=max(1,x1-10); y=(y1+y2)//2
             shell("input","swipe",str(x),str(y),str(x),str(y),"700")
             find("Выбрано: 1")
             tap("Сообщение: Smoke outgoing")
