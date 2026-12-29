@@ -58,7 +58,8 @@ async function launch(exe,dir,dpr){
   const ev=async expression=>{const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error('Fixture evaluation failed: '+(r.exceptionDetails.exception?.description||r.exceptionDetails.text));return r.result?.value;};
   const until=async expr=>{for(let i=0;i<80;i++){try{if(await ev(expr))return;}catch{}await sleep(250);}throw Error('Published UI assertion timed out: '+expr);};
   const screenshot=async name=>{const r=await cdp('Page.captureScreenshot',{format:'png'});writeFileSync(join(root,name+'.png'),Buffer.from(r.data,'base64'));};
-  return {ev,until,screenshot,stop};
+  const graceful=async()=>{try{await cdp('Browser.close');}catch{}for(let i=0;i<50&&!dead;i++)await sleep(100);if(!dead){await stop();throw Error('Browser.close did not exit normally');}assert.equal(p.exitCode,0,'graceful process exit code');await sleep(1000);};
+  return {ev,until,screenshot,stop,graceful};
  }catch(e){await stop();throw e;}
 }
 async function uiChecks(a,version,dpr,isPortable,label){
@@ -70,7 +71,7 @@ async function uiChecks(a,version,dpr,isPortable,label){
  await a.screenshot(label);
  console.log(label,'real renderer ready at Chromium scale',layout.dpr);
 }
-let a;
+let a;const failures=[];
 try{
  const exe=await installVersion('0.5.4');
  a=await launch(exe,profile,1);
@@ -87,7 +88,7 @@ try{
    return back.st?.messages.fixture_peer[0].text==='published-upgrade-sentinel'&&await store.getBlob('fixture_msg')===btoa('fixture bytes');
  })()`);
  assert.equal(seeded,true,'Legacy app did not persist synthetic history');
- await a.screenshot('old-history-seeded');await a.stop();a=null;
+ await a.screenshot('old-history-seeded');await a.graceful();a=null;
  assert(existsSync(join(profile,'secret.bin')),'Legacy test profile missing its credential file');
  assert(existsSync(join(profile,'IndexedDB')),'Legacy test profile missing IndexedDB');
  const updated=await installVersion('0.6.0');assert.equal(updated,exe);
@@ -106,12 +107,28 @@ try{
  assert.equal(readFileSync(join(profile,'secret.bin')).subarray(0,2).toString(),'E2');
  assert.equal(readFileSync(join(profile,'secret.rec')).subarray(0,2).toString(),'R2');
  console.log('Actual NSIS 0.5.4 → 0.6.0 upgrade, no explicit uninstall: synthetic legacy history, attachment and OS-protected credentials migrated');
+ const persisted=await a.ev(`(async()=>{const store=await import('app://bag/ui/store.js');const st=window.__bag.client.state;return await store.saveState(native,st)===true;})()`);
+ assert.equal(persisted,true,'Explicit strict persisted state acknowledgement');
+ await a.graceful();a=null;
+ const verifyRestart=async(label)=>{
+   a=await launch(updated,profile,1);
+   await a.until('!!document.querySelector(".app") || !!document.querySelector(".onb")');
+   const diagnostic=await a.ev(`(async()=>{const store=await import('app://bag/ui/store.js');const r=await store.loadStateEx(native);return {onboarding:!!document.querySelector('.onb'),message:document.querySelector('.onb .err')?.textContent||'',profileMatches:r.st?.profile.id==='fixture_owner',problem:r.problem||'',detail:r.detail||'',mirror:!!r.mirror,historyMatches:r.st?.messages?.fixture_peer?.[0]?.text==='published-upgrade-sentinel',blobMatches:await store.getBlob('fixture_msg')===btoa('fixture bytes'),dbs:(await indexedDB.databases()).map(x=>x.name)};})()`);
+   console.log(label,JSON.stringify(diagnostic));await a.screenshot(label);
+   assert(diagnostic.profileMatches&&diagnostic.historyMatches&&diagnostic.blobMatches,label+' persisted data must survive');
+   await uiChecks(a,'0.6.0',1,false,label);
+ };
+ await verifyRestart('graceful-restart-100');
+ assert.equal(await a.ev(`(async()=>{const store=await import('app://bag/ui/store.js');return await store.saveState(native,window.__bag.client.state)===true;})()`),true);
  await a.stop();a=null;
- a=await launch(updated,profile,1);
- await a.until('window.__bag?.client?.state?.messages?.fixture_peer?.[0]?.text==="published-upgrade-sentinel"');
- await uiChecks(a,'0.6.0',1,false,'upgraded-restart-100');await a.stop();a=null;
+ await verifyRestart('abrupt-after-ack-restart-100');await a.graceful();a=null;
+}catch(e){failures.push(e);console.log('Upgrade verification failure:',e.message);await a?.stop();a=null;}
+try{
  a=await launch(assetPath('0.6.0','Portable'),portableProfile,1.25);
  await a.until('!!document.querySelector(".onb")');await uiChecks(a,'0.6.0',1.25,true,'portable-125');await a.stop();a=null;
+}catch(e){failures.push(e);console.log('Portable verification failure:',e.message);await a?.stop();a=null;}
+try{
+ const updated=join(install,'BAG.exe');
  // Observe actual Windows shortcuts and PE icon without touching desktop layout.
  const ps=spawnSync('powershell.exe',['-NoProfile','-Command',`$desktop=[Environment]::GetFolderPath('Desktop');$start=[Environment]::GetFolderPath('Programs');$w=New-Object -ComObject WScript.Shell;$links=@(Get-ChildItem -LiteralPath $desktop,$start -Filter 'BAG.lnk' -Recurse -ErrorAction SilentlyContinue|ForEach-Object{$s=$w.CreateShortcut($_.FullName);[pscustomobject]@{Target=$s.TargetPath;Icon=$s.IconLocation}});$links|ConvertTo-Json -Compress`],{encoding:'utf8'});
  if(ps.status===0&&ps.stdout.trim()){
@@ -119,4 +136,5 @@ try{
  }else console.log('Shortcut metadata unavailable on runner; not verified');
  const icon=spawnSync('powershell.exe',['-NoProfile','-Command',`Add-Type -AssemblyName System.Drawing;$i=[Drawing.Icon]::ExtractAssociatedIcon($env:BAG_CHECK_EXE);if($null -eq $i){exit 1};Write-Output ('{0}x{1}' -f $i.Width,$i.Height);$i.Dispose()`],{env:{...process.env,BAG_CHECK_EXE:updated},encoding:'utf8'});
  assert.equal(icon.status,0,'Installed PE associated icon not extractable');assert.match(icon.stdout.trim(),/^\d+x\d+$/);console.log('Extracted installed associated icon',icon.stdout.trim());
-}finally{await a?.stop();}
+}catch(e){failures.push(e);console.log('Shortcut/icon verification failure:',e.message);}finally{await a?.stop();}
+if(failures.length)throw new AggregateError(failures,'Independent published Windows checks failed');
