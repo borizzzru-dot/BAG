@@ -398,6 +398,15 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
     }
 
+    /** A background msg hint must not reopen a second transport while the
+     * current socket is still draining outbound frames. The durable server
+     * will retry unacknowledged messages. A call wake retains urgent recovery. */
+    internal fun reconnectFromWake(call: Boolean) {
+        if (signaling.state.value != ConnState.ONLINE) return
+        if (!call && signaling.hasQueuedFrames) return
+        reconnect()
+    }
+
     fun reconnect() {
         val s = _state.value
         val p = s.profile ?: return

@@ -16,16 +16,27 @@ class ConnectionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val app = application as BagApp
+        val state = app.repo.state.value
+        val persistent = state.settings.keepAlive && state.profile != null
+        // A call wake is allowed to be temporary even with background messages
+        // switched off. Push owns its bounded lease and does not stop an active call.
+        if (!persistent && (state.profile == null || intent?.action != ACTION_CALL_WAKE)) {
+            stopSelf(); return START_NOT_STICKY
+        }
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         runCatching { ServiceCompat.startForeground(this, Notifier.ID_ONLINE, Notifier.onlineNotification(this), type) }
             .onFailure { stopSelf(); return START_NOT_STICKY }
-        (application as BagApp).repo.connectIfReady()
-        return START_STICKY
+        app.repo.connectIfReady()
+        return if (persistent) START_STICKY else START_NOT_STICKY
     }
 
     companion object {
-        fun start(ctx: Context) {
-            runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, ConnectionService::class.java)) }
+        private const val ACTION_CALL_WAKE = "app.bag.messenger.CALL_WAKE"
+        fun start(ctx: Context, callWake: Boolean = false) {
+            runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, ConnectionService::class.java).apply {
+                if (callWake) action = ACTION_CALL_WAKE
+            }) }
         }
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, ConnectionService::class.java)) }
     }

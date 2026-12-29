@@ -47,7 +47,10 @@ class BagApp : Application() {
         groupCalls = GroupCallManager(this, repo, scope, calls)
         updater = app.bag.messenger.net.Updater(this, scope)
         registerCallHardwareReceiver()
-        repo.connectIfReady()
+        // A cold FCM/Alarm process is not a visible activity. Respect the
+        // background-off preference; foreground lifecycle and explicit sends
+        // still connect immediately. Incoming call wakes have their own lease.
+        if (repo.state.value.settings.keepAlive) repo.connectIfReady()
         app.bag.messenger.push.Push.init(this)
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
