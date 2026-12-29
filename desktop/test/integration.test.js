@@ -5,6 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { register, linkJoin, BagClient } from '../src/core/client.js';
+import * as Crypto from '../src/core/crypto.js';
 
 const PORT = 18000 + Math.floor(Math.random() * 1000);
 const URL_ = `ws://127.0.0.1:${PORT}`;
@@ -138,4 +139,37 @@ test('реакции, правка и удаление у всех доходя�
   await a.deleteForEveryone('gleb_t4', id);
   await until(() => !b.state.messages.vera_t4?.length);
   assert.equal(a.state.messages.gleb_t4.length, 0);
+});
+
+test('Android-shaped encrypted call routing: targeted device, CID integrity, ordered trickle ICE', async()=>{
+  const a=mk(await register({url:URL_,name:'Windows',id:'route_pc23'}),'Windows'); clients.push(a);
+  const b=mk(await register({url:URL_,name:'Android fixture',id:'route_droid23'}),'Android'); clients.push(b);
+  await online(a); await online(b);
+  const linked=await linkJoin({url:URL_,code:await b.createLinkCode(),device:'second-device'});
+  const other=mk(linked,'second-device'); clients.push(other); await online(other);
+  assert.match(a.myDeviceId,/^[a-f0-9]{12}$/); assert.match(b.myDeviceId,/^[a-f0-9]{12}$/);
+  const cid=crypto.randomUUID(), seen=[];
+  other.on('call-signal',m=>seen.push(m));
+  const invite=waitEvent(b,'call-signal',m=>m.type==='call-offer');
+  assert.ok(await a.sendCall({type:'call-offer',to:b.me,cid,toDevice:b.myDeviceId,sdp:'v=0',video:true}));
+  const [offer]=await invite;
+  assert.equal(offer.cid,cid); assert.equal(offer.fromDevice,a.myDeviceId); assert.equal(offer.toDevice,b.myDeviceId);
+  // Exact Android BagRepository envelope/AAD: routing fields in both plaintext
+  // authenticated body and outer route; xk2 must remain separate from Windows xk.
+  const key=await b.ensureKey(a.me);
+  const body={cid,toDevice:a.myDeviceId,t:Date.now(),sdp:'v=0',xa2:1};
+  const cipher=await Crypto.sealText(key,`call-call-answer|${b.me}|${a.me}|`,JSON.stringify(body));
+  const answer=waitEvent(a,'call-signal',m=>m.type==='call-answer');
+  assert.ok(b.send({type:'call-answer',to:a.me,cid,toDevice:a.myDeviceId,enc:cipher}));
+  const [response]=await answer; assert.equal(response.cid,cid); assert.equal(response.xa2,1); assert.equal(response.fromDevice,b.myDeviceId); assert.equal(response.xa,undefined);
+  const ordered=[];
+  b.on('call-signal',m=>{if(m.type==='ice') ordered.push(m.candidate);});
+  const send=await Promise.all([0,1,2].map(i=>a.sendCall({type:'ice',to:b.me,cid,toDevice:b.myDeviceId,candidate:'candidate:'+i,sdpMid:'0',sdpMLineIndex:0})));
+  assert.deepEqual(send,[true,true,true]);
+  await until(()=>ordered.length===3); assert.deepEqual(ordered,['candidate:0','candidate:1','candidate:2']);
+  let wrong=0; a.on('call-signal',m=>{if(m.type==='call-answer')wrong++;});
+  // Outer mismatch cannot be accepted even with legitimately authenticated cipher.
+  assert.ok(b.send({type:'call-answer',to:a.me,cid:'wrong-cid',toDevice:a.myDeviceId,enc:cipher}));
+  await sleep(350);
+  assert.equal(wrong,0); assert.deepEqual(seen,[]);
 });
