@@ -938,121 +938,142 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }
         setDownload(AttachmentDownloadState(true, progress = if (chunked) 0f else null))
         attachmentDownloadJob = scope.launch {
-            var temp: File? = null
             try {
-                if (chunked) {
-                    val key = ensurePeerKey(from)
-                    if (key == null) { setDownload(AttachmentDownloadState(false, "Не удалось проверить ключ отправителя.")); return@launch }
-                    val staged = withContext(Dispatchers.IO) {
-                        if (ctx.cacheDir.usableSpace < att.size * 2 + 16L * 1024 * 1024) null else attachments.downloadTemp()
-                    }
-                    if (staged == null) { setDownload(AttachmentDownloadState(false, "Недостаточно свободного места.")); return@launch }
-                    temp = staged
-                    val count = ChunkedAttachment.count(att.size)
-                    val out = withContext(Dispatchers.IO) { staged.outputStream() }
-                    try {
-                        for (part in 0 until count) {
-                            if (!stillExpected()) return@launch
-                            val response = chunkRequest("large-get", from, wireId, JSONObject().put("index", part), download = true)
-                            val reason = response?.optString("reason").orEmpty()
-                            if (response == null || reason.isNotBlank()) {
-                                setDownload(AttachmentDownloadState(false, chunkError(reason))); return@launch
-                            }
-                            val bytes = if (response.optInt("index", -1) == part && response.optInt("total") == count)
-                                withContext(Dispatchers.Default) { ChunkedAttachment.open(key,from,me,wireId,att.size,part,response.optString("enc")) }
-                                else null
-                            if (bytes == null) {
-                                setDownload(AttachmentDownloadState(false, "Не удалось проверить подлинность файла.")); return@launch
-                            }
-                            withContext(Dispatchers.IO) { out.write(bytes) }
-                            setDownload(AttachmentDownloadState(true, progress = minOf(.99f, (part + 1f) / count)))
-                            delay(130L)
-                        }
-                        withContext(Dispatchers.IO) { out.fd.sync() }
-                    } finally { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { out.close() } }
-                    if (!stillExpected()) return@launch
-                    val saved = withContext(Dispatchers.IO) { attachments.commitChunkDownload("$from:$chatId:$msgId",att,staged) }
-                    if (saved == null) { setDownload(AttachmentDownloadState(false, "Файл повреждён или не удалось сохранить.")); return@launch }
-                    if (!stillExpected()) {
-                        if (_state.value.messages.values.flatten().none { it.att?.path == saved.path })
-                            withContext(Dispatchers.IO) { attachments.fileOf(saved)?.delete() }
-                        return@launch
-                    }
-                    updateMessage(chatId,msgId) { if (it.att == att) it.copy(att=saved) else it }
-                    if (!withContext(Dispatchers.IO) { writeState() }) {
-                        updateMessage(chatId,msgId) { if (it.att?.path == saved.path) it.copy(att=att) else it }
-                        setDownload(AttachmentDownloadState(false, "Не удалось сохранить файл. Повторите загрузку."))
-                    } else setDownload(null)
-                    return@launch
-                }
-                val rid = UUID.randomUUID().toString()
-                val response = ask(JSONObject().put("type", "file-get").put("from", from).put("id", msgId).put("rid", rid), 150_000L) {
-                    it.optString("type") == "file-result" && it.optString("rid") == rid &&
-                        it.optString("from") == from && it.optString("id") == msgId
-                }
-                if (response == null) {
-                    setDownload(AttachmentDownloadState(false, "Не удалось получить файл. Повторите загрузку."))
-                    return@launch
-                }
-                val reason = response.optString("reason")
-                if (reason.isNotBlank()) {
-                    val error = when (reason) {
-                        "expired-or-unavailable" -> "Срок хранения файла истёк или файл отсутствует. Попросите отправить его ещё раз."
-                        "busy" -> "Сервер занят. Повторите загрузку позже."
-                        "update-required" -> "Обновите приложение и повторите загрузку."
-                        else -> "Файл пока недоступен. Повторите загрузку."
-                    }
-                    setDownload(AttachmentDownloadState(false, error))
-                    return@launch
-                }
-                val key = ensurePeerKey(from)
-                if (key == null) {
-                    setDownload(AttachmentDownloadState(false, "Не удалось проверить ключ отправителя."))
-                    return@launch
-                }
-                val body = withContext(Dispatchers.Default) {
-                    runCatching { JSONObject(Crypto.openText(key, aad("msg", from, me, msgId), response.optString("enc")) ?: return@runCatching null) }.getOrNull()
-                }
-                val a = body?.optJSONObject("att")
-                val gid = if (chatId.startsWith("g-")) chatId else ""
-                if (body == null || body.optString("gid") != gid || a == null || a.optString("kind") != att.kind ||
-                    AttachmentStore.cleanName(a.optString("name", "file")) != att.name || a.optString("mime").take(128) != att.mime) {
-                    setDownload(AttachmentDownloadState(false, "Не удалось проверить подлинность файла."))
-                    return@launch
-                }
-                if (!stillExpected()) return@launch
-                val saved = withContext(Dispatchers.IO) {
-                    if (!stillExpected()) null else runCatching {
-                        attachments.saveIncoming("$from:$chatId:$msgId", att.kind, att.name, att.mime,
-                            a.optString("data"), expectedSize = att.size, expectedSha256 = sha)?.also { result ->
-                            if (!stillExpected() && _state.value.messages.values.flatten().none { it.att?.path == result.path })
-                                attachments.fileOf(result)?.delete()
-                        }
-                    }.getOrNull()
-                }
-                if (saved == null) {
-                    setDownload(AttachmentDownloadState(false, "Файл повреждён или не удалось сохранить. Повторите загрузку."))
-                    return@launch
-                }
-                if (!stillExpected()) {
-                    // Do not retain a completed download after account change/deletion.
-                    if (_state.value.messages.values.flatten().none { it.att?.path == saved.path })
-                        withContext(Dispatchers.IO) { attachments.fileOf(saved)?.delete() }
-                    return@launch
-                }
-                updateMessage(chatId, msgId) { it.copy(att = saved.copy(remoteSha256 = sha)) }
-                if (!withContext(Dispatchers.IO) { writeState() }) {
-                    updateMessage(chatId, msgId) { if (it.att?.path == saved.path) it.copy(att = att) else it }
-                    setDownload(AttachmentDownloadState(false, "Не удалось сохранить файл. Повторите загрузку."))
-                } else setDownload(null)
+                if (chunked) downloadChunkedAttachment(chatId, msgId, from, me, wireId, att, ::stillExpected, ::setDownload)
+                else downloadLegacyAttachment(chatId, msgId, from, me, sha, att, ::stillExpected, ::setDownload)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { setDownload(AttachmentDownloadState(false, "Ошибка загрузки. Повторите попытку.")) }
             finally {
-                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { temp?.delete() }
                 attachmentDownloadMutex.unlock()
                 if (_attachmentDownloads.value[index]?.loading == true) setDownload(null)
             }
         }
+    }
+
+    // Keep the legacy and chunked coroutine state machines separate. This also avoids
+    // returning through nested suspending finally blocks in D8/ART bytecode.
+    private suspend fun downloadChunkedAttachment(
+        chatId: String, msgId: String, from: String, me: String, wireId: String, att: Attachment,
+        stillExpected: () -> Boolean, setDownload: (AttachmentDownloadState?) -> Unit
+    ) {
+        val key = ensurePeerKey(from)
+        if (key == null) { setDownload(AttachmentDownloadState(false, "Не удалось проверить ключ отправителя.")); return }
+        val staged = withContext(Dispatchers.IO) {
+            if (ctx.cacheDir.usableSpace < att.size * 2 + 16L * 1024 * 1024) null else attachments.downloadTemp()
+        }
+        if (staged == null) { setDownload(AttachmentDownloadState(false, "Недостаточно свободного места.")); return }
+        try {
+            val count = ChunkedAttachment.count(att.size)
+            val out = withContext(Dispatchers.IO) { staged.outputStream() }
+            try {
+                if (!transferChunkParts(out, key, from, me, wireId, att, count, stillExpected, setDownload)) return
+            } finally { out.close() }
+            if (!stillExpected()) return
+            val saved = withContext(Dispatchers.IO) { attachments.commitChunkDownload("$from:$chatId:$msgId",att,staged) }
+            if (saved == null) { setDownload(AttachmentDownloadState(false, "Файл повреждён или не удалось сохранить.")); return }
+            if (!stillExpected()) {
+                if (_state.value.messages.values.flatten().none { it.att?.path == saved.path })
+                    withContext(Dispatchers.IO) { attachments.fileOf(saved)?.delete() }
+                return
+            }
+            updateMessage(chatId,msgId) { if (it.att == att) it.copy(att=saved) else it }
+            if (!withContext(Dispatchers.IO) { writeState() }) {
+                updateMessage(chatId,msgId) { if (it.att?.path == saved.path) it.copy(att=att) else it }
+                setDownload(AttachmentDownloadState(false, "Не удалось сохранить файл. Повторите загрузку."))
+            } else setDownload(null)
+        } finally { staged.delete() }
+    }
+
+    private suspend fun transferChunkParts(
+        out: java.io.FileOutputStream, key: ByteArray, from: String, me: String,
+        wireId: String, att: Attachment, count: Int, stillExpected: () -> Boolean,
+        setDownload: (AttachmentDownloadState?) -> Unit
+    ): Boolean {
+        for (part in 0 until count) {
+            if (!stillExpected()) return false
+            val response = chunkRequest("large-get", from, wireId, JSONObject().put("index", part), download = true)
+            val reason = response?.optString("reason").orEmpty()
+            if (response == null || reason.isNotBlank()) {
+                setDownload(AttachmentDownloadState(false, chunkError(reason))); return false
+            }
+            val bytes = if (response.optInt("index", -1) == part && response.optInt("total") == count)
+                withContext(Dispatchers.Default) { ChunkedAttachment.open(key,from,me,wireId,att.size,part,response.optString("enc")) }
+                else null
+            if (bytes == null) {
+                setDownload(AttachmentDownloadState(false, "Не удалось проверить подлинность файла.")); return false
+            }
+            withContext(Dispatchers.IO) { out.write(bytes) }
+            setDownload(AttachmentDownloadState(true, progress = minOf(.99f, (part + 1f) / count)))
+            delay(130L)
+        }
+        withContext(Dispatchers.IO) { out.fd.sync() }
+        return true
+    }
+
+    private suspend fun downloadLegacyAttachment(
+        chatId: String, msgId: String, from: String, me: String, sha: String, att: Attachment,
+        stillExpected: () -> Boolean, setDownload: (AttachmentDownloadState?) -> Unit
+    ) {
+        val rid = UUID.randomUUID().toString()
+        val response = ask(JSONObject().put("type", "file-get").put("from", from).put("id", msgId).put("rid", rid), 150_000L) {
+            it.optString("type") == "file-result" && it.optString("rid") == rid &&
+                it.optString("from") == from && it.optString("id") == msgId
+        }
+        if (response == null) {
+            setDownload(AttachmentDownloadState(false, "Не удалось получить файл. Повторите загрузку."))
+            return
+        }
+        val reason = response.optString("reason")
+        if (reason.isNotBlank()) {
+            val error = when (reason) {
+                "expired-or-unavailable" -> "Срок хранения файла истёк или файл отсутствует. Попросите отправить его ещё раз."
+                "busy" -> "Сервер занят. Повторите загрузку позже."
+                "update-required" -> "Обновите приложение и повторите загрузку."
+                else -> "Файл пока недоступен. Повторите загрузку."
+            }
+            setDownload(AttachmentDownloadState(false, error))
+            return
+        }
+        val key = ensurePeerKey(from)
+        if (key == null) {
+            setDownload(AttachmentDownloadState(false, "Не удалось проверить ключ отправителя."))
+            return
+        }
+        val body = withContext(Dispatchers.Default) {
+            runCatching { JSONObject(Crypto.openText(key, aad("msg", from, me, msgId), response.optString("enc")) ?: return@runCatching null) }.getOrNull()
+        }
+        val a = body?.optJSONObject("att")
+        val gid = if (chatId.startsWith("g-")) chatId else ""
+        if (body == null || body.optString("gid") != gid || a == null || a.optString("kind") != att.kind ||
+            AttachmentStore.cleanName(a.optString("name", "file")) != att.name || a.optString("mime").take(128) != att.mime) {
+            setDownload(AttachmentDownloadState(false, "Не удалось проверить подлинность файла."))
+            return
+        }
+        if (!stillExpected()) return
+        val saved = withContext(Dispatchers.IO) {
+            if (!stillExpected()) null else runCatching {
+                attachments.saveIncoming("$from:$chatId:$msgId", att.kind, att.name, att.mime,
+                    a.optString("data"), expectedSize = att.size, expectedSha256 = sha)?.also { result ->
+                    if (!stillExpected() && _state.value.messages.values.flatten().none { it.att?.path == result.path })
+                        attachments.fileOf(result)?.delete()
+                }
+            }.getOrNull()
+        }
+        if (saved == null) {
+            setDownload(AttachmentDownloadState(false, "Файл повреждён или не удалось сохранить. Повторите загрузку."))
+            return
+        }
+        if (!stillExpected()) {
+            // Do not retain a completed download after account change/deletion.
+            if (_state.value.messages.values.flatten().none { it.att?.path == saved.path })
+                withContext(Dispatchers.IO) { attachments.fileOf(saved)?.delete() }
+            return
+        }
+        updateMessage(chatId, msgId) { it.copy(att = saved.copy(remoteSha256 = sha)) }
+        if (!withContext(Dispatchers.IO) { writeState() }) {
+            updateMessage(chatId, msgId) { if (it.att?.path == saved.path) it.copy(att = att) else it }
+            setDownload(AttachmentDownloadState(false, "Не удалось сохранить файл. Повторите загрузку."))
+        } else setDownload(null)
     }
 
     private fun chunkError(reason: String): String = when (reason) {
