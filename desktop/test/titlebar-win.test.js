@@ -25,5 +25,13 @@ test('actual Windows BAG caption overlay and native theme IPC',{skip:process.pla
   assert.equal(result.rejected,null);
   if(result.light.system||result.dark.system){assert.equal(result.light.system,true);assert.equal(result.dark.system,true);}
   else{assert.equal(result.light.color,'#F2F6FD');assert.equal(result.dark.color,'#172336');}
+  // Real native Windows minimize/restore even with no account. A real
+  // Electron call on Linux exercises the complete actual hide/restore PiP
+  // renderer and always-on-top geometry under Xvfb.
+  await a.ev(`native.minimizeCallWindow()`);
+  await a.until(`native.callWindowState().then(s=>s.enabled&&s.hidden)`,15000);
+  assert.equal(await a.ev(`native.callPipState().then(s=>s.open)`),false);
+  await a.ev(`native.show()`);
+  await a.until(`native.callWindowState().then(s=>s.enabled&&!s.hidden)`,15000);
  }finally{a?.kill();rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
 });

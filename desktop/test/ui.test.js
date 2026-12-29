@@ -60,7 +60,9 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.until(`(()=>{const v=document.querySelector('.call video.remote');return v&&v.srcObject&&v.videoWidth>0})()`, 20000);
   await b.until(`(()=>{const v=document.querySelector('.call video.remote');return v&&v.srcObject&&v.videoWidth>0})()`, 20000);
   // Настоящее сворачивание BrowserWindow: видео собеседника переиспользуется без второй аудиодорожки.
+  try{
   await a.ev(`window.__callPc=__bag.calls.pc;window.__audioCount=document.querySelectorAll('audio').length;native.minimizeCallWindow()`);
+  await a.until(`native.callWindowState().then(s=>s.enabled&&s.hidden)`,15000);
   await a.until(`native.callPipState().then(s=>s.open&&s.visible&&s.top)`,15000);
   const pip=await a.ev(`native.callPipState()`);
   assert.equal(pip.top,true);assert.ok(pip.bounds.width>=220&&pip.bounds.height>=132);
@@ -71,6 +73,12 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.ev(`native.show()`);
   await a.until(`native.callPipState().then(s=>!s.open)`);
   await a.until(`document.querySelector('.call video.remote').videoWidth>0&&__bag.calls.pc===__callPc`);
+  }catch(error){
+    console.log('PiP fixture state',await a.ev(`Promise.all([native.callWindowState(),native.callPipState()])`).catch(()=>null));
+    await a.ev(`native.show();__bag.calls.hangUp()`).catch(()=>{});
+    await b.until(`!document.querySelector('.call')`,10000).catch(()=>{});
+    throw error;
+  }
   // выключение микрофона
   await a.ev(`document.querySelector('.call .cbtn[title="Микрофон"]').click()`);
   await a.until(`document.querySelector('.call .cbtn[title="Микрофон"]').classList.contains('off')`);

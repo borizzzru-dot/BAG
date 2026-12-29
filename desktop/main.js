@@ -318,7 +318,17 @@ function setupIpc() {
   ipcMain.on('show', showWin);
   sensitive('call-pip:capture-state',active=>{callCaptureActive=active===true;if(callCaptureActive)for(const w of camWins.values())if(!w.isDestroyed()&&(!captureExcludeSupported()||!w.isContentProtected()))w.close();return true;});
   sensitive('call-window:state',()=>callWindowState());
-  sensitive('call-window:minimize',()=>{if(win&&!win.isDestroyed())win.minimize();return true;});
+  sensitive('call-window:minimize',()=>{
+    if(win&&!win.isDestroyed()){
+      // Bare Xvfb has no window manager/EWMH minimize support. The source-
+      // only Linux fixture exercises the actual hide/restore event instead,
+      // identical to closing BAG into its tray. Packaged Windows always
+      // invokes the normal native minimize operation.
+      if(process.platform==='linux'&&!app.isPackaged&&process.argv.includes('--bag-pip-test'))win.hide();
+      else win.minimize();
+    }
+    return true;
+  });
   sensitive('call-pip:move',(x,y)=>{const w=camWins.get('bag-cam-auto');if(!w||w.isDestroyed()||!mainHidden()||!Number.isFinite(x)||!Number.isFinite(y))return false;const b=w.getBounds();w.setBounds(fitPipBounds({...b,x:Math.round(x),y:Math.round(y)},screen.getDisplayNearestPoint({x:Math.round(x),y:Math.round(y)}).workArea));return true;});
   sensitive('call-pip:fit',(v)=>{autoPipFit=v==='cover'?'cover':'contain';return true;});
   sensitive('call-pip:state',()=>{const w=camWins.get('bag-cam-auto');return w&&!w.isDestroyed()?{open:true,visible:w.isVisible(),top:w.isAlwaysOnTop(),bounds:w.getBounds(),protected:!!w.isContentProtected?.(),focused:w.isFocused()}: {open:false};});
