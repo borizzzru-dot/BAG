@@ -4,6 +4,7 @@ internal const val MAIN_TOP_BAR_HEIGHT_DP = 52f
 internal const val MAIN_GLASS_TOP_INSET_DP = 12f
 internal const val MAIN_CHROME_PADDING_DP = 2f
 internal const val MAIN_NAV_WIDTH_FRACTION = .90f
+internal const val MAIN_NAV_HEIGHT_MULTIPLIER = 1.15f
 internal const val MAIN_NAV_TAB_COUNT = 4
 internal const val MIN_ACTION_TOUCH_DP = 48f
 
@@ -25,9 +26,13 @@ internal fun mainNavigationWidth(
 internal fun mainChromeHeight(scaledHeightDp: Float, innerPaddingDp: Float): Float =
     maxOf(scaledHeightDp, MIN_ACTION_TOUCH_DP + 2f * innerPaddingDp.coerceAtLeast(0f))
 
-/** The two bars use the same measured visual thickness; accessibility may increase it. */
-internal fun mainNavigationItemHeight(topHeightDp: Float, innerPaddingDp: Float): Float =
-    (topHeightDp - 2f * innerPaddingDp.coerceAtLeast(0f)).coerceAtLeast(MIN_ACTION_TOUCH_DP)
+/** Lower capsule is 15% thicker than the measured compact search capsule at every glass scale. */
+internal fun mainNavigationBarHeight(topHeightDp: Float): Float =
+    topHeightDp * MAIN_NAV_HEIGHT_MULTIPLIER
+
+/** Preserve the full-height independent target while keeping existing capsule padding. */
+internal fun mainNavigationItemHeight(navigationHeightDp: Float, innerPaddingDp: Float): Float =
+    (navigationHeightDp - 2f * innerPaddingDp.coerceAtLeast(0f)).coerceAtLeast(MIN_ACTION_TOUCH_DP)
 
 internal const val PROFILE_ACTION_GAP_DP = 8f
 internal const val PROFILE_ACTION_HORIZONTAL_PADDING_DP = 7f

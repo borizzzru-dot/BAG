@@ -106,6 +106,7 @@ import app.bag.messenger.ui.chats.ArchiveScreen
 import app.bag.messenger.ui.chats.ChatListScreen
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.MAIN_CHROME_PADDING_DP
+import app.bag.messenger.ui.common.mainNavigationBarHeight
 import app.bag.messenger.ui.common.mainNavigationItemHeight
 import app.bag.messenger.ui.common.mainNavigationWidth
 import app.bag.messenger.ui.common.LocalCalls
@@ -340,10 +341,10 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
     val glassEnv = LocalGlass.current
     val glass = glassEnv != null
     val shape = glassShape(RoundedCornerShape(30.dp))
-    val topHeight = mainNavigationChromeHeight()
+    val navigationHeight = mainNavigationBarHeight(mainNavigationChromeHeight().value).dp
     val edgePadding = glassSpacing(MAIN_CHROME_PADDING_DP.dp)
     val gap = 2.dp
-    val tabHeight = mainNavigationItemHeight(topHeight.value, edgePadding.value).dp
+    val tabHeight = mainNavigationItemHeight(navigationHeight.value, edgePadding.value).dp
     BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
         val width = mainNavigationWidth(maxWidth.value, glass, edgePadding.value, gap.value).dp
         Surface(
@@ -356,7 +357,7 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
             tonalElevation = 0.dp, shadowElevation = if (glass) 0.dp else 4.dp,
         ) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = topHeight).padding(edgePadding),
+                Modifier.fillMaxWidth().heightIn(min = navigationHeight).padding(edgePadding),
                 horizontalArrangement = Arrangement.spacedBy(gap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

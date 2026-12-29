@@ -349,12 +349,18 @@ def assert_main_nav_geometry():
     top=bounds_for_tag("bag-main-top-bar")
     bottom=bounds_for_tag("bag-main-bottom-bar")
     ratio=(bottom[2]-bottom[0])/(top[2]-top[0])
-    print(f"Main navigation: top={top}, bottom={bottom}, width ratio={ratio:.3f}",flush=True)
+    top_h=top[3]-top[1]
+    bottom_h=bottom[3]-bottom[1]
+    thickness=bottom_h/top_h
+    print(f"Main navigation: top={top}, bottom={bottom}, width ratio={ratio:.3f}, thickness ratio={thickness:.3f}",flush=True)
     assert .88 <= ratio <= .92, f"Main navigation is not 90% of top bar: {ratio}"
-    assert abs((bottom[3]-bottom[1])-(top[3]-top[1])) <= 5, (top,bottom)
+    # Pixel roundoff only; the lower capsule now measures 115% of the upper.
+    assert abs(bottom_h-top_h*1.15) <= 3, (top,bottom,thickness)
     tabs=[tuple(map(int,re.findall(r"\d+",find_tab(name).attrib["bounds"]))) for name in ("Чаты","Контакты","Настройки","Профиль")]
     assert all(bottom[0]<=b[0]<b[2]<=bottom[2] and bottom[1]<=b[1]<b[3]<=bottom[3] for b in tabs), (bottom,tabs)
     assert all(tabs[i][2] <= tabs[i+1][0] for i in range(3)), tabs
+    density=int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
+    assert all(b[2]-b[0] >= 48*density-1 and b[3]-b[1] >= 48*density-1 for b in tabs), (density,tabs)
 
 def assert_story_editor_opaque():
     # Fullscreen editor must cover the chat, keeping controls and footer readable.
@@ -1089,6 +1095,8 @@ def main():
             shell("am","force-stop",PACKAGE)
             shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
             tap("Настройки")
+            # Verify thickness ratio with the persisted non-default glass scale.
+            assert_main_nav_geometry()
             tap("Визуальная текстура")
             texture_scroll_find("#30BDA7")
             texture_scroll_find("Размер окошек")
@@ -1109,6 +1117,7 @@ def main():
             back()
             settings_title = top_title_geometry("Настройки")
             capture("glass-settings")
+            assert_main_nav_geometry()
             tap("Чаты")
             find_tab("Чаты")
             find("Smoke Peer")
@@ -1200,6 +1209,7 @@ def main():
             find("Пригласить друзей")
             find("Smoke Peer")
             capture("glass-contacts")
+            assert_main_nav_geometry()
             contacts_title=top_title_geometry("Контакты")
             # Open the existing synthetic peer profile, not our owner profile.
             tap("Smoke Peer")
@@ -1260,6 +1270,7 @@ def main():
             find("Smoke User")
             find("Ваши разделы")
             capture("glass-profile")
+            assert_main_nav_geometry()
             profile_title=top_title_geometry("Профиль")
             titles=[settings_title,chats_title,contacts_title,profile_title]
             assert max(t[1] for t in titles)-min(t[1] for t in titles)<=4, f"Inconsistent main toolbar text heights: {titles}"
