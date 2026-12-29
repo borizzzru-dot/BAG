@@ -225,7 +225,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var remindMsg by remember { mutableStateOf<Message?>(null) }
     var attach by remember { mutableStateOf(false) }
     var mediaPicker by remember { mutableStateOf(false) }
-    var klipyPicker by remember(peerId) { mutableStateOf(false) }
+    var klipyReportRef by remember(peerId) { mutableStateOf<KlipyReference?>(null) }
     var openedAttachmentId by remember(peerId) { mutableStateOf<String?>(null) }
     var recordVideo by remember(peerId) { mutableStateOf(false) }
     val garden = LocalGardenChat.current
@@ -248,7 +248,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         if (text.isBlank()) return
         val e = editing
         if (e != null) { repo.editMessage(peerId, e.id, text); editing = null }
-        else { repo.sendMessage(peerId, text, reply?.text?.let(::locationDisplayText)); reply = null }
+        else { repo.sendMessage(peerId, text, reply?.text?.let(::chatDisplayText)); reply = null }
         text = ""
         mediaPicker = false
     }
@@ -682,7 +682,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         Box(Modifier.width(3.dp).height(32.dp).background(MaterialTheme.colorScheme.primary))
                         Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                             Text(if (r.fromMe) "Вы" else name, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                            Text(locationDisplayText(r.text), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            Text(chatDisplayText(r.text), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                         }
                         IconButton({ reply = null }) { Icon(Icons.Default.Close, "Отменить ответ") }
                     }
@@ -862,7 +862,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 Icon(Icons.Default.PushPin, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text("Закреплённое сообщение", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                    Text(locationDisplayText(pinnedMsg.text).ifBlank { pinnedMsg.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    Text(chatDisplayText(pinnedMsg.text).ifBlank { pinnedMsg.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton({ repo.pinMessage(peerId, pinnedMsg.id, false) }, Modifier.size(42.dp)) { Icon(Icons.Default.Close, "Открепить", Modifier.size(20.dp)) }
             }
@@ -985,7 +985,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                             MessageMenuAction.EDIT -> { editing = live; reply = null; text = live.text }
                             MessageMenuAction.REMIND -> { remindMsg = live; dialog = "remind" }
                             MessageMenuAction.RETRY -> repo.retry(live)
-                            MessageMenuAction.SELECT -> selectedIds = setOf(live.id)
+                            MessageMenuAction.REPORT_GIF -> klipyReportRef = KlipyReference.parse(live.text)
+                             MessageMenuAction.SELECT -> selectedIds = setOf(live.id)
                             MessageMenuAction.DELETE -> deleteSelection = DeleteSelection(setOf(live.id))
                         }
                     }
@@ -1033,7 +1034,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     if (mediaPicker && !departed) GardenMediaSheet(
         recentAttachments.filter { it.mime.equals("image/gif", true) },
         draft = text, onDraftChange = ::updateDraft, onSendDraft = ::sendDraft,
-         draftContext = if (editing != null) "Редактирование" else reply?.let { "Ответ: ${locationDisplayText(it.text).take(70)}" },
+         draftContext = if (editing != null) "Редактирование" else reply?.let { "Ответ: ${chatDisplayText(it.text).take(70)}" },
          onDismiss = { mediaPicker = false }, onEmoji = { e -> if (text.length + e.length <= 4000) updateDraft(text + e) },
         onArt = { key, gif ->
             mediaPicker = false
@@ -1045,15 +1046,15 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             }
         },
         onGifFile = { mediaPicker = false; gifPicker.launch(arrayOf("image/gif")) }, onRecent = { sendRecent(it) },
-        onKlipy = { mediaPicker = false; klipyPicker = true },
+        onKlipy = { ref ->
+            if (repo.myId != null && peerId !in repo.state.value.departedGroups) {
+                repo.sendMessage(peerId, ref.message(), reply?.text?.let(::chatDisplayText))
+                reply = null
+            }
+            mediaPicker = false
+        },
     )
-    if (klipyPicker && !departed) KlipyGifPicker(onDismiss = { klipyPicker = false }, onSend = { ref ->
-        if (repo.myId != null && peerId !in repo.state.value.departedGroups) {
-            repo.sendMessage(peerId, ref.message(), reply?.text?.let(::locationDisplayText))
-            reply = null
-        }
-        klipyPicker = false
-    })
+    klipyReportRef?.let { ref -> KlipyReportReference(ref, { klipyReportRef = null }, actions.toast) }
     if (groupInfo) GroupInfoSheet(peerId, { groupInfo = false }, ::leaveChat)
     gcPick?.let { v ->
         GroupCallPicker(chat?.members.orEmpty().filter { it != repo.myId }, v, { ids -> gcPick = null; actions.startGroupCall(ids, v) }, { gcPick = null })
@@ -1074,7 +1075,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         }, onDismiss = { dialog = null })
         "remind" -> remindMsg?.let { rm ->
             WhenDialog("Напомнить о сообщении", remindOptions(), onPick = { at ->
-                repo.addReminder(peerId, rm.id, locationDisplayText(rm.text).ifBlank { rm.preview() }, at); remindMsg = null; dialog = null
+                repo.addReminder(peerId, rm.id, chatDisplayText(rm.text).ifBlank { rm.preview() }, at); remindMsg = null; dialog = null
                 actions.toast("Напомню " + whenText(at))
             }, onDismiss = { remindMsg = null; dialog = null })
         }
@@ -1191,6 +1192,8 @@ private fun ContactPickDialog(contacts: List<Pair<String, String>>, onDismiss: (
         confirmButton = { TextButton(onDismiss) { Text("Закрыть") } },
     )
 }
+
+private fun chatDisplayText(text: String): String = if (KlipyReference.parse(text) != null) "GIF" else locationDisplayText(text)
 
 private fun sizeText(b: Long): String = when {
     b >= 1_000_000 -> "%.1f МБ".format(b / 1_000_000.0)
@@ -1513,7 +1516,7 @@ private fun Bubble(
                         style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary,
                     ) else if (!m.forwarded) Row(Modifier.padding(bottom = 4.dp)) {
                         Box(Modifier.width(3.dp).height(28.dp).background(MaterialTheme.colorScheme.primary))
-                        Text(locationDisplayText(it), Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(chatDisplayText(it), Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onOpen = onOpenAttachment, onDownload = onDownloadAttachment, onLong = ::showContext) }

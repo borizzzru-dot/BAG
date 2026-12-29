@@ -54,6 +54,8 @@ data class Message(
     /** Короткая подпись для списка чатов и уведомлений. */
     fun preview(): String {
         if (parseBagLocation(text) != null) return "Геопозиция"
+        // A provider reference is encrypted chat transport, not a visible URL or notification body.
+        if (att == null && app.bag.messenger.ui.chat.KlipyReference.parse(text) != null) return "GIF"
         val a = att ?: return text
         return when (a.kind) {
             "photo" -> if (text.isBlank()) "Фото" else "Фото: $text"

@@ -363,9 +363,9 @@ def main():
     if shell("getprop", "ro.kernel.qemu").strip() != "1":
         raise SystemExit("Refusing to modify a non-emulator device")
     if len(sys.argv) not in (2, 3):
-        raise SystemExit("Specify debug APK path and optional phase: garden, glass, features, media or social")
+        raise SystemExit("Specify debug APK path and optional phase: garden, glass, features, media, social or klipy")
     phase = sys.argv[2] if len(sys.argv) == 3 else "all"
-    assert phase in ("all", "garden", "glass", "features", "media", "social"), phase
+    assert phase in ("all", "garden", "glass", "features", "media", "social", "klipy"), phase
     adb("install", "-r", sys.argv[1])
     shell("am", "force-stop", PACKAGE)
     shell("pm", "clear", PACKAGE)
@@ -462,6 +462,17 @@ def main():
         fake["messages"]["smoke_peer"].append({
             "id": "smoke_location", "me": False, "text": "📍 Геопозиция\n55.755800, 37.617600\nhttps://www.openstreetmap.org/?mlat=55.755800&mlon=37.617600#map=16/55.755800/37.617600",
             "t": now + 1000, "st": "DELIVERED"})
+    if phase == "klipy":
+        # Debug-only synthetic provider interceptor. This preference cannot
+        # activate anything in a release build and requires run-as on CI.
+        prefs = b'<?xml version="1.0" encoding="utf-8"?><map><boolean name="enabled" value="true"/></map>'
+        enc = base64.b64encode(prefs).decode("ascii")
+        shell("run-as", PACKAGE, "mkdir", "-p", "shared_prefs")
+        shell(f"run-as {PACKAGE} sh -c 'printf %s {enc} | base64 -d > shared_prefs/bag_klipy_fixture.xml'")
+        fake["messages"]["smoke_peer"].append({
+            "id": "fixture_klipy_in", "me": False,
+            "text": "🎞 GIF · KLIPY\nhttps://static.klipy.com/ii/bag-test/fixture-wide.gif\nНазвание: Fixture GIF wide\nИсточник: Fixture creator\nKLIPY-ID: fixture-wide",
+            "t": now + 1000, "st": "DELIVERED"})
     # Write via an explicit remote shell, and read the exact fixture back.
     # exec-in may return successfully without forwarding all stdin on some adb versions.
     payload = json.dumps(fake).encode()
@@ -487,6 +498,76 @@ def main():
             tap("Close app")
             find("Smoke incoming", timeout=30)
         find("Smoke outgoing")
+        if phase == "klipy":
+            def fixture_counter(name):
+                for attempt in range(6):
+                    try:
+                        xml = adb("exec-out", "run-as", PACKAGE, "cat", "shared_prefs/bag_klipy_fixture.xml")
+                        parsed = ET.fromstring(xml)
+                        return int(next((e.get("value") for e in parsed.findall("int") if e.get("name")==name), "0"))
+                    except (subprocess.CalledProcessError, ET.ParseError):
+                        time.sleep(.2)
+                raise AssertionError("Cannot read debug-only provider counters")
+
+            # A received valid URL must remain inert before express consent.
+            find("Показать GIF")
+            time.sleep(.5)
+            assert fixture_counter("requests") == 0, "GIF fetched without consent"
+            capture("klipy-unconsented-chat")
+            tap("Эмодзи")
+            tap("GIF")
+            find("Search KLIPY")
+            find("Перед подключением к KLIPY")
+            assert fixture_counter("requests") == 0, "Catalog fetched without consent"
+            tap("Разрешить GIF KLIPY")
+            find("Популярные")
+            find("Hello")
+            find("Lol")
+            capture("klipy-categories")
+            tap("Hello")
+            # Match exact content description only after the actual thumbnail
+            # has decoded, not the loading placeholder with a similar label.
+            for attempt in range(15):
+                ready = next((n for n in nodes() if n.get("content-desc") == "Fixture GIF wide"), None)
+                if ready is not None: break
+                time.sleep(.4)
+            else: raise AssertionError("Synthetic GIF thumbnail never became ready")
+            find("Fixture GIF tall")
+            capture("klipy-staggered-results")
+            x1,y1,x2,y2 = map(int,re.findall(r"\d+",ready.attrib["bounds"]))
+            shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+            find("Прикрепить", timeout=25)
+            assert fixture_counter("shares") == 1, "Expected one explicit share"
+            find("Анимированный GIF", timeout=25)
+            # Native drawable really changes pixels, not just a static GIF card.
+            bx1,by1,bx2,by2 = bounds("Анимированный GIF")
+            samples = []
+            for _ in range(7):
+                samples.append(bytes(frame_pixel(raw_frame(), (bx1+bx2)//2, (by1+by2)//2)))
+                time.sleep(.16)
+            assert len(set(samples)) >= 2, f"GIF is not animating: {samples}"
+            labels = [v for n in nodes() for v in (n.get("text",""), n.get("content-desc",""))]
+            assert not any("Название:" in v or "Источник:" in v or "https://static.klipy.com" in v or v == "GIF · KLIPY" for v in labels), labels
+            capture("klipy-inline-animation")
+            # Exactly one outgoing encrypted reference exists after the tap.
+            for attempt in range(10):
+                current = json.loads(adb("exec-out","run-as",PACKAGE,"cat","files/bag_state.json"))
+                sent = [m for m in current["messages"]["smoke_peer"] if m.get("me") and "KLIPY-ID: fixture-wide" in m.get("text","")]
+                if sent: break
+                time.sleep(.3)
+            assert len(sent) == 1, sent
+            tap("Эмодзи")
+            tap("GIF")
+            find("Популярные")
+            tap("Отключить")
+            find("Перед подключением к KLIPY")
+            back()
+            find("Показать GIF")
+            time.sleep(.5)
+            count = fixture_counter("requests")
+            time.sleep(.6)
+            assert fixture_counter("requests") == count, "Provider request after revoke"
+            capture("klipy-revoked")
         if phase == "garden":
             # System Back from a normal chat in the existing Garden palette.
             back()
@@ -575,13 +656,14 @@ def main():
             capture("emoji-sent")
             tap("Эмодзи")
             tap("GIF")
-            find("Выбрать GIF на устройстве")
-            find("До слёз")
-            capture("gif-collection")
-            tap("GIF из интернета — KLIPY")
+            find("Search KLIPY")
             find("Каталог KLIPY не подключён")
             find("Ключ API KLIPY")
             capture("klipy-opt-in")
+            tap("На устройстве")
+            find("Выбрать GIF на устройстве")
+            find("До слёз")
+            capture("gif-collection")
             back()
             find("Прикрепить")
             tap("Эмодзи")
@@ -1211,7 +1293,7 @@ def main():
         except subprocess.CalledProcessError:
             pass
         raise
-    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "multi-selection, animated emoji picker, poll composer and voting" if phase=="features" else "in-app photo/PDF/text/general-file viewers and deferred offline card" if phase=="media" else "composer draft/send, call actions, gallery camera and location privacy" if phase=="social" else "fullscreen story editor, attachment sheet size/scroll, matching toolbars, optical Liquid Glass and direct gallery video and viewer"))
+    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "multi-selection, animated emoji picker, poll composer and voting" if phase=="features" else "in-app photo/PDF/text/general-file viewers and deferred offline card" if phase=="media" else "composer draft/send, call actions, gallery camera and location privacy" if phase=="social" else "consent-gated KLIPY categories, single direct share, inline animated GIF and revoke" if phase=="klipy" else "fullscreen story editor, attachment sheet size/scroll, matching toolbars, optical Liquid Glass and direct gallery video and viewer"))
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":
