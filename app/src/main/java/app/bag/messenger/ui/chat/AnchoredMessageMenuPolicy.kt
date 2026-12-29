@@ -55,9 +55,9 @@ internal data class AnchoredMenuSpace(
 }
 
 /**
- * Prefer a complete adjacent menu, otherwise scroll within the larger side.
- * A giant bubble covering nearly the whole viewport is the only case where
- * overlap is unavoidable; still keep the complete menu within safe bounds.
+ * Prefer a complete adjacent menu. If neither side fits, use the whole safe
+ * viewport rather than hiding the last actions in a tiny adjacent scroll area.
+ * Overlap with the bubble is permitted in this case; never overlap the toolbar or composer.
  */
 internal fun anchoredMenuSpace(
     viewport: MenuBounds,
@@ -67,7 +67,6 @@ internal fun anchoredMenuSpace(
     desiredHeight: Int,
     margin: Int,
     gap: Int,
-    minUsableHeight: Int,
 ): AnchoredMenuSpace {
     val horizontalMargin = margin.coerceIn(0, viewport.width / 2)
     val verticalMargin = margin.coerceIn(0, viewport.height / 2)
@@ -89,7 +88,26 @@ internal fun anchoredMenuSpace(
     }
     val available = if (side == MenuSide.ABOVE) above else below
     val fullHeight = (bottom - top).coerceAtLeast(0)
-    val height = if (available >= minOf(minUsableHeight, desiredHeight)) available else fullHeight
+    val height = if (available >= desiredHeight) available else fullHeight
     return AnchoredMenuSpace(x, width, height, side, top, bottom,
         if (side == MenuSide.ABOVE) aboveEdge else belowEdge)
 }
+
+/** Menu sizing in dp. Use two columns only if both can accommodate scaled labels.
+ * Reactions use a separate horizontally scrollable row. */
+internal data class MessageMenuLayout(val width: Int, val columns: Int, val desiredHeight: Int)
+
+internal fun messageMenuLayout(widthDp: Int, heightDp: Int, actions: Int, reactions: Boolean, fontScale: Float): MessageMenuLayout {
+    val scale = fontScale.coerceAtLeast(1f)
+    val row = maxOf(48, kotlin.math.ceil(40 * scale + 8).toInt())
+    val overhead = 8 + if (reactions) 61 else 0
+    val oneColumnHeight = actions * row + overhead
+    val columns = if (heightDp < oneColumnHeight && widthDp >= (440 * scale).toInt()) 2 else 1
+    val width = minOf(widthDp, ((if (columns == 2) 460 else 304) * scale).toInt()).coerceAtLeast(0)
+    return MessageMenuLayout(width, columns, (actions + columns - 1) / columns * row + overhead)
+}
+/** If even the full viewport is too short, keep selection/deletion in the first
+ * reachable row(s), and let the remainder of the list scroll naturally. */
+internal fun visibleFirstMenuActions(actions: List<MessageMenuAction>, constrained: Boolean): List<MessageMenuAction> =
+    if (!constrained) actions else actions.filter { it == MessageMenuAction.SELECT || it == MessageMenuAction.DELETE } +
+        actions.filterNot { it == MessageMenuAction.SELECT || it == MessageMenuAction.DELETE }

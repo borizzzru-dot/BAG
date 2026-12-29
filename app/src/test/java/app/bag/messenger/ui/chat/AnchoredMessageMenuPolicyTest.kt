@@ -9,7 +9,7 @@ class AnchoredMessageMenuPolicyTest {
     private val viewport = MenuBounds(0, 90, 360, 680)
     private fun space(anchor: MenuBounds, mine: Boolean = false, wantedHeight: Int = 350, view: MenuBounds = viewport) =
         anchoredMenuSpace(view, anchor, mine, desiredWidth = 282, desiredHeight = wantedHeight,
-            margin = 8, gap = 7, minUsableHeight = 155)
+            margin = 8, gap = 7)
 
     @Test fun topBubbleOpensBelowWithoutCoveringHeaderOrMessage() {
         val a = MenuBounds(12, 110, 170, 175)
@@ -42,6 +42,37 @@ class AnchoredMessageMenuPolicyTest {
         val s = space(MenuBounds(8, 100, 350, 660), wantedHeight = 430)
         assertTrue(s.maxHeight <= viewport.height - 16)
         assertTrue(s.yForHeight(s.maxHeight) + s.maxHeight <= viewport.bottom - 8)
+    }
+
+    @Test fun tallPhotoDoesNotTrapActionsInShortAdjacentSpace() {
+        val a = MenuBounds(12, 280, 280, 550)
+        val s = space(a, wantedHeight = 430)
+        assertEquals(viewport.height - 16, s.maxHeight)
+        assertEquals(viewport.top + 8, s.yForHeight(430))
+        assertTrue(s.yForHeight(430) + 430 <= viewport.bottom - 8)
+    }
+
+    @Test fun layoutAdaptsToLandscapeAndLargeFontWithoutShrinkingTouchTargets() {
+        val portrait = messageMenuLayout(344, 580, 7, true, 1f)
+        assertEquals(1, portrait.columns)
+        assertTrue(portrait.desiredHeight >= 7 * 48)
+        val landscape = messageMenuLayout(720, 320, 7, true, 1f)
+        assertEquals(2, landscape.columns)
+        assertTrue(landscape.desiredHeight <= 320)
+        val large = messageMenuLayout(344, 480, 7, true, 2f)
+        assertEquals(344, large.width)
+        assertEquals(1, large.columns)
+        assertTrue(large.desiredHeight > 480)
+        val narrow = messageMenuLayout(224, 250, 7, true, 1.3f)
+        assertEquals(224, narrow.width)
+        assertEquals(1, narrow.columns)
+        assertTrue(narrow.desiredHeight > 250)
+        val actions = messageMenuActions(msg(), false, null, true)
+        assertEquals(actions, visibleFirstMenuActions(actions, false))
+        val ordered = visibleFirstMenuActions(actions, true)
+        assertEquals(listOf(MessageMenuAction.SELECT, MessageMenuAction.DELETE), ordered.take(2))
+        assertEquals(actions.size, ordered.size)
+        assertEquals(actions.toSet(), ordered.toSet())
     }
 
     private fun msg(mine: Boolean = true, status: MsgStatus = MsgStatus.DELIVERED) =

@@ -946,7 +946,23 @@ def main():
             capture("viewer-text")
             tap("Закрыть просмотр")
             find("smoke-note.txt")
+            def check_media_menu(label, artifact):
+                # Long press the actual attachment rather than a synthetic
+                # text message; selection and deletion must be available on
+                # opening, without scrolling under a tall media bubble.
+                header = bounds("Smoke Media")
+                composer = bounds("Прикрепить")
+                hold(label, 720)
+                choose = bounds("Выбрать")
+                delete = bounds("Удалить")
+                for action in (choose, delete):
+                    assert action[1] >= header[3] and action[3] <= composer[1], (header, action, composer)
+                    assert action[2] > action[0] and action[3] > action[1], action
+                capture(artifact)
+                back()
+                find("Прикрепить")
             scroll_find("Фото", forward=False)
+            check_media_menu("Фото", "photo-context-all-actions")
             tap("Фото")
             find("Просмотр изображения")
             find("2/2")
@@ -975,6 +991,8 @@ def main():
             assert "smoke-photo" in exported, "Photo was not published to the device gallery"
             back()
             find("Прикрепить")
+            scroll_find("smoke-gallery-video.mp4", forward=False)
+            check_media_menu("smoke-gallery-video.mp4", "video-context-all-actions")
             scroll_find("over-20mb.bin", forward=False)
             tap("over-20mb.bin")
             find("Файл больше 20 МБ. Загрузить для просмотра?")
