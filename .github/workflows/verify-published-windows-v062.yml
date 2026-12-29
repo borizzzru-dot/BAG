@@ -1,0 +1,27 @@
+name: Exact published Windows 0.6.2 verification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/verify-published-windows-v062.yml'
+      - '.github/scripts/verify-published-windows-v062.mjs'
+permissions:
+  contents: read
+jobs:
+  published-install:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify exact stable release tag and SHA-256; install public 0.6.1 then public 0.6.2
+        run: node .github/scripts/verify-published-windows-v062.mjs
+      - name: Synthetic-only UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-062-install-verification-screenshots
+          path: ${{ runner.temp }}/bag-published-062-fixture/*.png
+          if-no-files-found: ignore
+          retention-days: 5
