@@ -1,3 +1,4 @@
+import { uiDocument,onUiDocumentClose } from './detached-chat.js';
 import {h,clear} from './util.js';
 import {parseReference,referenceText,trendingCategory,reasons} from '../core/klipy.js';
 const sessions=new WeakMap();
@@ -10,8 +11,9 @@ export function klipySession(client,native,confirmBox,toast){
   let allowed=settings.klipyAllowed===true, init=Promise.resolve(native.klipyConsent(allowed)), managed=false, keyPromise=null;
   const images=new Map(), listeners=new Set();
   const destroy=(el)=>{const v=images.get(el);if(v){v.stop();images.delete(el)}};
-  const observer=new MutationObserver(()=>{for(const el of images.keys())if(!el.isConnected)destroy(el)});
-  observer.observe(document.documentElement,{childList:true,subtree:true});
+  const observers=new Map();
+  const prune=()=>{for(const [d,o] of observers)if(![...images.values()].some(v=>v.doc()===d)){o.disconnect();observers.delete(d);}};
+  function watch(doc){if(observers.has(doc))return;const W=doc.defaultView;if(!W)return;const ob=new W.MutationObserver(()=>{for(const [host,v] of images)if(host.ownerDocument!==v.doc())v.bind();else if(!host.isConnected)destroy(host);prune();});ob.observe(doc.documentElement,{childList:true,subtree:true});observers.set(doc,ob);}
   function change(v){
     allowed=v===true;settings.klipyAllowed=allowed;
     if(!allowed){managed=false;keyPromise=null;for(const v of images.values())v.stop()}
@@ -45,10 +47,11 @@ export function klipySession(client,native,confirmBox,toast){
   }
   function loadImage(host,opts,onLoaded=()=>{},onFailure=()=>{}){
     // The element only receives a temporary object URL after explicit consent.
-    let id=null,url=null,visible=false,disposed=false,epoch=0,img=null;
+    let id=null,url=null,visible=false,disposed=false,epoch=0,img=null,doc=null,io=null;
+    host.dataset.klipyHost='1';
     function release(){if(id)native.klipyCancel(id);id=null;epoch++;if(img){img.removeAttribute('src');img.remove();img=null}if(url)URL.revokeObjectURL(url);url=null;onLoaded(false)}
     async function start(){
-      if(disposed||!allowed||!visible||document.hidden||id||url)return;
+      if(disposed||!allowed||!visible||doc?.hidden||id||url)return;
       const e=++epoch;id=exact();
       const result=await request({...opts,op:'media',id},false).catch(()=>({ok:false}));if(e!==epoch||disposed||!allowed||!visible)return;id=null;
       if(!result?.ok){onFailure();return}
@@ -57,11 +60,18 @@ export function klipySession(client,native,confirmBox,toast){
       img.addEventListener('error',()=>{if(e===epoch){release();onFailure()}},{once:true});
       host.prepend(img);img.src=url;
     }
-    const io=new IntersectionObserver(rows=>{visible=rows.some(r=>r.isIntersecting);if(visible)start();else release()});
-    io.observe(host);
-    const visibility=()=>document.hidden?release():start();document.addEventListener('visibilitychange',visibility);
-    const stop=()=>{release();io.disconnect();document.removeEventListener('visibilitychange',visibility);disposed=true};
-    images.set(host,{stop});return stop;
+    const visibility=()=>doc?.hidden?release():start();
+    const unbind=()=>{io?.disconnect();doc?.removeEventListener('visibilitychange',visibility);};
+    const bind=()=>{
+      if(disposed)return;
+      const next=host.ownerDocument;if(next===doc&&io)return;
+      unbind();visible=false;release();doc=next;
+      const W=doc.defaultView;if(!W)return;
+      io=new W.IntersectionObserver(rows=>{visible=rows.some(r=>r.isIntersecting);if(visible)start();else release()});io.observe(host);
+      watch(doc);doc.addEventListener('visibilitychange',visibility);prune();
+    };
+    const stop=()=>{if(disposed)return;disposed=true;release();unbind();host.removeEventListener('bag-owner-document',bind);delete host.dataset.klipyHost;images.delete(host);prune();};
+    images.set(host,{stop,bind,doc:()=>doc});host.addEventListener('bag-owner-document',bind);queueMicrotask(bind);return stop;
   }
   async function report(ref){
     if(!allowed&&!await ask())return;
@@ -72,13 +82,13 @@ export function klipySession(client,native,confirmBox,toast){
   function chooseReason(){
     const labels=['Непристойное содержание','Насилие','Ненависть','Домогательства','Спам','Дезинформация','Авторские права','Оскорбление','Незаконное содержание','GIF не работает','Низкое качество','Нерелевантно','Выдача себя за другого','Другое'];
     return new Promise(resolve=>{
-      const dialog=h('dialog',{class:'klipy-report'}),sel=h('select',{class:'inp'},reasons.map((v,i)=>h('option',{value:v},labels[i]||v)));
-      const close=v=>{dialog.close();dialog.remove();resolve(v)};
+      const doc=uiDocument();let off=()=>{};const dialog=h('dialog',{class:'klipy-report'}),sel=h('select',{class:'inp'},reasons.map((v,i)=>h('option',{value:v},labels[i]||v)));
+      const close=v=>{off();dialog.close();dialog.remove();resolve(v)};
       dialog.append(h('h3',null,'Пожаловаться на GIF'),sel,h('div',{class:'klipy-row'},h('button',{class:'btn',onclick:()=>close(null)},'Отмена'),h('button',{class:'btn primary',onclick:()=>close(sel.value)},'Отправить жалобу')));
-      dialog.addEventListener('cancel',e=>{e.preventDefault();close(null)},{once:true});document.body.append(dialog);dialog.showModal();
+      dialog.addEventListener('cancel',e=>{e.preventDefault();close(null)},{once:true});off=onUiDocumentClose(doc,()=>close(null));doc.body.append(dialog);dialog.showModal();
     });
   }
-  const api={get allowed(){return allowed},ask,change,key,request,loadImage,report,cancel:id=>native.klipyCancel(id),subscribe:f=>{listeners.add(f);return()=>listeners.delete(f)},dispose:()=>{offConn?.();observer.disconnect();for(const el of images.keys())destroy(el);listeners.clear();native.klipyConsent(false);sessions.delete(client)}};
+  const api={get allowed(){return allowed},ask,change,key,request,loadImage,report,cancel:id=>native.klipyCancel(id),subscribe:f=>{listeners.add(f);return()=>listeners.delete(f)},dispose:()=>{offConn?.();for(const o of observers.values())o.disconnect();observers.clear();for(const el of images.keys())destroy(el);listeners.clear();native.klipyConsent(false);sessions.delete(client)}};
   sessions.set(client,api);return api;
 }
 export function disposeKlipySession(client){sessions.get(client)?.dispose()}

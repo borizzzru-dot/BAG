@@ -127,6 +127,45 @@ test('видеозвонок между двумя окнами Electron: сое
   assert.equal(await b.ev(`document.querySelector('.call .feed-label').textContent+'|'+document.querySelector('.call .pip .lbl').textContent`),'Камера собеседника|Экран собеседника');
   await rclick(b,'.call .pip');
   await b.until(`document.querySelector('.call').dataset.mainRole==='screen'`);
+  // Real independent presentation windows: same encrypted owner, no extra audio/PC.
+  await b.ev(`window.__windowPc=__bag.calls.pc;window.__windowClient=__bag.client;window.__windowAudio=document.querySelectorAll('audio').length;`);
+  await rclick(b,'.call .grid-b');
+  await b.until(`(()=>{const c=document.querySelector('.call');if(!c.classList.contains('grid-view'))return false;const a=[...c.querySelectorAll('video.remote,.pip,.self-pip')].map(x=>x.getBoundingClientRect());return a.every(r=>r.width>0&&r.height>0)&&a.every((r,i)=>a.every((s,j)=>i===j||r.right<=s.left+1||s.right<=r.left+1||r.bottom<=s.top+1||s.bottom<=r.top+1))})()`);
+  await rclick(b,'.call .grid-b');
+  await b.until(`!document.querySelector('.call').classList.contains('grid-view')`);
+  // Dragging a miniature must not swap feeds; normalized position stays in stage.
+  const pos=await b.ev(`(()=>{const p=document.querySelector('.call .pip').getBoundingClientRect();return {x:p.x+p.width/2,y:p.y+p.height/2}})()`);
+  await b.cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:pos.x,y:pos.y,button:'left',buttons:1,clickCount:1});
+  await b.cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:Math.max(20,pos.x-140),y:Math.max(110,pos.y-85),button:'left',buttons:1});
+  await b.cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:Math.max(20,pos.x-140),y:Math.max(110,pos.y-85),button:'left',buttons:0,clickCount:1});
+  await b.until(`document.querySelector('.call .pip').classList.contains('float-moved')&&document.querySelector('.call').dataset.mainRole==='screen'`);
+  await rclick(b,'.call .pip [data-window-action="pop"]');
+  await b.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-cam-remote'&&w.visible&&!w.top))`);
+  await b.until(`(()=>{const w=window.open('','bag-cam-remote'),v=w?.document.querySelector('video');return v?.videoWidth>0&&v.muted&&v.srcObject.getTracks().length===1&&__bag.calls.remoteVideoRole(__bag.calls.remote.getVideoTracks().find(t=>t.id===v.srcObject.getVideoTracks()[0].id))==='camera'})()`);
+  await rclick(b,'.call .main-tile-tools [data-window-action="pop"]');
+  await b.until(`native.callWindowsState().then(ws=>ws.filter(w=>w.name==='bag-cam-remote'||w.name==='bag-cam-screen').length===2)`);
+  await b.until(`(()=>{const w=window.open('','bag-cam-screen'),v=w?.document.querySelector('video');return v?.videoWidth>0&&v.muted&&v.srcObject.getTracks().length===1&&__bag.calls.remoteVideoRole(__bag.calls.remote.getVideoTracks().find(t=>t.id===v.srcObject.getVideoTracks()[0].id))==='screen'})()`);
+  assert.equal(await b.ev(`__bag.calls.pc===__windowPc&&__bag.client===__windowClient&&document.querySelectorAll('audio').length===__windowAudio&&__bag.calls.s.enc`),true);
+  await b.ev(`window.open('','bag-cam-screen').document.querySelector('button[aria-label="Поверх окон"]').click()`);
+  await b.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-cam-screen'&&w.top))`);
+  await b.ev(`window.open('','bag-cam-remote').close()`);
+  await b.until(`native.callWindowsState().then(ws=>!ws.some(w=>w.name==='bag-cam-remote')&&document.querySelector('.call').dataset.mainRole==='camera')`);
+  await rclick(b,'.call [data-return-role="screen"]');
+  await b.until(`document.querySelector('.call').dataset.mainRole==='screen'&&document.querySelector('.call').dataset.secondaryRole==='camera'&&native.callWindowsState().then(ws=>!ws.some(w=>w.name==='bag-cam-screen'))`);
+  await rclick(b,'.call .pip [data-window-action="min"]');
+  await b.until(`document.querySelector('.call').dataset.secondaryRole===''&&!!document.querySelector('.call [data-return-role="remote"]')`);
+  await rclick(b,'.call [data-return-role="remote"]');
+  await b.until(`document.querySelector('.call').dataset.secondaryRole==='camera'`);
+  await rclick(b,'.call .pip [data-window-action="off"]');
+  await b.until(`document.querySelector('.call').dataset.secondaryRole===''&&!!document.querySelector('.call [data-return-role="remote"]')`);
+  // Keyboard-accessible restore, not a new camera permission or new call.
+  await b.ev(`native.show()`);
+  await b.until(`document.hasFocus()`);
+  await b.ev(`document.querySelector('.call [data-return-role="remote"]').focus()`);
+  await b.until(`document.activeElement===document.querySelector('.call [data-return-role="remote"]')`);
+  for(const type of ['keyDown','keyUp'])await b.cdp('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
+  await b.until(`document.querySelector('.call').dataset.secondaryRole==='camera'&&__bag.calls.pc===__windowPc`);
+  assert.equal(await a.ev(`__cameraTrack.enabled&&__bag.calls.shareTx.sender.track.readyState==='live'`),true);
   // Immersive screen mode keeps the two remote feeds plus an optional, separately closeable self preview.
   const beforePeerFull=await b.ev(`native.callFocusState()`);
   await rclick(b,'.call video.remote');
@@ -219,11 +258,13 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.until(`!__bag.calls.s.sharing`);
   await a.ev(`(()=>{const t=__win10,c=__bag.calls;t.osc.stop();t.ac.close();__bag.native=t.oldNative;c.env.native=t.oldEnvNative;c.env.mediaDevices=t.oldMedia;window.AudioContext=t.OldAC;navigator.mediaDevices.enumerateDevices=t.enumerate;})()`);
   await b.ev(`__shareMeter.ac.close()`);
+  await rclick(b,'.call .main-tile-tools [data-window-action="pop"]');
+  await b.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-cam-remote'))`);
   const beforeHangup=await a.ev(`native.callFocusState()`);
   await rclick(a,'.call video.remote');await a.until(`native.callFocusState().then(s=>s.fullscreen&&s.engaged)`);
   await b.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
   await a.until(`!document.querySelector('.call')&&native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring)`);
-  await b.until(`!document.querySelector('.call')`,10000);
+  await b.until(`!document.querySelector('.call')&&native.callWindowsState().then(ws=>ws.length===0)`,10000);
   assert.deepEqual((await a.ev(`native.callFocusState()`)).bounds,beforeHangup.bounds);
 
 });
@@ -293,6 +334,13 @@ test('чат во время звонка: колонка сжимается в�
   // Inspection is asynchronous: existence alone is not a clickable Send.
   // Also insist on the real hit target rather than firing a DOM click.
   await a.until(`(()=>{const b=document.querySelector('.bag-media-stage [title="Отправить медиа"]');return b&&!b.disabled})()`);
+  // Space belongs to the actual media review dialog, not push-to-talk.
+  await a.ev(`native.show();__bag.prefs.ptt=true;__bag.calls.setTalking(false);document.querySelector('.bag-media-stage .bag-media-panel').focus()`);
+  await a.until(`document.hasFocus()&&document.activeElement===document.querySelector('.bag-media-stage .bag-media-panel')&&!__bag.calls.mic.enabled`);
+  await a.cdp('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32,nativeVirtualKeyCode:32});
+  assert.equal(await a.ev(`!__bag.calls.talking&&!__bag.calls.mic.enabled`),true);
+  await a.cdp('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32,nativeVirtualKeyCode:32});
+  await a.ev(`__bag.prefs.ptt=false;__bag.calls.setTalking(false)`);
   const hit=await a.ev(`(()=>{const b=document.querySelector('.bag-media-stage [title="Отправить медиа"]'),r=b.getBoundingClientRect(),e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2),o=b.closest('.bag-media-overlay'),call=document.querySelector('.call');return {actual:!!e&&b.contains(e),rect:[r.left,r.top,r.right,r.bottom],viewport:[innerWidth,innerHeight],target:e?.className||'',above:Number(getComputedStyle(o).zIndex)>Number(getComputedStyle(call).zIndex)}})()`);
   assert.ok(hit.actual&&hit.above, 'Send must be a real visible target above the call: '+JSON.stringify(hit));
   await rclick(a,'.bag-media-stage [title="Отправить медиа"]');

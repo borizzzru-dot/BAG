@@ -8,12 +8,14 @@ import { callVideoTransform } from './video-orientation.js';
 import {playOnSink} from '../core/audio-route.js';
 import {openEndpointOutput} from '../core/endpoint-route.js';
 import { captionInset } from './caption-style.js';
+import {newWindowLayout,changeMode,WINDOW_ROLES,ROLE_LABELS,windowRole,normalizeFloat,placeFloat,videoOnlyStream} from './call-window-layout.js';
 
 let overlay = null, incoming = null, timer = null, popEl = null;
 let focusEngaged=false,focusPending=false,focusActiveSent=false,focusChatRestore=false,focusEpoch=0,selfHidden=false,selfTrack=null,selfStream=null;
 let nativeWindow = {enabled:false,hidden:false,exclude:false}, autoPop = null, autoTrack = null, autoStream = null;
 let prepareTicket = null, nativeCapture = false, autoDenied = false;
 const popupProtection = new Map();
+let windowLayout=newWindowLayout(),floatObserver=null,callUiAbort=null,inputAbort=null;const mode=who=>windowLayout.modes[who]||'show';
 function sharingVisuals(){return !!(prepareTicket||ctx.calls.s?.sharing);}
 function maintainCaptureState(){
   const active=sharingVisuals();
@@ -24,6 +26,10 @@ const els = {};
 
 export function initCallUI() {
   const calls = ctx.calls, c = ctx.client;
+  inputAbort?.abort();inputAbort=new AbortController();const inputSignal=inputAbort.signal;
+  const releaseTalk=()=>{calls.setTalking(false);els.ptt?.classList.remove('talk');};
+  window.addEventListener('blur',releaseTalk,{signal:inputSignal});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseTalk();},{signal:inputSignal});
   // каждая входящая звуковая дорожка (голос, звук компьютера собеседника) играет в своём элементе — Chromium иначе воспроизводит только первую
   const auds = new Map();
   let isolated=null;
@@ -79,17 +85,43 @@ export function initCallUI() {
   els.audio = { get volume() { return 1; }, set volume(v) { auds.forEach((a) => { if (a.dataset.k !== 'sys') a.volume = v; }); } };
 
   calls.on('log', (t) => dlog('звонок', t));
-  c.on('message', (from) => { if (overlay && ctx.calls.s?.peer === from && !chatOn) { chatUnread++; updateChatBadge(); } });
+  c.on('message',from=>{if(overlay&&ctx.calls.s?.peer===from&&!chatOn&&!ctx.isDetachedCallChatFocused?.(from)){chatUnread++;updateChatBadge();}});
+  window.addEventListener('bag-detached-chat-read',e=>{if(overlay&&ctx.calls.s?.peer===e.detail){chatUnread=0;updateChatBadge();}},{signal:inputSignal});
   calls.on('remote', (st) => { syncAudio(st); refreshVideos(); });
   calls.on('local', () => refreshVideos());
   calls.on('screen', () => { maintainCaptureState();refreshVideos(); });
   ctx.native.callWindowState?.().then(state=>{nativeWindow=state;refreshVideos();}).catch(()=>{});
-  ctx.native.onCallWindowState?.(state=>{nativeWindow=state;autoDenied=false;refreshVideos();});
+  ctx.native.onCallWindowState?.(state=>{nativeWindow=state;if(state.hidden)releaseTalk();autoDenied=false;refreshVideos();});
   ctx.native.onCallPipProtection?.((name,protectedCapture)=>{popupProtection.set(name,protectedCapture);if(sharingVisuals()&&!protectedCapture){if(name==='bag-cam-auto')autoDenied=true;refreshVideos();}});
+  ctx.native.onCallWindowClosed?.(name=>{
+    if(name==='bag-cam-auto'){if(nativeWindow.hidden)autoDenied=true;return;}
+    const who=name.replace(/^bag-cam-/,'');if(!WINDOW_ROLES.includes(who))return;
+    const w=pops[who];if(w&&!w.closed)return; // stale close event after an explicit reopen
+    if(w)delete pops[who];
+    if(mode(who)==='pop'){changeMode(windowLayout,who,'show');refreshVideos();}
+  });
   ctx.native.onCallPipFit?.(fit=>{ctx.prefs.autoPipFit=fit==='cover'?'cover':'contain';savePrefs();refreshVideos();});
   ctx.native.callPipFit?.(ctx.prefs.autoPipFit||'contain')?.catch(()=>{});
   calls.prepareShareVisuals=async ticket=>{
+    // A detached chat may veto a normal close while a media save is pending.
+    // Do not start capture until it redocks, or its native exclusion is verified.
+    const windows=await ctx.native.callWindowsState();
+    if(windows.some(w=>w.name==='bag-chat'&&!w.protected)){
+      if(ctx.prepareDetachedChatForShare?.()!==true){
+        toast('Завершите отправку файла в отдельном чате перед показом экрана');throw Error('detached chat not ready');
+      }
+    }
     prepareTicket=ticket;refreshVideos();await maintainCaptureState();
+    let remaining=[];
+    for(let i=0;i<30;i++){
+      remaining=(await ctx.native.callWindowsState()).filter(w=>!w.protected);
+      if(!remaining.length)break;
+      if(remaining.some(w=>w.visible))throw Error('unprotected presentation visible');
+      await new Promise(r=>setTimeout(r,25));
+    }
+    // A hidden window which vetoed closure could be reactivated during
+    // capture. Fail closed rather than treating a hidden orphan as safe.
+    if(remaining.length)throw Error('unprotected presentation did not close');
     // Скрываем кадр собеседника ДО захвата, а не после отправки первых кадров.
     await new Promise(resolve=>{let done=false;const finish=()=>{if(!done){done=true;resolve();}};requestAnimationFrame(()=>requestAnimationFrame(finish));setTimeout(finish,100);});
   };
@@ -109,15 +141,19 @@ export function initCallUI() {
     if (s && result === 'missed' && s.incoming) { c.state.chats[s.peer] ||= { unread: 0, lastTime: 0 }; toast('Пропущенный звонок: ' + c.nameOf(s.peer), 5000); if (c.state.settings.notify) ctx.native.notify({ title: c.nameOf(s.peer), body: 'Пропущенный звонок', chat: s.peer }); }
     ctx.native.attention(false);
   });
-  calls.on('session', render);
+  calls.on('session',s=>{if(s?.phase!=='active')releaseTalk();render(s);});
   ctx.native.onCallFocusState?.(applyFocusState);
   window.addEventListener('keydown', (e) => {
     if(e.key==='Escape'&&focusEngaged){e.preventDefault();e.stopPropagation();toggleVideoFocus(false);return;}
-    if (e.key === 'Escape' && overlay && !popEl && !moreBox && !openMenu && !document.fullscreenElement && !(chatOn && e.target?.closest?.('.app'))) minimize(true); });
+    if (e.key === 'Escape' && overlay && !popEl && !moreBox && !openMenu && !document.fullscreenElement && !(chatOn && e.target?.closest?.('.app'))) minimize(true); },{signal:inputSignal});
   // «нажми и говори»: пока удерживается пробел (вне полей ввода)
-  const typing = (e) => e.target?.matches?.('input, textarea, select') || document.querySelector('.dlg');
-  window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.repeat && overlay && ctx.prefs.ptt && !typing(e)) { e.preventDefault(); calls.setTalking(true); els.ptt?.classList.add('talk'); } });
-  window.addEventListener('keyup', (e) => { if (e.code === 'Space' && overlay && ctx.prefs.ptt) { calls.setTalking(false); els.ptt?.classList.remove('talk'); } });
+  const typing=e=>e.target?.closest?.('input,textarea,select,[contenteditable=true],.app,.dlg,.bag-media-overlay,[role=dialog]')||document.querySelector('.dlg,dialog[open],.bag-media-overlay,.ov');
+  window.addEventListener('keydown',e=>{
+    if(e.code==='Space'&&!e.defaultPrevented&&!e.repeat&&overlay&&!overlay.classList.contains('min')&&calls.s?.phase==='active'&&ctx.prefs.ptt&&document.hasFocus()&&!typing(e)&&!e.target?.closest?.('button,a')){
+      e.preventDefault();calls.setTalking(true);els.ptt?.classList.add('talk');
+    }
+  },{signal:inputSignal});
+  window.addEventListener('keyup',e=>{if(e.code==='Space')releaseTalk();},{signal:inputSignal});
 }
 
 function setFocusCallActive(on){
@@ -169,29 +205,33 @@ function toggleSelfPreview(){
 function refreshVideos() {
   const calls=ctx.calls;if(!overlay)return;
   const st=calls.remote,s=calls.s;if(!s)return;
-  const vm=ctx.prefs.view||{},focus=focusEngaged,rMode=focus&&vm.remote==='pop'?'show':vm.remote||'show',lMode=vm.local||'show';
+  const focus=focusEngaged,rMode=mode('remote'),lMode=mode('local'),sMode=mode('screen');
   const dual=!!(s.dualVideo&&s.peerSharing);
   const hideIncomingCamera=sharingVisuals(); // no camera frame enters our screen capture, even during mutual sharing
-  const remoteCamera=s.dualVideo?(s.peerCamOn!==false?calls.remoteVideoStream('camera'):null):(st.getVideoTracks().some(t=>t.readyState==='live')?st:null);
-  const remoteScreen=dual?calls.remoteVideoStream('screen'):null;
+  const legacyVideo=!s.dualVideo&&st.getVideoTracks().some(t=>t.readyState==='live')?st:null;
+  const remoteCamera=s.dualVideo?(s.peerCamOn!==false?calls.remoteVideoStream('camera'):null):!s.peerSharing?legacyVideo:null;
+  const remoteScreen=dual?calls.remoteVideoStream('screen'):s.peerSharing?legacyVideo:null;
+  const screenVisible=sMode==='show'?remoteScreen:null;
   const cameraVisible=rMode==='show'&&!hideIncomingCamera?remoteCamera:null;
-  const local= calls.localStream(),hasLocal=!sharingVisuals()&&local.getVideoTracks().some(t=>t.readyState==='live')&&s.camOn;
-  const localAll=hasLocal?local:null,localSrc=lMode==='show'?localAll:null;
-  els.srcs={remote:remoteCamera,local:localAll};
+  const local= calls.localStream(),hasLocal=local.getVideoTracks().some(t=>t.readyState==='live')&&s.camOn;
+  const localAll=hasLocal?local:null,localSrc=lMode==='show'&&!sharingVisuals()?localAll:null;
+  els.srcs={remote:remoteCamera,screen:remoteScreen,local:localAll};
+  // While sharing, local/peer cameras are shown only in verified protected
+  // native mirrors, never in the inline window that may be captured.
   let bigSrc,smallSrc,bigRole,smallRole;
-  const realDual=dual&&!!remoteScreen;
+  const realDual=dual&&!!screenVisible&&!!cameraVisible;
   if(dual){
-    if(!remoteScreen||!cameraVisible)overlay.classList.remove('peer-swapped');
+    if(!screenVisible||!cameraVisible)overlay.classList.remove('peer-swapped');
     const swap=overlay.classList.contains('peer-swapped');
-    bigSrc=swap?cameraVisible:(remoteScreen||cameraVisible);
-    smallSrc=remoteScreen&&cameraVisible?(swap?remoteScreen:cameraVisible):null;
-    bigRole=swap?'camera':remoteScreen?'screen':'camera';
+    bigSrc=swap?cameraVisible:(screenVisible||cameraVisible);
+    smallSrc=screenVisible&&cameraVisible?(swap?screenVisible:cameraVisible):null;
+    bigRole=swap?'camera':screenVisible?'screen':'camera';
     smallRole=smallSrc?(swap?'screen':'camera'):'';
   }else{
     overlay.classList.remove('peer-swapped');
     const swap=!focus&&overlay.classList.contains('swapped');
     // Legacy peers publish one video stream, which is their screen while sharing.
-    const remoteSrc=rMode==='show'&&(!hideIncomingCamera||s.peerSharing)?remoteCamera:null;
+    const remoteSrc=s.peerSharing?screenVisible:cameraVisible;
     bigSrc=swap?localSrc:remoteSrc;smallSrc=focus?null:swap?remoteSrc:localSrc;
     bigRole=swap?'self':s.peerSharing?'screen':'camera';
     smallRole=swap?(s.peerSharing?'screen':'camera'):'self';
@@ -210,9 +250,9 @@ function refreshVideos() {
   small.classList.toggle('noflip',smallRole!=='self'||!mir);
   small.style.objectFit=dual?'contain':'';
   els.who.style.display=bigSrc?'none':'grid';
-  if(!bigSrc&&els.status&&s.phase==='active')els.status.textContent=hideIncomingCamera&&!s.peerSharing?'Камера скрыта из показа экрана':dual?'Подключаем показ экрана…':rMode==='pop'?'Камера собеседника — в отдельном окне':rMode==='off'?'Камера собеседника скрыта':'Нет видео';
+  if(!bigSrc&&els.status&&s.phase==='active')els.status.textContent=hideIncomingCamera&&!s.peerSharing?'Камера скрыта из показа экрана':WINDOW_ROLES.some(k=>els.srcs[k]&&mode(k)!=='show')?'Видео свёрнуто, скрыто или вынесено в окно':dual?'Подключаем показ экрана…':'Нет видео';
   // In dual feed mode the small tile belongs to the peer, never the viewer's own camera.
-  els.pip.style.display=(dual?!!smallSrc:!focus&&lMode==='show'&&(smallSrc||s.sharing))?'block':'none';
+  els.pip.style.display=(dual?!!smallSrc:!focus&&(smallSrc||s.sharing&&lMode==='show'))?'block':'none';
   els.pipLbl.classList.toggle('dual-label',dual);
   els.pipLbl.textContent=dual?(smallRole==='screen'?'Экран собеседника':'Камера собеседника'):'Вы показываете экран';
   els.pipLbl.style.display=dual&&smallSrc?'grid':!dual&&!smallSrc&&s.sharing?'grid':'none';
@@ -222,17 +262,92 @@ function refreshVideos() {
   els.pip.setAttribute('aria-label',els.pip.title);
   big.title=focus?'Нажмите, чтобы выйти из полноэкранного режима (Esc)':'Нажмите, чтобы показать только видео во весь экран';
   big.setAttribute('aria-label',big.title);
-  const ownTrack=(dual||focus&&s.peerSharing)&&!selfHidden&&lMode==='show'?localAll?.getVideoTracks().find(t=>t.readyState==='live'):null;
+  const ownTrack=(dual||focus&&s.peerSharing)&&!selfHidden&&lMode==='show'?localSrc?.getVideoTracks().find(t=>t.readyState==='live'):null;
   if(ownTrack&&selfTrack!==ownTrack){selfTrack=ownTrack;selfStream=new MediaStream([ownTrack]);}
   const ownSrc=ownTrack?selfStream:null;
   if(els.selfVideo.srcObject!==ownSrc){els.selfVideo.srcObject=ownSrc;if(ownSrc)els.selfVideo.play().catch(()=>{});}
   els.selfVideo.style.transform=mir?'scaleX(-1)':'none';els.selfPip.style.display=ownSrc?'block':'none';
+  renderWindowLayout(bigRole,bigSrc,smallRole,smallSrc,ownSrc);
   if(focus&&!bigSrc&&!focusPending)toggleVideoFocus(false);
   [big,small].forEach(v=>v.srcObject&&v.play().catch(()=>{}));
   updatePops();updateAutoPop();
 }
+function toggleGrid(){
+ if(focusEngaged||els.gridBtn?.disabled)return;windowLayout.grid=!windowLayout.grid;refreshVideos();
+}
+function tileTools(readRole){
+ const root=h('div',{class:'tile-tools',role:'group'});
+ for(const [action,label,symbol] of [['min','Свернуть в плашку','−'],['pop','Открыть отдельное окно','↗'],['off','Скрыть видео','×']]){
+   const b=h('button',{type:'button',title:label,'aria-label':label,'data-window-action':action,
+     onclick:e=>{e.stopPropagation();const role=readRole();if(role)setView(role,action);}},symbol);
+   root.append(b);
+ }
+ root.addEventListener('pointerdown',e=>e.stopPropagation());
+ return root;
+}
+function renderWindowLayout(bigRole,bigSrc,smallRole,smallSrc,ownSrc){
+ const n=Number(!!bigSrc)+Number(!!smallSrc)+Number(!!ownSrc);
+ const canGrid=!focusEngaged&&n>=2&&!!bigSrc;
+ const grid=windowLayout.grid&&canGrid;
+ overlay.classList.toggle('grid-view',grid);overlay.dataset.gridCount=String(n);
+ els.gridBtn?.setAttribute('aria-pressed',String(grid));
+ if(els.gridBtn){els.gridBtn.disabled=!canGrid;els.gridBtn.title=grid?'Крупный план':'Сетка видео';els.gridBtn.setAttribute('aria-label',els.gridBtn.title);}
+ for(const [tools,role,src] of [[els.mainTools,windowRole(bigRole),bigSrc],[els.pipTools,windowRole(smallRole),smallSrc],[els.selfTools,'local',ownSrc]]){
+   if(!tools)continue;
+   tools.style.display=src&&role&&!focusEngaged?'flex':'none';
+   tools.setAttribute('aria-label',ROLE_LABELS[role]||'Управление видео');
+   tools.dataset.role=role||'';
+   for(const b of tools.querySelectorAll('button'))b.setAttribute('aria-label',b.title+' — '+ROLE_LABELS[role]);
+ }
+ if(els.windowChips){
+   const items=WINDOW_ROLES.filter(k=>els.srcs?.[k]&&mode(k)!=='show');
+   const key=items.map(k=>k+':'+mode(k)).join('|');
+   if(els.windowChips.dataset.items!==key){
+     els.windowChips.dataset.items=key;
+     els.windowChips.replaceChildren(...items.map(k=>h('button',{type:'button','data-return-role':k,
+       title:ROLE_LABELS[k]+' — вернуть в окно звонка',onclick:()=>setView(k,'show'),onkeydown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();setView(k,'show');}}},
+       mode(k)==='pop'?'↗ ':mode(k)==='min'?'▢ ':'◌ ',ROLE_LABELS[k]+' — вернуть')));
+   }
+   els.windowChips.style.display=items.length&&!focusEngaged?'flex':'none';
+ }
+ placeFloatingTiles();
+}
+function floatInsets(){return focusEngaged?{left:10,right:10,top:10,bottom:10}:{left:10,right:10,top:65,bottom:104};}
+function placeFloatingTiles(){
+ if(!overlay)return;const stage=overlay.querySelector('.stage');if(!stage)return;
+ const area={width:stage.clientWidth,height:stage.clientHeight};
+ for(const [el,role] of [[els.pip,windowRole(overlay.dataset.secondaryRole)],[els.selfPip,'local']]){
+  if(!el)continue;
+  const p=role&&windowLayout.positions[role];
+  if(!p||overlay.classList.contains('grid-view')||el.style.display==='none'||!el.offsetWidth){el.classList.remove('float-moved');el.style.removeProperty('--float-x');el.style.removeProperty('--float-y');continue;}
+  const b={width:el.offsetWidth,height:el.offsetHeight},q=placeFloat(area,b,p,floatInsets());
+  el.classList.add('float-moved');el.style.setProperty('--float-x',q.x+'px');el.style.setProperty('--float-y',q.y+'px');
+ }
+}
+function installFloatDrag(el,readRole){
+ let drag=null,suppress=false;
+ el.addEventListener('pointerdown',e=>{
+  if(e.button!==0||overlay?.classList.contains('grid-view')||e.target.closest('button'))return;
+  const role=readRole();if(!role)return;
+  drag={role,id:e.pointerId,x:e.clientX,y:e.clientY,left:el.offsetLeft,top:el.offsetTop,moved:false};
+  try{el.setPointerCapture(e.pointerId);}catch{}
+ });
+ el.addEventListener('pointermove',e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(!drag.moved&&Math.hypot(dx,dy)<7)return;
+  drag.moved=true;const stage=overlay?.querySelector('.stage');if(!stage)return;
+  windowLayout.positions[drag.role]=normalizeFloat({width:stage.clientWidth,height:stage.clientHeight},{width:el.offsetWidth,height:el.offsetHeight},{x:drag.left+dx,y:drag.top+dy},floatInsets());
+  placeFloatingTiles();e.preventDefault();
+ });
+ const stop=e=>{if(!drag||drag.id!==e.pointerId)return;if(drag.moved){suppress=true;setTimeout(()=>suppress=false,250);}drag=null;};
+ for(const event of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(event,stop);
+ el.addEventListener('click',e=>{if(suppress){suppress=false;e.preventDefault();e.stopImmediatePropagation();}},true);
+ el.addEventListener('dragstart',e=>e.preventDefault());
+}
 function swapFeeds(){
   if(!overlay)return;
+  if(windowLayout.grid&&!focusEngaged)windowLayout.grid=false;
   if(overlay.classList.contains('dual-peer-share')){if(els.local.srcObject&&els.remote.srcObject)overlay.classList.toggle('peer-swapped');}
   else overlay.classList.toggle('swapped');
   refreshVideos();
@@ -258,7 +373,7 @@ function fitPip() {
   const v = els.local; if (!v || !els.pip) return;
   if (v.videoWidth && v.videoHeight) els.pip.style.aspectRatio = v.videoWidth + '/' + v.videoHeight;
 }
-const setPref = (k, v) => { ctx.prefs[k] = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); };
+const setPref = (k, v) => { if(k==='pipCorner')windowLayout.positions={};ctx.prefs[k] = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); };
 const setFx = (k, v) => { ctx.prefs.vfx = { ...(ctx.prefs.vfx || {}), [k]: v }; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); };
 
 // ---------- контекстное меню (правая кнопка) ----------
@@ -271,7 +386,7 @@ const MENU_CSS = `.cm{position:fixed;z-index:2147483000;min-width:250px;max-widt
 .cm hr{border:0;border-top:1px solid rgba(255,255,255,.14);margin:5px 4px}`;
 function menuCss(doc) { if (doc.getElementById('bag-cm-css')) return; const s = doc.createElement('style'); s.id = 'bag-cm-css'; s.textContent = MENU_CSS; doc.head.append(s); }
 let openMenu = null;
-function closeMenu() { if (openMenu) { openMenu.remove(); openMenu = null; } }
+function closeMenu() { if(openMenu){const m=openMenu;openMenu=null;m._dispose?.();m.remove();} }
 /** items: {head}|{sep}|{label,check?,fn}|{label,slider:{min,max,step,get,set,fmt}} */
 function cmenu(doc, x, y, items) {
   closeMenu(); menuCss(doc);
@@ -300,8 +415,10 @@ function cmenu(doc, x, y, items) {
   m.style.left = Math.max(4, Math.min(x, W - mw - 4)) + 'px'; m.style.top = Math.max(menuTop, Math.min(y, H - mh - 4)) + 'px';
   openMenu = m;
   // нажатие внутри меню (например, ползунок) его не закрывает и не расходует обработчик; устаревший обработчик чужое меню не трогает
-  const off = (e) => { if (openMenu !== m) { doc.removeEventListener('mousedown', off, true); return; } if (!m.contains(e.target)) { closeMenu(); doc.removeEventListener('mousedown', off, true); } };
-  setTimeout(() => { doc.addEventListener('mousedown', off, true); doc.addEventListener('keydown', (e) => e.key === 'Escape' && closeMenu(), { once: true }); }, 0);
+  const off=e=>{if(openMenu===m&&!m.contains(e.target))closeMenu();};
+  const key=e=>{if(openMenu===m&&e.key==='Escape'){e.preventDefault();e.stopPropagation();closeMenu();}};
+  const t=setTimeout(()=>{if(openMenu===m){doc.addEventListener('mousedown',off,true);doc.addEventListener('keydown',key,true);}},0);
+  m._dispose=()=>{clearTimeout(t);doc.removeEventListener('mousedown',off,true);doc.removeEventListener('keydown',key,true);};
   return m;
 }
 const fx = (k, label) => ({ label, slider: { min: 50, max: 160, step: 5, get: () => (ctx.prefs.vfx || {})[k] ?? 100, set: (v) => setFx(k, v), fmt: (v) => v + '%' } });
@@ -325,9 +442,9 @@ const remoteMenu = (e) => {
   cmenu(document, e.clientX, e.clientY, [
     { head: overlay?.dataset.mainRole==='screen' ? 'Экран собеседника' : 'Собеседник' }, ...volItems(), { sep: true },
     { head: 'Масштаб' }, ...fitItems(), { sep: true }, ...imageItems(), { sep: true },
-    s.peerSharing&&ctx.calls.s?.camOn&&(ctx.prefs.view||{}).local!=='off'?{label:selfHidden?'Показать моё видео':'Скрыть моё видео',fn:toggleSelfPreview}:null,
+    s.peerSharing&&ctx.calls.s?.camOn&&mode('local')==='show'?{label:selfHidden?'Показать моё видео':'Скрыть моё видео',fn:toggleSelfPreview}:null,
     { label: focusEngaged?'Выйти из полноэкранного просмотра':'Полноэкранный просмотр без управления',fn:()=>toggleVideoFocus() },
-    { label: 'В отдельном окне поверх приложений', fn: () => setView('remote', 'pop') },
+    ...tileWindowItems(windowRole(overlay.dataset.mainRole)||'remote'),
     { label: 'Сохранить снимок', fn: snapshot },
   ]);
 };
@@ -347,7 +464,7 @@ const shareMenu = (e) => {
 };
 const localMenu = (e) => {
   e.preventDefault(); e.stopPropagation();
-  if(overlay?.classList.contains('dual-peer-share')){cmenu(document,e.clientX,e.clientY,[{head:overlay.dataset.secondaryRole==='screen'?'Экран собеседника':'Камера собеседника'},{label:'Поменять местами',fn:swapFeeds},{sep:true},{head:'Размер окна'},...[[ 'S','Маленькое'],['M','Среднее'],['L','Большое']].map(([v,l])=>({label:l,check:(ctx.prefs.pipSize||'M')===v,fn:()=>setPref('pipSize',v)})),{head:'Положение'},...[['tl','Слева сверху'],['tr','Справа сверху'],['bl','Слева снизу'],['br','Справа снизу']].map(([v,l])=>({label:l,check:(ctx.prefs.pipCorner||'br')===v,fn:()=>setPref('pipCorner',v)}))]);return;}
+  if(overlay?.classList.contains('dual-peer-share')){cmenu(document,e.clientX,e.clientY,[{head:overlay.dataset.secondaryRole==='screen'?'Экран собеседника':'Камера собеседника'},{label:'Поменять местами',fn:swapFeeds},...tileWindowItems(windowRole(overlay.dataset.secondaryRole)),{sep:true},{head:'Размер окна'},...[[ 'S','Маленькое'],['M','Среднее'],['L','Большое']].map(([v,l])=>({label:l,check:(ctx.prefs.pipSize||'M')===v,fn:()=>setPref('pipSize',v)})),{head:'Положение'},...[['tl','Слева сверху'],['tr','Справа сверху'],['bl','Слева снизу'],['br','Справа снизу']].map(([v,l])=>({label:l,check:(ctx.prefs.pipCorner||'br')===v,fn:()=>setPref('pipCorner',v)}))]);return;}
   cmenu(document, e.clientX, e.clientY, [
     { head: 'Моя камера' },
     { label: 'Отзеркалить своё изображение', check: ctx.prefs.mirror !== false, fn: () => setPref('mirror', ctx.prefs.mirror === false) },
@@ -357,67 +474,95 @@ const localMenu = (e) => {
     { head: 'Положение' },
     ...[['tl', 'Слева вверху'], ['tr', 'Справа вверху'], ['bl', 'Слева внизу'], ['br', 'Справа внизу']].map(([k, l]) => ({ label: l, check: (ctx.prefs.pipCorner || 'br') === k, fn: () => setPref('pipCorner', k) })),
     { sep: true }, ...imageItems(), { sep: true },
-    { label: 'В отдельном окне поверх приложений', fn: () => setView('local', 'pop') },
-    { label: 'Скрыть своё окошко', fn: () => setView('local', 'off') },
+    ...tileWindowItems(windowRole(overlay.dataset.secondaryRole)||'local'),
   ]);
 };
 /** Меню отдельного окна камеры (правая кнопка внутри самого окна). */
 function popMenu(who, w) {
   return (e) => {
     e.preventDefault();
-    const on = ctx.prefs.popTop?.[who] !== false;
+    const on = ctx.prefs.popTop?.[who] === true;
     cmenu(w.document, e.clientX, e.clientY, [
-      { head: who === 'remote' ? 'Камера собеседника' : 'Моя камера' },
+      { head: ROLE_LABELS[who] },
       { label: 'Поверх всех окон', check: on, fn: () => { ctx.prefs.popTop = { ...(ctx.prefs.popTop || {}), [who]: !on }; savePrefs(); ctx.native.popTop('bag-cam-' + who, !on); } },
       who === 'local' ? { label: 'Отзеркалить', check: ctx.prefs.mirror !== false, fn: () => setPref('mirror', ctx.prefs.mirror === false) } : null,
       { label: 'Вписать целиком', check: ctx.prefs.fit !== 'cover', fn: () => setPref('fit', ctx.prefs.fit === 'cover' ? 'contain' : 'cover') },
-      who === 'remote' ? { sep: true } : null,
-      ...(who === 'remote' ? volItems() : []),
+      who !== 'local' ? { sep: true } : null,
+      ...(who !== 'local' ? volItems() : []),
       { sep: true }, ...imageItems(), { sep: true },
       { head: 'Размер окна' },
       ...[[320, 200, 'Маленькое'], [520, 340, 'Среднее'], [800, 520, 'Большое']].map(([a, b, l]) => ({ label: l, fn: () => { try { w.resizeTo(a, b); } catch {} } })),
       { sep: true },
       { label: 'Вернуть в окно звонка', fn: () => setView(who, 'show') },
+      { label: 'Свернуть в плашку', fn: () => setView(who,'min') },
+      { label: 'Скрыть видео', fn: () => setView(who,'off') },
     ]);
   };
 }
 
 // ---------- отдельные окна камер ----------
-const pops = {};
-function setView(who, mode) {
-  if(mode==='pop'&&focusEngaged){toggleVideoFocus(false).then(()=>{if(!focusEngaged)setView(who,mode);});return;}
-  ctx.prefs.view = { ...(ctx.prefs.view || {}), [who]: mode }; savePrefs();
-  if (mode !== 'pop') closePop(who); else openPop(who);
-  refreshVideos();
+const pops={};
+function tileWindowItems(who){
+ if(!WINDOW_ROLES.includes(who)||!els.srcs?.[who])return [];
+ return [{sep:true},{head:ROLE_LABELS[who]},
+  {label:'В отдельном окне',fn:()=>setView(who,'pop')},
+  {label:'Свернуть в плашку',fn:()=>setView(who,'min')},
+  {label:'Скрыть видео',fn:()=>setView(who,'off')}];
 }
-function openPop(who) {
-  if (pops[who] && !pops[who].closed) { pops[who].focus(); return; }
-  if(sharingVisuals()&&(!nativeWindow.exclude||popupProtection.get('bag-cam-'+who)===false))return;
-  popupProtection.delete('bag-cam-'+who);
-  const w = window.open('about:blank', 'bag-cam-' + who, 'width=520,height=340');
-  if (!w) { ctx.prefs.view = { ...(ctx.prefs.view || {}), [who]: 'show' }; return toast('Не удалось открыть отдельное окно'); }
-  w.document.title = who === 'remote' ? 'BAG — камера собеседника' : 'BAG — моя камера';
-  w.document.body.style.cssText = 'margin:0;background:#000;overflow:hidden';
-  const v = w.document.createElement('video'); v.autoplay = true; v.muted = true; v.playsInline = true;
-  v.style.cssText = 'width:100vw;height:100vh;object-fit:contain;background:#000' + (who === 'local' && ctx.prefs.mirror !== false ? ';transform:scaleX(-1)' : '');
-  w.document.body.append(v); w._v = v; pops[who] = w;
-  w.document.addEventListener('contextmenu', popMenu(who, w));
-  ctx.native.popTop('bag-cam-' + who, ctx.prefs.popTop?.[who] !== false);
+function setView(who,next){
+ if(!WINDOW_ROLES.includes(who)||ctx.calls.s?.phase!=='active')return;
+ if(next==='pop'){
+   if(sharingVisuals()&&(!nativeWindow.exclude||popupProtection.get('bag-cam-'+who)===false)){toast('Отдельное окно недоступно при показе: защита от повторного захвата не подтверждена');return;}
+   if(!els.srcs?.[who]){toast('Видео сейчас недоступно');return;}
+   if(!openPop(who))return;
+ }
+ if(!changeMode(windowLayout,who,next))return;
+ if(who==='local'&&next==='show')selfHidden=false;
+ if(next!=='pop')closePop(who);
+ refreshVideos();
 }
-function closePop(who) { const w = pops[who]; delete pops[who]; if (w && !w.closed) { try { w.close(); } catch {} } }
-function updatePops() {
-  for (const who of Object.keys(pops)) {
-    const w = pops[who];
-    // Ручное окно собеседника временно заменяется автоматическим, без изменения сохранённой настройки.
-    if(focusEngaged||(who==='remote'&&nativeWindow.enabled&&nativeWindow.hidden) || sharingVisuals()&&(!nativeWindow.exclude||popupProtection.get('bag-cam-'+who)===false)){closePop(who);continue;}
-    if (w.closed) { delete pops[who]; if ((ctx.prefs.view || {})[who] === 'pop') { ctx.prefs.view = { ...ctx.prefs.view, [who]: 'show' }; savePrefs(); setTimeout(refreshVideos, 0); } continue; }
-    const src = els.srcs?.[who] || null;
-    w._v.style.filter = vfxCss(); w._v.style.objectFit = ctx.prefs.fit === 'cover' ? 'cover' : 'contain';
-    w._v.style.transform = who === 'local' && ctx.prefs.mirror !== false ? 'scaleX(-1)' : '';
-    if (w._v.srcObject !== src) { w._v.srcObject = src; if (src) w._v.play().catch(() => {}); }
-  }
-  // режим «отдельное окно» выбран, а окна нет (после перезапуска) — открываем снова
-  for (const who of ['remote', 'local']) if ((ctx.prefs.view || {})[who] === 'pop' && !pops[who] && ctx.calls.s?.phase === 'active' && !focusEngaged && !(who==='remote'&&nativeWindow.enabled&&nativeWindow.hidden) && (!sharingVisuals() || nativeWindow.exclude&&popupProtection.get('bag-cam-'+who)!==false)) openPop(who);
+function openPop(who){
+ if(pops[who]&&!pops[who].closed){ctx.native.focusCallWindow('bag-cam-'+who).catch(()=>{});return true;}
+ popupProtection.delete('bag-cam-'+who);
+ const w=window.open('about:blank','bag-cam-'+who,who==='screen'?'width=760,height=480':'width=450,height=290');
+ if(!w){toast('Не удалось открыть отдельное окно');return false;}
+ try{
+  w.document.title='BAG — '+ROLE_LABELS[who].toLowerCase();
+  w.document.body.style.cssText='margin:0;background:#000;overflow:hidden';
+  const v=w.document.createElement('video');v.autoplay=true;v.defaultMuted=true;v.muted=true;v.playsInline=true;v.disablePictureInPicture=true;
+  v.setAttribute('aria-label',ROLE_LABELS[who]);v.style.cssText='display:block;width:100vw;height:100vh;object-fit:contain;background:#000';
+  const toolbar=w.document.createElement('div');
+  toolbar.style.cssText='position:fixed;top:8px;right:8px;display:flex;gap:5px;z-index:2;font:12px system-ui';
+  const button=(label,fn)=>{const b=w.document.createElement('button');b.textContent=label;b.setAttribute('aria-label',label);b.style.cssText='border:1px solid #ffffff50;border-radius:8px;padding:7px;color:#fff;background:#111d;cursor:pointer';b.onclick=fn;return b;};
+  const on=()=>ctx.prefs.popTop?.[who]===true;
+  const pin=button(on()?'Открепить':'Поверх окон',()=>{const value=!on();ctx.prefs.popTop={...ctx.prefs.popTop,[who]:value};savePrefs();ctx.native.popTop('bag-cam-'+who,value);pin.textContent=value?'Открепить':'Поверх окон';pin.setAttribute('aria-pressed',String(value));});
+  pin.setAttribute('aria-pressed',String(on()));toolbar.append(pin,button('Вернуть',()=>setView(who,'show')));
+  w.document.body.append(v,toolbar);w._v=v;w._cache={};pops[who]=w;
+  w.document.addEventListener('contextmenu',popMenu(who,w));
+  w.document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(openMenu)closeMenu();else setView(who,'show');}});
+  w.addEventListener('pagehide',()=>{if(pops[who]===w){delete pops[who];changeMode(windowLayout,who,'show');queueMicrotask(refreshVideos);}}, {once:true});
+  ctx.native.popTop('bag-cam-'+who,on());return true;
+ }catch{try{w.close();}catch{}toast('Не удалось открыть окно видео');return false;}
+}
+function closePop(who){
+ const w=pops[who];delete pops[who];
+ if(w&&!w.closed)try{if(w._v)w._v.srcObject=null;if(openMenu?.ownerDocument===w.document)closeMenu();w.close();}catch{}
+}
+function updatePops(){
+ for(const who of Object.keys(pops)){
+   const w=pops[who];
+   if(w.closed){delete pops[who];changeMode(windowLayout,who,'show');setTimeout(refreshVideos,0);continue;}
+   if(sharingVisuals()&&(!nativeWindow.exclude||popupProtection.get('bag-cam-'+who)===false)){
+     closePop(who);changeMode(windowLayout,who,'show');setTimeout(refreshVideos,0);continue;
+   }
+   // Screen/camera source ended: return the tile. No orphan view and no auto-open
+   // on the next track or call. Muting an existing live track does not stop it.
+   const src=videoOnlyStream(els.srcs?.[who],w._cache);
+   if(!src){closePop(who);changeMode(windowLayout,who,'show');setTimeout(refreshVideos,0);continue;}
+   w._v.style.filter=vfxCss();w._v.style.objectFit=who==='screen'?'contain':ctx.prefs.fit==='cover'?'cover':'contain';
+   w._v.style.transform=who==='local'&&ctx.prefs.mirror!==false?'scaleX(-1)':'';
+   if(w._v.srcObject!==src){w._v.srcObject=src;w._v.play().catch(()=>{});}
+ }
 }
 function closeAutoPop(){
   const w=autoPop;autoPop=null;autoTrack=null;autoStream=null;
@@ -425,7 +570,8 @@ function closeAutoPop(){
 }
 function updateAutoPop(){
   const s=ctx.calls.s,track=s?.dualVideo?(s.peerCamOn!==false?ctx.calls.remoteVideoStream('camera')?.getVideoTracks()[0]:null):ctx.calls.remote.getVideoTracks().find(t=>t.readyState==='live'&&!t.muted);
-  const show=nativeWindow.enabled&&nativeWindow.hidden&&s?.phase==='active'&&track&&(ctx.prefs.view||{}).remote!=='off'&&(!sharingVisuals()||nativeWindow.exclude);
+  const role=s?.peerSharing&&!s?.dualVideo?'screen':'remote';
+  const show=nativeWindow.enabled&&nativeWindow.hidden&&s?.phase==='active'&&track&&mode(role)==='show'&&!pops[role]&&(!sharingVisuals()||nativeWindow.exclude);
   if(!show){closeAutoPop();if(!sharingVisuals())autoDenied=false;return;}
   if(autoPop?.closed){autoPop=null;autoTrack=null;autoStream=null;}
   if(!autoPop&&!autoDenied){
@@ -456,12 +602,11 @@ function closeAllPops() { Object.keys(pops).forEach(closePop);closeAutoPop(); }
 let viewBox = null;
 function toggleViewPanel() {
   if (viewBox) { viewBox.remove(); viewBox = null; return; }
-  const vm = ctx.prefs.view || {};
+  const vm = windowLayout.modes;
   const sel = (label, opts, cur, fn) => h('label', { class: 'field' }, h('span', null, label), h('select', { class: 'inp', onchange: (e) => fn(e.target.value) }, opts.map(([v, l]) => h('option', { value: v, selected: cur === v }, l))));
   const upd = (k) => (v) => { ctx.prefs[k] = v; savePrefs(); refreshVideos(); };
   viewBox = h('div', { class: 'pop viewpop' }, h('b', null, 'Вид камер'),
-    sel('Камера собеседника', [['show', 'В окне звонка'], ['pop', 'В отдельном окне'], ['off', 'Скрыть']], vm.remote || 'show', (v) => setView('remote', v)),
-    sel('Моя камера', [['show', 'Маленькое окно'], ['pop', 'В отдельном окне'], ['off', 'Скрыть']], vm.local || 'show', (v) => setView('local', v)),
+    ...WINDOW_ROLES.map(who=>sel(ROLE_LABELS[who],[['show','В окне звонка'],['min','Свернуть в плашку'],['pop','В отдельном окне'],['off','Скрыть']],vm[who],v=>setView(who,v))),
     sel('Размер моего окна', [['S', 'Маленький'], ['M', 'Средний'], ['L', 'Большой']], ctx.prefs.pipSize || 'M', upd('pipSize')),
     sel('Положение моего окна', [['br', 'Справа внизу'], ['bl', 'Слева внизу'], ['tr', 'Справа вверху'], ['tl', 'Слева вверху']], ctx.prefs.pipCorner || 'br', upd('pipCorner')),
     sel('Масштаб видео собеседника', [['cover', 'Заполнить экран'], ['contain', 'Вписать целиком']], ctx.prefs.fit || 'cover', upd('fit')),
@@ -481,7 +626,7 @@ function setChat(on) {
   if (on) { chatUnread = 0; updateChatBadge(); }
   ctx.setCallChat?.(on, ctx.calls.s?.peer);
 }
-function toggleChat() { setChat(!chatOn); }
+function toggleChat() { if(ctx.focusDetachedCallChat?.(ctx.calls.s?.peer)){chatUnread=0;updateChatBadge();return;}setChat(!chatOn); }
 
 function ctlBtn(name, title, onclick, cls = '') { const b = h('button', { class: 'cbtn ' + cls, title, onclick }, ico(name)); return b; }
 
@@ -520,6 +665,11 @@ function build(s) {
   els.pip = h('div',{class:'pip',title:'Нажмите, чтобы поменять местами',role:'button',tabIndex:0,onclick:swapFeeds,onkeydown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();swapFeeds();}}},local,els.pipLbl);
   els.selfVideo=h('video',{autoplay:true,playsInline:true,muted:true,'aria-label':'Моя камера'});
   els.selfPip=h('div',{class:'self-pip',style:{display:'none'}},els.selfVideo,h('span',{class:'self-label'},'Я'),h('button',{class:'self-close',title:'Скрыть своё видео (камера останется включённой)','aria-label':'Скрыть своё видео',onclick:e=>{e.stopPropagation();selfHidden=true;refreshVideos();}},'×'));
+  els.mainTools=tileTools(()=>windowRole(overlay?.dataset.mainRole));els.mainTools.classList.add('main-tile-tools');
+  els.pipTools=tileTools(()=>windowRole(overlay?.dataset.secondaryRole));els.pip.append(els.pipTools);
+  els.selfTools=tileTools(()=> 'local');els.selfPip.append(els.selfTools);
+  els.windowChips=h('div',{class:'window-chips','aria-label':'Свёрнутые и отдельные видео',style:{display:'none'}});
+  els.gridBtn=h('button',{class:'ibtn grid-b',style:{color:'#fff'},title:'Сетка видео','aria-label':'Сетка видео','aria-pressed':'false',onclick:toggleGrid},ico('layout'));
   els.shareStatus = h('div', null, '● Вы показываете экран');
   els.shareLevel = h('span', null, '100%');
   els.shareRange = h('input', { type: 'range', min: 0, max: 100, step: 1, value: ctx.prefs.shareSendVolume ?? 100, 'aria-label': 'Громкость звука экрана', style: { width: '110px', verticalAlign: 'middle' }, oninput: e => {
@@ -540,6 +690,7 @@ function build(s) {
     mi('stat', 'signal', 'Качество связи', toggleStats),
     mi('full', 'full', 'Во весь экран', () => { if (document.fullscreenElement) document.exitFullscreen(); else overlay.requestFullscreen().catch(() => {}); }),
     mi('viewB', 'layout', 'Вид камер и окон', toggleViewPanel),
+    mi('detachedChat','chat','Чат в отдельном окне',()=>{if(ctx.openDetachedCallChat?.(ctx.calls.s?.peer)){if(chatOn)setChat(false);chatUnread=0;updateChatBadge();}else toast('Не удалось открыть отдельный чат');}),
     mi('settings', 'sliders', 'Устройства (микрофон, динамики, камера)', togglePop),
     mi('imgB', 'sun', 'Изображение: яркость, контраст, масштаб', () => { const r = els.more.getBoundingClientRect(); cmenu(document, r.left, Math.max(8, r.top - 330), [...imageItems(), { sep: true }, { head: 'Масштаб' }, ...fitItems()]); }),
   ];
@@ -547,8 +698,8 @@ function build(s) {
   const hang = ctlBtn('hang', 'Завершить', () => calls.hangUp(), 'hang');
   const minb = h('button', { class: 'ibtn', style: { color: '#fff' }, title: 'Свернуть (Esc)', onclick: () => minimize(true) }, ico('min'));
   overlay = h('div', { class: 'call' },
-    h('div', { class: 'top' }, h('div', null, els.title, els.sub), minb),
-    h('div', { class: 'stage' }, remote, els.who, els.mainLbl, els.pip, els.selfPip, els.shareBadge, els.ptt),
+    h('div', { class: 'top' }, h('div', null, els.title, els.sub), h('div',{class:'call-top-actions'},els.gridBtn,minb)),
+    h('div', { class: 'stage' }, remote, els.who, els.mainLbl, els.mainTools, els.windowChips, els.pip, els.selfPip, els.shareBadge, els.ptt),
     h('div', { class: 'ctl' }, els.more, els.mic, els.cam, ctx.prefs.callChat === 'off' ? null : els.chatB, hang));
   remote.addEventListener('contextmenu', remoteMenu);
   let focusClick=null,focusDown=null,focusDragged=false;
@@ -556,7 +707,7 @@ function build(s) {
   remote.addEventListener('pointermove',e=>{if(focusDown&&e.buttons&1&&Math.hypot(e.clientX-focusDown[0],e.clientY-focusDown[1])>6)focusDragged=true;});
   remote.addEventListener('click',e=>{clearTimeout(focusClick);if(e.button!==0||e.detail>1||focusDragged)return;focusClick=setTimeout(()=>{if(overlay&&els.remote===remote)toggleVideoFocus();},180);});
   remote.addEventListener('dblclick',()=>clearTimeout(focusClick));
-  remote.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();toggleVideoFocus();}});
+  remote.addEventListener('keydown',e=>{if(e.key===' '&&ctx.prefs.ptt)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();toggleVideoFocus();}});
   els.pip.addEventListener('contextmenu', localMenu);
   els.shareBadge.addEventListener('contextmenu', shareMenu);
   els.who.addEventListener('contextmenu', remoteMenu); els.who.style.pointerEvents = 'auto';
@@ -577,15 +728,20 @@ function build(s) {
   remote.addEventListener('wheel', (e) => { if (!overlay.classList.contains('sharing-view')) return; e.preventDefault(); z = Math.min(6, Math.max(1, z * (e.deltaY < 0 ? 1.15 : 1 / 1.15))); if (z === 1) ox = oy = 0; tf(); }, { passive: false });
   remote.addEventListener('dblclick', () => { z = 1; ox = oy = 0; tf(); });
   remote.addEventListener('mousedown', (e) => { if (z > 1&&overlay?.dataset.mainRole==='screen') drag = [e.clientX - ox, e.clientY - oy]; });
-  window.addEventListener('mousemove', (e) => { if (drag) { ox = e.clientX - drag[0]; oy = e.clientY - drag[1]; tf(); } });
-  window.addEventListener('mouseup', () => { drag = null; });
+  callUiAbort?.abort();callUiAbort=new AbortController();
+  window.addEventListener('mousemove', (e) => { if (drag) { ox = e.clientX - drag[0]; oy = e.clientY - drag[1]; tf(); } },{signal:callUiAbort.signal});
+  window.addEventListener('mouseup', () => { drag = null; },{signal:callUiAbort.signal});
   document.body.append(overlay);
+  installFloatDrag(els.pip,()=>windowRole(overlay?.dataset.secondaryRole));installFloatDrag(els.selfPip,()=> 'local');
+  els.selfPip.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();cmenu(document,e.clientX,e.clientY,tileWindowItems('local'));});
+  floatObserver=new ResizeObserver(placeFloatingTiles);floatObserver.observe(overlay.querySelector('.stage'));floatObserver.observe(els.pip);floatObserver.observe(els.selfPip);
   refreshVideos();
 }
 
 // ---------- громкость, запись, снимок, качество ----------
 let rec = null, statBox = null, statT = null, volBox = null, moreBox = null;
-function closeMore() { moreBox?.remove(); moreBox = null; }
+let moreAbort=null;
+function closeMore() { moreAbort?.abort();moreAbort=null;moreBox?.remove(); moreBox = null; }
 function toggleMore() {
   if (moreBox) { closeMore(); return; }
   const s = ctx.calls.s;
@@ -597,8 +753,9 @@ function toggleMore() {
   moreBox.style.maxHeight = Math.max(32,r.top-captionInset()-18) + 'px';
   moreBox.style.left = Math.max(8, Math.min(r.left, innerWidth - moreBox.offsetWidth - 8)) + 'px';
   moreBox.style.bottom = (innerHeight - r.top + 10) + 'px';
-  const off = (e) => { if (!moreBox || moreBox.contains(e.target) || els.more.contains(e.target)) return; closeMore(); document.removeEventListener('mousedown', off, true); };
-  setTimeout(() => document.addEventListener('mousedown', off, true), 0);
+  moreAbort=new AbortController();const signal=moreAbort.signal;
+  const off=e=>{if(moreBox&&!moreBox.contains(e.target)&&!els.more.contains(e.target))closeMore();};
+  setTimeout(()=>{if(!signal.aborted)document.addEventListener('mousedown',off,{capture:true,signal});},0);
 }
 const stamp = () => new Date().toLocaleString('sv').replace(/[: ]/g, '-');
 function toggleRec() {
@@ -656,7 +813,7 @@ function toggleStats() {
   };
   tick(); statT = setInterval(tick, 1000);
 }
-function cleanupExtras() { exitFocusForTransition();selfHidden=false;selfTrack=null;selfStream=null;prepareTicket=null;autoDenied=false;maintainCaptureState();closeMore(); closeMenu(); els.recDone = false; closeAllPops(); chatWasOn = false; if (chatOn) setChat(false); viewBox = null; chatUnread = 0; if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
+function cleanupExtras() { ctx.closeDetachedCallChat?.();callUiAbort?.abort();callUiAbort=null;floatObserver?.disconnect();floatObserver=null;windowLayout=newWindowLayout();popupProtection.clear();exitFocusForTransition();selfHidden=false;selfTrack=null;selfStream=null;prepareTicket=null;autoDenied=false;maintainCaptureState();closeMore(); closeMenu(); els.recDone = false; closeAllPops(); chatWasOn = false; if (chatOn) setChat(false); viewBox = null; chatUnread = 0; if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
 
 function minimize(on) {
   if(on&&(focusEngaged||focusPending)){if(focusChatRestore)chatWasOn=true;exitFocusForTransition();}

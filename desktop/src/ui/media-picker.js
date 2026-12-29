@@ -1,3 +1,4 @@
+import { uiDocument,onUiDocumentClose } from './detached-chat.js';
 import {h,clear} from './util.js';
 import {EMOJI_GROUPS,ANIM_EMOJIS,GIF_SIDE,encodeLocalGif} from '../core/local-art.js';
 import {safeImage} from '../core/klipy.js';
@@ -45,6 +46,7 @@ function creator(kind,owner,onDone,toast){
   const dlg=h('dialog',{class:'bag-art-creator'}),name=h('input',{class:'inp',placeholder:'Название в коллекции',maxlength:40});
   const text=h('input',{class:'inp',placeholder:'Текст на картинке',maxlength:35}),file=h('input',{type:'file',accept:kind==='gif'?'image/*':'image/png,image/jpeg,image/webp',multiple:kind==='gif'});
   const c=h('canvas',{width:256,height:256,class:'art-canvas'}),preview=h('img',{class:'art-preview',alt:'Предпросмотр'}),status=h('p',{class:'hint'}),zoom=h('input',{type:'range',min:100,max:250,value:100}),color=h('input',{type:'color',value:'#32af9b'});
+  const doc=uiDocument();let off=()=>{};
   let source=null,pictures=[],strokes=[],previewUrl=null,prepared=null,busy=false,closed=false,epoch=0;
   const ctx=c.getContext('2d');
   const revoke=()=>{if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=null;preview.removeAttribute('src')};
@@ -89,12 +91,12 @@ function creator(kind,owner,onDone,toast){
       if(closed)return null;revoke();previewUrl=objectUrl(prepared);preview.src=previewUrl;status.textContent='Предпросмотр готов';return prepared;
     }catch(e){status.textContent=e.message||'Не удалось создать';return null}finally{busy=false}
   }
-  const finish=()=>{if(closed)return;closed=true;epoch++;releasePictures();revoke();dlg.close();dlg.remove()};
+  const finish=()=>{if(closed)return;closed=true;off();epoch++;releasePictures();revoke();dlg.close();dlg.remove()};
   dlg.append(h('h3',null,'Создать '+({emoji:'эмодзи',gif:'GIF',sticker:'стикер'}[kind])),name,h('label',null,kind==='gif'?'Импорт GIF или 2–8 фотографий':'Фото (по желанию)',file),
     kind!=='gif'?h('div',{class:'art-editor-tools'},h('label',null,'Масштаб ',zoom),h('label',null,'Цвет кисти ',color),h('button',{class:'btn',onclick:()=>{strokes=[];paint()}},'Стереть рисунок')):null,
     text,kind!=='gif'?c:null,preview,status,h('div',{class:'klipy-row'},h('button',{class:'btn',onclick:finish},'Отмена'),h('button',{class:'btn',onclick:generate},'Предпросмотр'),
       h('button',{class:'btn primary',onclick:async()=>{const b=await generate();if(!b||closed)return;try{await storeArt(owner,{kind,label:name.value.trim().slice(0,40)||({emoji:'Мой эмодзи',gif:'Мой GIF',sticker:'Мой стикер'}[kind]),blob:b});finish();onDone();toast('Добавлено в коллекцию')}catch(e){status.textContent=e.message||'Не удалось сохранить'}}},'Сохранить')));
-  dlg.addEventListener('cancel',e=>{e.preventDefault();finish()});document.body.append(dlg);dlg.showModal();
+  dlg.addEventListener('cancel',e=>{e.preventDefault();finish()});off=onUiDocumentClose(doc,finish);doc.body.append(dlg);dlg.showModal();
 }
 export function mediaPicker({client,native,confirmBox,toast,onEmoji,onMedia,onKlipy,onClose}){
   const owner=client.me,session=klipySession(client,native,confirmBox,toast);
