@@ -2,10 +2,16 @@ package app.bag.messenger.push
 
 /** A content-free msg wake is a hint to fetch the authoritative durable queue.
  * First eligible stale recovery is prompt; repeated delayed/out-of-order hints
- * cannot reset the client's reconnect/backoff, FGS start or fallback timer.
+ * cannot reset the client's reconnect/backoff or fallback timer. A delivered
+ * HIGH hint retains its independent OS foreground-service launch opportunity.
  * Use elapsedRealtime, never wall-clock time. No call wake consumes this lane. */
+internal data class WakeDisposition(val runRecovery: Boolean, val startForegroundService: Boolean)
+
 internal class MessageWakeGate(private val intervalMs: Long = 20_000L) {
     private var lastBackgroundMessage: Long? = null
+
+    fun disposition(now: Long, callWake: Boolean, foreground: Boolean, callActive: Boolean, highPriority: Boolean): WakeDisposition =
+        WakeDisposition(admit(now, callWake, foreground, callActive), highPriority)
 
     @Synchronized
     fun admit(now: Long, callWake: Boolean, foreground: Boolean, callActive: Boolean): Boolean {

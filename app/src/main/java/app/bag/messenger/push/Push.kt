@@ -48,15 +48,19 @@ class BagMessagingService : FirebaseMessagingService() {
         fun callActive() = app.calls.session.value != null || app.groupCalls.session.value != null
         val foregroundAtArrival = app.repo.appInForeground
         val activeAtArrival = callActive()
-        val admitted = Push.messageWakeGate.admit(SystemClock.elapsedRealtime(), callWake, foregroundAtArrival, activeAtArrival)
+        val plan = Push.messageWakeGate.disposition(SystemClock.elapsedRealtime(), callWake, foregroundAtArrival, activeAtArrival,
+            message.priority == RemoteMessage.PRIORITY_HIGH)
         // No tokens, account/device IDs, message contents or recipient data in this trace.
-        Log.i("BagWake", "kind=${if (callWake) "call" else "msg"} admitted=$admitted state=${app.repo.connection.value}")
-        if (!admitted) return
+        Log.i("BagWake", "kind=${if (callWake) "call" else "msg"} admitted=${plan.runRecovery} high=${plan.startForegroundService} state=${app.repo.connection.value}")
         // A delivered high priority notification grants only a short OS-managed
         // opportunity to start the service. Do it before returning the callback.
-        if (message.priority == RemoteMessage.PRIORITY_HIGH) {
+        if (plan.startForegroundService) {
             runCatching { ConnectionService.start(applicationContext) }
         }
+        // Keep the service-start exemption even if a NORMAL wake was admitted
+        // first. startForegroundService is idempotent; connectIfReady never
+        // restarts an existing transport or bypasses its reconnect/backoff.
+        if (!plan.runRecovery) return
         app.scope.launch {
             // A push can arrive precisely because the server's apparently live
             // socket did not deliver. Re-open it when in the background, except

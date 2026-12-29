@@ -24,6 +24,19 @@ class MessageWakeGateTest {
         assertTrue(gate.msg(51_000L))
     }
 
+    @Test fun normalThenHighPreservesTheIndependentForegroundServiceWindow() {
+        val gate = MessageWakeGate()
+        val normal = gate.disposition(1000L, false, false, false, false)
+        assertTrue(normal.runRecovery)
+        assertFalse(normal.startForegroundService)
+        val highDuplicate = gate.disposition(1001L, false, false, false, true)
+        assertFalse(highDuplicate.runRecovery)
+        assertTrue(highDuplicate.startForegroundService)
+        val urgent = gate.disposition(1002L, true, false, false, true)
+        assertTrue(urgent.runRecovery)
+        assertTrue(urgent.startForegroundService)
+    }
+
     @Test fun callsRemainIndependentAndNeverConsumeOrWaitForTheMessageLane() {
         val gate = MessageWakeGate()
         assertTrue(gate.msg(1000L))
