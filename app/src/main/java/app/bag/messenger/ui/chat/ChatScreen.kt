@@ -222,6 +222,18 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val focusManager = LocalFocusManager.current
     fun showAttachments() { keyboard?.hide(); focusManager.clearFocus(); mediaPicker = false; attach = true }
     fun showMedia() { keyboard?.hide(); focusManager.clearFocus(); attach = false; mediaPicker = true }
+    fun updateDraft(value: String) {
+        text = value.take(4000)
+        if (text.isNotEmpty()) repo.sendTyping(peerId)
+    }
+    fun sendDraft() {
+        if (text.isBlank()) return
+        val e = editing
+        if (e != null) { repo.editMessage(peerId, e.id, text); editing = null }
+        else { repo.sendMessage(peerId, text, reply?.text); reply = null }
+        text = ""
+        mediaPicker = false
+    }
     var dialog by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val webrtc = state.settings.webrtcCalls
@@ -738,7 +750,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                 Box(Modifier.weight(1f).padding(vertical = 12.dp, horizontal = 4.dp)) {
                                     if (text.isEmpty()) Text("Сообщение", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
                                     BasicTextField(
-                                        text, { text = it.take(4000); if (it.isNotEmpty()) repo.sendTyping(peerId) },
+                                        text, ::updateDraft,
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                                         cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                                         maxLines = 6, modifier = Modifier.fillMaxWidth(),
@@ -753,12 +765,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         Box(
                             Modifier.size(58.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
                                 .combinedClickable(
-                                    onClick = {
-                                        val e = editing
-                                        if (e != null) { repo.editMessage(peerId, e.id, text); editing = null }
-                                        else { repo.sendMessage(peerId, text, reply?.text); reply = null }
-                                        text = ""
-                                    },
+                                    onClick = ::sendDraft,
                                     onLongClick = { if (editing == null && text.isNotBlank()) dialog = "later" },
                                 ), contentAlignment = Alignment.Center,
                         ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить", tint = MaterialTheme.colorScheme.onPrimary) }
@@ -956,7 +963,9 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     )
     if (mediaPicker && !departed) GardenMediaSheet(
         recentAttachments.filter { it.mime.equals("image/gif", true) },
-        onDismiss = { mediaPicker = false }, onEmoji = { e -> if (text.length + e.length <= 4000) text += e },
+        draft = text, onDraftChange = ::updateDraft, onSendDraft = ::sendDraft,
+         draftContext = if (editing != null) "Редактирование" else reply?.let { "Ответ: ${it.text.take(70)}" },
+         onDismiss = { mediaPicker = false }, onEmoji = { e -> if (text.length + e.length <= 4000) updateDraft(text + e) },
         onArt = { key, gif ->
             mediaPicker = false
             sendAsync {
