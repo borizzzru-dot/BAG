@@ -36,3 +36,32 @@ This feature is an optional **separate** external GIF catalog, not a replacement
 - [GIF Share](https://docs.klipy.com/gifs-api/gifs-share-trigger-api)
 - [GIF Report](https://docs.klipy.com/gifs-api/gifs-report-api)
 - [Format sizes](https://docs.klipy.com/gifs-api/gifs-format-sizes)
+
+## Managed access for the private BAG group (0.9.17)
+
+The public release includes neither a KLIPY key nor the developer password.
+The first-party BAG WebSocket distributes the app key only to authenticated
+accounts whose public-key fingerprints match the configured allowlist (owner
+plus at most nine other accounts). The managed key is held in the catalog's
+memory, and every new catalog opening rechecks access. API calls/media still
+flow directly to KLIPY only after the user's consent. A personal manual key
+remains an optional fallback.
+
+The developer section requires both the pinned owner account and the
+server-verified password. It unlocks for two minutes, with per-connection
+session tokens; the owner can view the key and add/remove registered BAG IDs.
+Passwords are verified with salted scrypt and rate-limited; no plaintext
+password is stored. Provisioned access does NOT make a client API key
+unextractable from a compromised or trusted device: if it is disclosed,
+rotate it in the provider dashboard. Revoking BAG access stops further
+issuance, not use of an already extracted app key.
+
+Operator setup: create a root-owned, service-group-readable directory
+`/etc/bag` mode 0750. Use `server/configure-klipy.js` as root, passing
+owner ID, users JSON path, private config destination, and service group ID.
+Supply exactly two **hidden** stdin lines (app key, developer password), never
+command-line credentials. Output is mode 0640. Default config path
+`/etc/bag/klipy.json`. The mutable allowlist is private to the server at
+`USERS_FILE.klipy-access`; include it in backups. Without valid config only
+the explicit personal-key fallback is available. No server-side KLIPY API
+request, proxy, media mirror, content cache, or advertising is introduced.

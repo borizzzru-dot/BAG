@@ -18,6 +18,8 @@ const { WebSocketServer } = require('ws');
 
 const PORT = Number(process.env.PORT || 8080);
 const USERS_FILE = process.env.USERS_FILE || path.join(__dirname, 'users.json');
+const { KlipyProvision } = require('./klipy-provision');
+const klipy = new KlipyProvision(process.env.BAG_KLIPY_CONFIG_FILE || '/etc/bag/klipy.json', USERS_FILE + '.klipy-access', id => users[id]?.pub);
 const ID_RE = /^[a-z0-9_]{4,20}$/;
 const FIELD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const str = (v, n, min = 1) => typeof v === 'string' && v.length >= min && v.length <= n;
@@ -673,6 +675,32 @@ wss.on('connection', (ws, req) => {
     if (online.get(ws.id)?.get(ws.dev) !== ws || !users[ws.id]?.devices.some((d) => d.h === ws.dev)) { ws.close(4001, 'revoked'); return; }
 
     switch (m.type) {
+      case 'klipy-key-get': {
+        if (!str(m.rid,128) || !FIELD_ID_RE.test(m.rid) || raw.length > 1024) return;
+        const key = overRate(accountRate, 'klipy-key:'+ws.id, now, 30, 60000) ? null : klipy.keyFor(ws.id);
+        send(ws, { type:'klipy-key-result', rid:m.rid, ...(key ? { key } : { reason:'unavailable' }) });
+        return;
+      }
+      case 'klipy-admin-auth': {
+        if (!str(m.rid,128) || !FIELD_ID_RE.test(m.rid) || raw.length > 2048 || !str(m.password,128)) return;
+        const id = ws.id, dev = ws.dev, rid = m.rid;
+        ws.klipyAdmin = null;
+        klipy.authorize(id,m.password).then(result => {
+          // A revoked, replaced or closed socket must never receive a key.
+          if (online.get(id)?.get(dev) !== ws || !users[id]?.devices.some(d=>d.h===dev)) return;
+          if (result) {
+            ws.klipyAdmin = { session:result.session, expires:result.expires, revision:result.revision };
+            send(ws,{type:'klipy-admin-result',rid,key:result.key,accounts:result.accounts,session:result.session});
+          } else send(ws,{type:'klipy-admin-result',rid,reason:'unavailable'});
+        }).catch(()=>{ if(online.get(id)?.get(dev)===ws)send(ws,{type:'klipy-admin-result',rid,reason:'unavailable'}); });
+        return;
+      }
+      case 'klipy-admin-update': {
+        if (!str(m.rid,128) || !FIELD_ID_RE.test(m.rid) || raw.length > 2048) return;
+        const result = klipy.update(ws.id,ws.klipyAdmin,m.session,m.accounts);
+        send(ws,{type:'klipy-admin-result',rid:m.rid,...(result||{reason:'unavailable'})});
+        return;
+      }
       case 'large-begin':
       case 'large-put':
       case 'large-finish':

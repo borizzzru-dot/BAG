@@ -18,8 +18,8 @@ android {
         targetSdk = 35
         // Retain supported phones and emulators; exclude obsolete JNA architectures.
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86") }
-        versionCode = 35
-        versionName = "0.9.16"
+        versionCode = 36
+        versionName = "0.9.17"
         // Встроенный сервер BAG. Менять адрес можно в Настройки → Сервер (для опытных)
         buildConfigField("String", "DEFAULT_SERVER", "\"wss://bag.al29bag.site:8443\"")
         // Публичный STUN нужен только для обнаружения внешнего адреса; медиа идёт напрямую между устройствами
