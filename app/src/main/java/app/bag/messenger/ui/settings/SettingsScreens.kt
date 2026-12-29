@@ -300,6 +300,10 @@ private fun DataSection() {
         }
     }
     var confirm by remember { mutableStateOf<String?>(null) }
+    Header("Воспроизведение")
+    SwitchRow("Автовоспроизведение видео без звука",
+        "Только уже загруженные видео в видимой части чата. Отключается при экономии трафика или батареи.",
+        state.settings.inlineVideoAutoplay) { enabled -> repo.updateSettings { it.copy(inlineVideoAutoplay = enabled) } }
     Header("Память")
     Text("Данные и кэш: ${usage?.first?.let(::sizeText) ?: "Считаем…"}", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyLarge)
     usage?.let { Text("Модель распознавания: ${sizeText(it.second)} (входит в общий размер)", Modifier.padding(16.dp, 4.dp), style = MaterialTheme.typography.bodySmall) }
