@@ -648,14 +648,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             ) {
-                if (pendingCount > 0 && !self && recMode == null) {
+                val queueNotice = outboxNotice(connection, pendingCount)
+                if (queueNotice != null && !self && recMode == null) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(when (connection) {
-                            ConnState.OFFLINE -> "Нет связи с сервером · в очереди: $pendingCount"
-                            ConnState.CONNECTING -> "Подключение к серверу · в очереди: $pendingCount"
-                            ConnState.ONLINE -> "Ожидаем подтверждение сервера: $pendingCount"
-                        }, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                        Text(queueNotice, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (connection == ConnState.OFFLINE) TextButton({ repo.reconnect() }) {
                             Text("Повторить", style = MaterialTheme.typography.labelSmall)
