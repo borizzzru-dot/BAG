@@ -1,8 +1,13 @@
 // Запуск настоящего Electron под xvfb и управление им через DevTools-протокол: проверка, что интерфейс поднимается и работает.
 const { spawn } = require('node:child_process');
 const path = require('node:path');
+const net = require('node:net');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Порт отладки: берём желаемый, если он свободен, иначе любой свободный (случайные порты разных запусков иногда совпадали → «Address already in use»)
+const listenOn = (port) => new Promise((res) => { const s = net.createServer(); s.once('error', () => res(0)); s.listen(port, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+const freePort = async (want) => (want && (await listenOn(want))) || (await listenOn(0));
 module.exports.launch = async function launch(port, dataDir, extra = []) {
+  port = await freePort(port);
   const electron = require('electron');
   const p = spawn('xvfb-run', ['-a', electron, '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${dataDir}`, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', ...extra, path.join(__dirname, '..')], { stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; p.stdout.on('data', (d) => (log += d)); p.stderr.on('data', (d) => (log += d));
