@@ -1,3 +1,4 @@
+import { locationLabel } from '../core/richchat.js';
 // Поиск по локальной истории. Сообщения зашифрованы сквозным шифрованием, поэтому искать на сервере нельзя — ищем у себя.
 export const FILTERS = [['all', 'Всё'], ['photo', 'Фото'], ['file', 'Файлы'], ['link', 'Ссылки'], ['voice', 'Голосовые'], ['music', 'Музыка']];
 const URL_RE = /\bhttps?:\/\/[^\s<>"']+/i;
@@ -14,7 +15,7 @@ export function kindOf(m) {
 export const hasLink = (m) => URL_RE.test(m.text || '');
 /** Что искать у сообщения: текст, имя файла, текст вопроса опроса, имя контакта. */
 export function haystack(m) {
-  let s = m.text || '';
+  let s = locationLabel(m.text || '');
   const a = m.att;
   if (a?.name) s += ' ' + a.name;
   if (a?.kind === 'event' && a.extra) { try { const o = JSON.parse(a.extra); s += ' ' + (o.t || '') + ' ' + (o.p || ''); } catch {} }
@@ -37,7 +38,7 @@ export function searchAll(messages, q, limit = 40) {
 }
 /** Кусок текста вокруг найденного слова. */
 export function snippet(m, q, span = 36) {
-  const text = (m.text || m.att?.name || '').replace(/\s+/g, ' ');
+  const text = (locationLabel(m.text) || m.att?.name || '').replace(/\s+/g, ' ');
   const i = norm(text).indexOf(norm(q));
   if (i < 0) return text.slice(0, span * 2);
   const from = Math.max(0, i - span), to = Math.min(text.length, i + q.length + span);

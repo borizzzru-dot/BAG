@@ -135,6 +135,11 @@ function setupSession() {
 
 // ---------- IPC ----------
 function setupIpc() {
+  // Only the local BAG window may request a bounded viewport after its consent dialog.
+  ipcMain.handle('map:tiles', (e, tiles) => {
+    if (!win || e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) return null;
+    return require('./src/core/map-tiles.cjs').loadTiles(session.defaultSession, tiles);
+  });
   ipcMain.handle('secret:get', () => { const r = vault.get(); mainLog('чтение секрета: ' + (r.value ? 'прочитан (' + r.source + ')' : 'нет данных')); return r.value; });
   ipcMain.handle('secret:set', (_e, o) => vault.set(o));
   ipcMain.handle('secret:clear', () => { mainLog('секрет удалён (выход из аккаунта)'); return vault.clear(); });
