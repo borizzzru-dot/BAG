@@ -62,17 +62,22 @@ async function main() {
   assert(queued.out.fileDeferred);assert.equal(queued.out.enc,one.packet.deferredEnc);
   assert(!JSON.stringify(disk).includes(one.packet.enc),'full bytes must not be in recipient queue');
   const blob=path.join(files,'sender_defer!receiver_defer!large1.blob');
-  assert.equal(fs.readFileSync(blob,'utf8'),one.packet.enc);
+  assert.equal(fs.readFileSync(blob,'utf8'),one.packet.deferredEnc+'\n'+one.packet.enc);
   assert.equal(fs.statSync(blob).mode&0o777,0o600);
   const retry=makeFile('sender_defer','receiver_defer','large1',5*1024*1024);
   a.j(retry.packet);await a.next(is('accepted',{id:'large1'}));
-  assert.equal(fs.readFileSync(blob,'utf8'),one.packet.enc,'retry preserves immutable payload');
+  assert.equal(fs.readFileSync(blob,'utf8'),one.packet.deferredEnc+'\n'+one.packet.enc,'retry preserves immutable pair');
   await stop();port=await start();a=await client(port,'sender_defer');b=await client(port,'receiver_defer');
   const manifest=await b.next(is('msg',{id:'large1'}));
   assert.equal(manifest.deliveryId,queued.deliveryId);
   const decoded=one.open(manifest.enc);assert.equal(decoded.att.rh,one.hash);assert.equal(decoded.att.size,one.bytes.length);assert(!decoded.att.data);
   ack(b,manifest);b.j({type:'lookup',id:'sender_defer'});await b.next(is('lookup-result'));
   await b.none(is('file-result'));
+  // Retry *after* ACK must still relay the first encrypted manifest,
+  // not a different (possibly inconsistent) same-ID metadata envelope.
+  a.j(retry.packet); await a.next(is('accepted',{id:'large1'}));
+  const retried=await b.next(is('msg',{id:'large1'}));
+  assert.equal(retried.enc,one.packet.deferredEnc);assert.equal(retried.deliveryId,manifest.deliveryId);ack(b,retried);
   // A different account cannot resolve the same sender+message identifier.
   const c=await client(port,'other_defer');
   const denial=await get(c,'sender_defer','large1','deny');
