@@ -91,5 +91,7 @@ jobs:
           body: ${{ inputs.notes }}
           files: desktop/release/BAG-*.exe
           fail_on_unmatched_files: true
-          prerelease: true
+          # Stable Windows releases are eligible for the verified updater.
+          # Never replace the Android release as the repository's latest.
+          prerelease: false
           make_latest: false
