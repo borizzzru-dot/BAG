@@ -123,7 +123,7 @@ export async function openSettings(tab = 'profile') {
         h('h3', null, 'Показ экрана'),
         h('label', { class: 'field' }, h('span', null, 'Качество'), h('select', { class: 'inp', onchange: (e) => live('shareRes')(e.target.value) }, [['720', '720p'], ['1080', '1080p'], ['native', 'Исходное разрешение']].map(([v, l]) => h('option', { value: v, selected: ctx.prefs.shareRes === v }, l)))),
         h('label', { class: 'field' }, h('span', null, 'Частота кадров'), h('select', { class: 'inp', onchange: (e) => live('shareFps')(Number(e.target.value)) }, [15, 30, 60].map((v) => h('option', { value: v, selected: Number(ctx.prefs.shareFps) === v }, v + ' к/с')))),
-        setrow('Передавать звук компьютера', 'Системный звук без звука самого звонка (через WASAPI loopback)', sw(ctx.prefs.shareAudio, live('shareAudio'))),
+        setrow('Передавать звук компьютера', 'Звук без самого звонка: собеседник не слышит себя. Нужна Windows 11 или новее, иначе звук не передаётся', sw(ctx.prefs.shareAudio, live('shareAudio'))),
 ],
       general: [
         h('h3', null, 'Поведение звонков'),
@@ -322,7 +322,7 @@ export async function pickScreen() {
     const grid = h('div', { class: 'shots' });
     const draw = () => { clear(grid); items.forEach((s) => grid.append(h('div', { class: 'shot' + (s.id === sel ? ' on' : ''), onclick: () => { sel = s.id; draw(); }, ondblclick: () => { sel = s.id; go(); } }, s.thumb ? h('img', { src: s.thumb }) : h('div', { style: { aspectRatio: '16/10' } }), h('span', null, (s.screen ? '🖥 ' : '') + s.name)))); };
     const go = () => { if (!sel) return; fin({ id: sel, audio }); mm.close(); };
-    const mm = modal('Что показать?', h('div', null, grid, setrow('Передавать звук компьютера', 'Без звука самого звонка', sw(audio, (v) => { audio = v; ctx.prefs.shareAudio = v; savePrefs(); })), h('p', { class: 'hint' }, 'Для звука лучше выбирать экран целиком. Звук — системный, поэтому используйте наушники, чтобы собеседник не слышал себя.')),
+    const mm = modal('Что показать?', h('div', null, grid, setrow('Передавать звук компьютера', 'Без звука самого звонка (Windows 11 и новее)', sw(audio, (v) => { audio = v; ctx.prefs.shareAudio = v; savePrefs(); })), h('p', { class: 'hint' }, 'Для звука лучше выбирать экран целиком. Голос собеседника и звуки программы в показ не попадают. Если Windows не умеет их отделять (версия старше Windows 11), звук компьютера не передаётся — чтобы собеседник не слышал себя.')),
       { cls: 'lg', onClose: () => fin(null), buttons: [{ label: 'Отмена' }, { label: 'Показать', cls: 'primary', onclick: () => { go(); return false; } }] });
     draw();
   });

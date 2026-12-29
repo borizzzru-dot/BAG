@@ -2,6 +2,7 @@
 import { Emitter } from './client.js';
 import * as X from './xenc.js';
 import { toB64, fromB64 } from './crypto.js';
+import { SHARE_AUDIO_CONSTRAINTS, ownAudioExcluded, describeShareAudio } from './shareaudio.js';
 
 const CAM_RES = { 360: [640, 360], 720: [1280, 720], 1080: [1920, 1080] };
 const RING_MS = 45000, CONNECT_MS = 30000;
@@ -299,9 +300,9 @@ export class CallManager extends Emitter {
     const hq = p.shareRes === '720' ? { width: { max: 1280 }, height: { max: 720 } } : p.shareRes === 'native' ? {} : { width: { max: 1920 }, height: { max: 1080 } };
     const video = { ...hq, frameRate: { ideal: Number(p.shareFps) || 30, max: Number(p.shareFps) || 30 } };
     let stream = null;
-    const tries = audio
-      ? [{ echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true }, { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, false]
-      : [false];
+    // Звук просим только с исключением звука самого приложения (иначе собеседник услышит в показе самого себя).
+    // Попытки «без исключения» нет намеренно: обычная петля системного звука содержит голос из звонка.
+    const tries = audio ? [{ ...SHARE_AUDIO_CONSTRAINTS }, false] : [false];
     for (let i = 0; i < tries.length && !stream; i++) {
       try {
         if (i > 0) await native?.chooseScreen(id, !!tries[i]);
@@ -317,8 +318,16 @@ export class CallManager extends Emitter {
     vt.contentHint = Number(p.shareFps) > 15 ? 'motion' : 'detail';
     vt.onended = () => this.stopShare();
     this.screen = stream;
-    const at = stream.getAudioTracks()[0] || null;
-    if (audio && !at) this.emit('notice', 'Звук компьютера захватить не удалось — показываем только экран');
+    let at = stream.getAudioTracks()[0] || null;
+    if (at) {
+      this.#log('Показ экрана: звук компьютера — ' + describeShareAudio(at));
+      if (!ownAudioExcluded(at)) {
+        // ОС не смогла отделить звук звонка от системного — отправка вернула бы собеседнику его же голос
+        this.#log('Показ экрана: звук компьютера не передаётся — захват не исключает звук звонка (нужна Windows 11 или новее)');
+        stream.removeTrack(at); at.onended = null; at.stop(); at = null;
+        this.emit('notice', 'Звук компьютера не передаётся: эта версия Windows не может отделить звук звонка, собеседник слышал бы себя. Показываем только экран');
+      }
+    } else if (audio) this.emit('notice', 'Звук компьютера захватить не удалось — показываем только экран');
     // 1) видео: подменяем дорожку камеры (без пересогласования) или добавляем новую
     const sender = this.#videoSender();
     await this.c.sendCall({ type: 'call-sdp', to: s.peer, share: true });

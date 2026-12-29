@@ -118,7 +118,9 @@ function setupSession() {
   const ours = (wc) => wc && win && wc === win.webContents;
   ses.setPermissionRequestHandler((wc, perm, cb) => cb(ours(wc) && ['media', 'notifications', 'display-capture', 'clipboard-sanitized-write', 'fullscreen', 'audioCapture', 'videoCapture'].includes(perm)));
   ses.setPermissionCheckHandler((wc, perm) => ['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen', 'audioCapture', 'videoCapture'].includes(perm) && (!wc || ours(wc)));
-  // показ экрана: источник выбрал пользователь в нашем диалоге; звук системы — через loopback (WASAPI)
+  // показ экрана: источник выбрал пользователь в нашем диалоге; звук системы — через loopback (WASAPI).
+  // Окно просит getDisplayMedia с restrictOwnAudio:true — Electron 43.4+ тогда подставляет «loopback без звука приложения»,
+  // и голос собеседника из самого звонка не попадает в показ (на Windows 11+); проверка — в core/shareaudio.js
   ses.setDisplayMediaRequestHandler(async (_req, callback) => {
     try {
       const want = pendingShare; pendingShare = null;
