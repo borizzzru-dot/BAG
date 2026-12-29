@@ -328,7 +328,7 @@ async function restart(a) {
 }
 const okFiles = async (dir) => { const { existsSync } = await import('node:fs'); return existsSync(join(dir, 'secret.bin')) && existsSync(join(dir, 'secret.rec')); };
 
-test('перезапуск программы: аккаунт на месте, входить заново не нужно (секрет лежит в двух видах)', async () => {
+test('перезапуск программы: аккаунт на месте, входить заново не нужно (секрет хранится в двух защищённых копиях)', async () => {
   const a = await newApp(11, 'Вера', 'ui_vera');
   await sleep(1500);
   assert.ok(await okFiles(a.dir), 'secret.bin и secret.rec должны быть записаны сразу после входа');
@@ -339,20 +339,22 @@ test('перезапуск программы: аккаунт на месте, �
   await b.until(`document.querySelector('.conn')?.textContent==='в сети'`, 20000);   // и тот же токен принят сервером
 });
 
-test('основной файл секрета испорчен (ключ Windows потерян): аккаунт берётся из резервной копии и файл чинится', async () => {
+test('основной защищённый файл секрета испорчен: аккаунт берётся из защищённой резервной копии и файл чинится', async () => {
   const { writeFileSync, readFileSync } = await import('node:fs');
   const a = await newApp(12, 'Глеб', 'ui_gleb');
   await sleep(1500);
   const b0 = a; b0.kill(); await sleep(1500);
-  writeFileSync(join(a.dir, 'secret.bin'), Buffer.from('E1\x00испорчено'));
+  writeFileSync(join(a.dir, 'secret.bin'), Buffer.from('E2\x00испорчено'));
   const b = await launch(9400 + Math.floor(Math.random() * 400), a.dir); b.dir = a.dir; apps.push(b);
   await b.until(`!!document.querySelector('.app')`, 20000);
   assert.equal(await b.ev(`__bag.client.state.profile.id`), 'ui_gleb');
   await sleep(500);
   const fixed = readFileSync(join(a.dir, 'secret.bin')).subarray(0, 2).toString();
-  assert.ok(fixed === 'E1' || fixed === 'P1', 'основной файл перезаписан: ' + fixed);
+  assert.equal(fixed, 'E2', 'основная копия должна остаться под защитой ОС');
+  assert.equal(readFileSync(join(a.dir, 'secret.rec')).subarray(0, 2).toString(), 'R2', 'резервная копия тоже защищена ОС');
+  await b.until(`document.querySelector('.conn')?.textContent==='в сети'`, 20000);
   const log = readFileSync(join(a.dir, 'bag-main.log'), 'utf8');
-  assert.match(log, /восстановлено из резервной копии/);
+  assert.match(log, /Защищённые копии ключа проверены и восстановлены/);
 });
 
 test('локальная база сообщений пропала: остаёмся в том же аккаунте и честно говорим, что истории нет', async () => {
@@ -368,22 +370,32 @@ test('локальная база сообщений пропала: остаё�
 });
 
 test('база есть, а ключ прочитать нечем: не предлагаем регистрироваться поверх, показываем причину; «Войти заново» — по подтверждению', async () => {
-  const { rmSync } = await import('node:fs');
+  const { rmSync, readFileSync, existsSync } = await import('node:fs');
   const a = await newApp(14, 'Егор', 'ui_egor');
   await sleep(1500); a.kill(); await sleep(1500);
+  const historyKey = readFileSync(join(a.dir, 'history-key.bin'));
+  const historyBackup = readFileSync(join(a.dir, 'history-key.bak'));
+  const assertPreserved = () => {
+    assert.ok(existsSync(join(a.dir, 'IndexedDB')), 'локальная история не удалена');
+    assert.deepEqual(readFileSync(join(a.dir, 'history-key.bin')), historyKey);
+    assert.deepEqual(readFileSync(join(a.dir, 'history-key.bak')), historyBackup);
+  };
   rmSync(join(a.dir, 'secret.bin'), { force: true }); rmSync(join(a.dir, 'secret.rec'), { force: true });
   const b = await launch(9400 + Math.floor(Math.random() * 400), a.dir); b.dir = a.dir; apps.push(b);
   await b.until(`document.querySelector('.onb .sub')?.textContent==='Не удалось открыть сохранённый аккаунт'`, 20000);
   assert.equal(await b.ev(`document.querySelectorAll('.onb input').length`), 0, 'полей регистрации быть не должно');
-  assert.match(await b.ev(`document.querySelector('.onb .err').textContent`), /ключ устройства/);
+  assert.match(await b.ev(`document.querySelector('.onb .err').textContent`), /Ключ устройства недоступен\. История сохранена\./);
+  assertPreserved();
   // «Повторить» ничего не стирает: экран тот же
   await b.ev(`[...document.querySelectorAll('.onb .btn')].find(x=>x.textContent==='Повторить').click()`);
   await sleep(1500);
   await b.until(`document.querySelector('.onb .sub')?.textContent==='Не удалось открыть сохранённый аккаунт'`, 20000);
+  assertPreserved();
   // «Войти заново» требует подтверждения и только потом открывает обычный вход
   await b.ev(`[...document.querySelectorAll('.onb .btn')].find(x=>x.textContent==='Войти заново').click()`);
   await b.until(`!!document.querySelector('.ov')`);
   assert.equal(await b.ev(`document.querySelectorAll('.onb input').length`), 0);
+  assertPreserved();
   await b.ev(`[...document.querySelectorAll('.ov .btn')].find(x=>x.textContent==='Войти заново').click()`);
   await b.until(`document.querySelectorAll('.onb input').length>=3`, 20000);
 });
