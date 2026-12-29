@@ -283,6 +283,31 @@ def top_title_geometry(label):
     x1,y1,x2,y2=min(matches,key=lambda b:b[1])
     return (y1,y2-y1)
 
+def bounds_for_tag(tag, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            for n in nodes():
+                if n.get("resource-id", "").endswith(tag):
+                    bs = tuple(map(int, re.findall(r"\d+", n.attrib["bounds"])))
+                    if bs[2]>bs[0] and bs[3]>bs[1]:
+                        return bs
+        except (subprocess.CalledProcessError, ET.ParseError):
+            pass
+        time.sleep(.3)
+    raise AssertionError(f"Missing measured surface: {tag}")
+
+def assert_main_nav_geometry():
+    top=bounds_for_tag("bag-main-top-bar")
+    bottom=bounds_for_tag("bag-main-bottom-bar")
+    ratio=(bottom[2]-bottom[0])/(top[2]-top[0])
+    print(f"Main navigation: top={top}, bottom={bottom}, width ratio={ratio:.3f}",flush=True)
+    assert .88 <= ratio <= .92, f"Main navigation is not 90% of top bar: {ratio}"
+    assert abs((bottom[3]-bottom[1])-(top[3]-top[1])) <= 5, (top,bottom)
+    tabs=[tuple(map(int,re.findall(r"\d+",find_tab(name).attrib["bounds"]))) for name in ("Чаты","Контакты","Настройки","Профиль")]
+    assert all(bottom[0]<=b[0]<b[2]<=bottom[2] and bottom[1]<=b[1]<b[3]<=bottom[3] for b in tabs), (bottom,tabs)
+    assert all(tabs[i][2] <= tabs[i+1][0] for i in range(3)), tabs
+
 def assert_story_editor_opaque():
     # Fullscreen editor must cover the chat, keeping controls and footer readable.
     control_bounds = [bounds(label) for label in ("Текст","Галерея","Камера","Текст истории")]
@@ -977,6 +1002,7 @@ def main():
             assert_chat_return_clean(glass_list,glass_composer,lambda:tap("Назад"),"glass-focused",ime_was_open=ime_shown or moved)
             find("Контакты")
             capture("glass-chats")
+            assert_main_nav_geometry()
             chats_title=top_title_geometry("Чаты")
             tap("Меню")
             tap("Статусы")
@@ -992,6 +1018,17 @@ def main():
             find("Smoke Peer")
             capture("glass-contacts")
             contacts_title=top_title_geometry("Контакты")
+            # Open the existing synthetic peer profile, not our owner profile.
+            tap("Smoke Peer")
+            find("@smoke_peer")
+            quick=[bounds(label) for label in ("Написать","Звонок","Видео")]
+            print(f"Peer quick actions: {quick}",flush=True)
+            assert max(b[1] for b in quick)-min(b[1] for b in quick)<=5, quick
+            assert max(b[3] for b in quick)-min(b[3] for b in quick)<=5, quick
+            assert all(quick[i][2]<=quick[i+1][0] for i in range(2)), quick
+            capture("glass-contact-profile-actions")
+            back()
+            find("Пригласить друзей")
             tap("Профиль")
             find("Smoke User")
             find("Ваши разделы")
