@@ -66,14 +66,18 @@ export async function stageMediaFiles(files,{peer,kindHint='',reply='',caption='
   const label=h('b',null,'Предпросмотр');
   const cancel=mediaButton('Отменить отправку','Отмена',()=>overlay.close('cancel'));
   const send=mediaButton('Отправить медиа','Отправить',()=>sendAll(),'primary');
+  // The async file signature check must finish before a real click can send.
+  send.disabled=true;input.disabled=true;
   const close=mediaButton('Закрыть предпросмотр','×',()=>overlay.close('close'));
-  const content=h('div',{class:'bag-stage-content'},h('header',{class:'bag-stage-header'},label,close),list,stage,info,format,input,status,h('footer',null,cancel,send));
+  // Keep the confirmation controls in the viewport; only the media,
+  // caption and format area scroll on short desktop/split-call windows.
+  const scroll=h('div',{class:'bag-stage-scroll'},list,stage,info,format,input);
+  const content=h('div',{class:'bag-stage-content'},h('header',{class:'bag-stage-header'},label,close),scroll,status,h('footer',null,cancel,send));
   const overlay=openMediaOverlay('stage','Предпросмотр медиа',content,{
     className:'bag-stage-shell',canClose:()=>!busy,
     onClose:()=>{closing=true;seq++;clean();},
   });
   if(!overlay)return false;
-  send.disabled=true; input.disabled=true;
   function clean(){
     if(video){try{video.pause();video.removeAttribute('src');video.load();}catch{}video=null;}
     if(currentURL){URL.revokeObjectURL(currentURL);currentURL=null;}

@@ -149,9 +149,21 @@ test('чат во время звонка: колонка сжимается в�
   await a.ev(`document.querySelectorAll('.ov').forEach(e=>e.remove())`);
   // File chosen during a call is reviewed first and only sent on explicit confirmation.
   await a.ev(`(()=>{const i=document.querySelector('.chat input[type=file]');const dt=new DataTransfer();dt.items.add(new File(['hello'],'в-звонке.txt',{type:'text/plain'}));i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await a.until(`!!document.querySelector('.bag-media-stage [title="Отправить медиа"]')`);
+  // Inspection is asynchronous: existence alone is not a clickable Send.
+  // Also insist on the real hit target rather than firing a DOM click.
+  await a.until(`(()=>{const b=document.querySelector('.bag-media-stage [title="Отправить медиа"]');return b&&!b.disabled})()`);
+  const hit=await a.ev(`(()=>{const b=document.querySelector('.bag-media-stage [title="Отправить медиа"]'),r=b.getBoundingClientRect(),e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2),o=b.closest('.bag-media-overlay'),call=document.querySelector('.call');return {actual:!!e&&b.contains(e),rect:[r.left,r.top,r.right,r.bottom],viewport:[innerWidth,innerHeight],target:e?.className||'',above:Number(getComputedStyle(o).zIndex)>Number(getComputedStyle(call).zIndex)}})()`);
+  assert.ok(hit.actual&&hit.above, 'Send must be a real visible target above the call: '+JSON.stringify(hit));
   await rclick(a,'.bag-media-stage [title="Отправить медиа"]');
-  await a.until(`[...document.querySelectorAll('.chat .msg')].some(e=>e.textContent.includes('в-звонке.txt'))`, 15000);
+  try {
+    await a.until(`!document.querySelector('.bag-media-stage') && __bag.client.state.messages.ui_bob?.some(m=>m.att?.name==='в-звонке.txt') && [...document.querySelectorAll('.chat .msg')].some(e=>e.textContent.includes('в-звонке.txt'))`, 15000);
+    await b.until(`__bag.client.state.messages.ui_alice?.some(m=>m.att?.name==='в-звонке.txt'&&m.att.kind==='file')`,15000);
+  } catch(e) {
+    console.log('Call media stage:',await a.ev(`JSON.stringify({stage:document.querySelector('.bag-stage-status')?.textContent,peer:__bag.openChat,busy:__bag.calls.busy,files:__bag.client.state.messages.ui_bob?.filter(m=>m.att).map(m=>({name:m.att.name,status:m.status,kind:m.att.kind}))})`));
+    throw e;
+  }
+  assert.equal(await a.ev(`!!document.querySelector('.call.with-chat')&&__bag.calls.busy`),true,'Sending a file must not end the call');
+  assert.equal(await b.ev(`!!document.querySelector('.call')&&__bag.calls.busy`),true,'Recipient call must remain active');
   // Esc в поле чата не сворачивает звонок
   await a.ev(`document.querySelector('.chat .composer textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
   assert.equal(await a.ev(`document.querySelector('.call').classList.contains('min')`), false);

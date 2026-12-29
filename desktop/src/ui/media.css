@@ -47,6 +47,14 @@
 .bag-file-action .bag-media-button{min-height:34px;font-size:12px}
 .bag-stage-shell,.bag-camera-shell{width:min(760px,96vw);max-height:calc(100vh - 36px);overflow:auto}
 .bag-stage-content,.bag-camera-content{display:flex;flex-direction:column;gap:12px;padding:18px;box-sizing:border-box;min-height:0}
+/* The stage's footer stays visible above the call/chat even when the preview
+   and caption need to scroll. Neither the call nor the application is resized. */
+.bag-stage-shell{overflow:hidden;display:flex;flex-direction:column}
+.bag-stage-content{max-height:calc(100vh - 36px);overflow:hidden}
+.bag-stage-content>header,.bag-stage-content>footer,.bag-stage-content>.bag-stage-status{flex:none}
+.bag-stage-scroll{display:flex;flex-direction:column;gap:12px;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:2px;box-sizing:border-box}
+.bag-stage-scroll>*{flex-shrink:0}
+.bag-stage-content>.bag-stage-status{max-height:66px;overflow:auto}
 .bag-stage-header{display:flex;align-items:center;justify-content:space-between;gap:12px}.bag-stage-header>b{font-size:20px}
 .bag-stage-items{display:flex;gap:6px;overflow:auto;padding:4px}
 .bag-stage-item,.bag-stage-choice{font:inherit;color:var(--text);border:1px solid var(--line);background:var(--panel2,var(--panel));border-radius:14px;padding:9px 12px;cursor:pointer}
@@ -74,7 +82,7 @@
 .bag-camera-indicator{display:flex;align-items:center;gap:10px;min-height:28px}
 .bag-camera-timer{font-variant-numeric:tabular-nums;color:var(--accent);flex:none}
 .bag-camera-status{margin:0;font-size:13px;color:var(--text)}
-@media(max-width:850px){.bag-view-header{gap:6px;padding:8px}.bag-view-header .bag-media-button{padding:8px}.bag-view-middle{grid-template-columns:48px minmax(0,1fr) 48px}.bag-stage-content,.bag-camera-content{gap:8px;padding:12px}.bag-stage-preview{height:230px}}
+@media(max-width:850px){.bag-view-header{gap:6px;padding:8px}.bag-view-header .bag-media-button{padding:8px}.bag-view-middle{grid-template-columns:48px minmax(0,1fr) 48px}.bag-stage-content,.bag-camera-content{gap:8px;padding:12px}.bag-stage-scroll{gap:8px}.bag-stage-preview{height:230px}}
 
 .bag-media-bubble.sticker .bag-media-thumb,.bag-media-bubble.emoji .bag-media-thumb{background:transparent;border:0;min-width:0;min-height:0}
 .bag-media-bubble.sticker .bag-media-thumb img{max-width:min(150px,100%);max-height:150px;object-fit:contain}

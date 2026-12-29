@@ -68,8 +68,16 @@ test('Windows media: cancel/HD/compressed encrypted transfer and full-screen pla
   await a.until("!!document.querySelector('.composer textarea')");
   const count=await a.ev("(__bag.client.state.messages.media_bob||[]).length");
   await selectPhoto(a,'drop');
-  await click(a,'.bag-media-stage [title="Отменить отправку"]');
-  await a.until("!document.querySelector('.bag-media-stage')");
+  // At the desktop's minimum window, send/cancel remain in the real viewport
+  // even though the image, format choices and caption exceed the scroll area.
+  await a.cdp('Emulation.setDeviceMetricsOverride',{width:780,height:520,deviceScaleFactor:1,mobile:false});
+  try{
+    await a.until("(()=>{const shell=document.querySelector('.bag-media-stage'),buttons=[...shell.querySelectorAll('footer button')];return buttons.length===2&&buttons.every(b=>{const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !b.disabled&&r.top>=0&&r.bottom<=innerHeight&&b.contains(hit)})})()");
+    const layout=await a.ev("(()=>{const q=document.querySelector('.bag-stage-scroll');return {scroll:q.scrollHeight,visible:q.clientHeight,footer:document.querySelector('.bag-stage-content footer').getBoundingClientRect().bottom,window:innerHeight}})()");
+    assert.ok(layout.scroll>layout.visible&&layout.footer<=layout.window,JSON.stringify(layout));
+    await click(a,'.bag-media-stage [title="Отменить отправку"]');
+    await a.until("!document.querySelector('.bag-media-stage')");
+  }finally{await a.cdp('Emulation.clearDeviceMetricsOverride');}
   assert.equal(await a.ev("(__bag.client.state.messages.media_bob||[]).length"),count);
   await selectPhoto(a);
   await a.ev("[...document.querySelectorAll('.bag-stage-choice')].find(x=>x.textContent.includes('HD / оригинал')).click()");
