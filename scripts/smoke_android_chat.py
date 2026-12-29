@@ -105,6 +105,37 @@ def tap(label):
     x1, y1, x2, y2 = bounds(label)
     shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
+def tap_camera_control(tokens, timeout=18):
+    """Find the AOSP camera control by resource-id or accessibility label."""
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        try:
+            for n in nodes():
+                labels = [n.get("resource-id","").rsplit("/",1)[-1].lower(),
+                          n.get("content-desc","").lower(), n.get("text","").lower()]
+                if any(token in label for token in tokens for label in labels) and n.get("enabled") != "false":
+                    x1,y1,x2,y2=map(int,re.findall(r"\d+",n.attrib["bounds"]))
+                    if x2 > x1 and y2 > y1:
+                        shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
+                        return
+        except (subprocess.CalledProcessError, ET.ParseError):
+            pass
+        time.sleep(.5)
+    raise AssertionError(f"Native camera control missing: {tokens}")
+
+
+def capture_camera_into_preview():
+    tap("Прикрепить")
+    tap("Сделать фото")
+    tap_camera_control(("shutter_button", "capture_button", "take photo", "take picture", "shutter"))
+    try:
+        find("Предпросмотр", timeout=4)
+    except AssertionError:
+        tap_camera_control(("done_button", "review_done", "confirm_button", "use photo", "done", "ok"))
+        find("Предпросмотр", timeout=30)
+    find("Отправить медиа")
+
+
 def hold(label, ms):
     x1, y1, x2, y2 = bounds(label)
     x, y = str((x1 + x2) // 2), str((y1 + y2) // 2)
@@ -540,6 +571,26 @@ def main():
                     if not leftovers: break
                     time.sleep(.5)
                 else: raise AssertionError("Cancelled camera draft was not removed")
+                # A successfully captured picture still needs an explicit BAG
+                # confirmation; shutter acceptance is not a message send.
+                before_camera = set(shell("run-as", PACKAGE, "ls", "files/att").splitlines())
+                capture_camera_into_preview()
+                find("Фото перед отправкой")
+                find("Повернуть")
+                find("Квадрат")
+                find("Рисовать")
+                capture("camera-local-preview")
+                assert set(shell("run-as", PACKAGE, "ls", "files/att").splitlines()) == before_camera
+                tap("Отменить отправку")
+                find("Прикрепить")
+                assert set(shell("run-as", PACKAGE, "ls", "files/att").splitlines()) == before_camera
+                capture_camera_into_preview()
+                tap("Подпись")
+                shell("input","text","CameraCaption")
+                back()
+                tap("Отправить медиа")
+                find("CameraCaption", timeout=35)
+                assert set(shell("run-as", PACKAGE, "ls", "files/att").splitlines()) > before_camera
             else:
                 print("Camera intent test skipped: emulator has no camera handler",flush=True)
                 back()
@@ -1141,6 +1192,24 @@ def main():
             find("Отправить · 1")
             capture("gallery-selected-video")
             tap("Отправить · 1")
+            find("Предпросмотр", timeout=30)
+            find("Отправить медиа")
+            find("Оригинал · до 100 МБ")
+            capture("gallery-local-preview")
+            assert not any(name.endswith(".mp4") for name in shell("run-as",PACKAGE,"ls","files/att").splitlines())
+            tap("Отменить отправку")
+            find("Прикрепить")
+            assert not any(name.endswith(".mp4") for name in shell("run-as",PACKAGE,"ls","files/att").splitlines())
+            tap("Прикрепить")
+            tap("BAG-smoke-video.mp4")
+            tap("Отправить · 1")
+            find("Предпросмотр", timeout=30)
+            tap("Подпись")
+            shell("input","text","VideoCaption")
+            back()
+            capture("gallery-video-caption")
+            tap("Отправить медиа")
+            find("VideoCaption", timeout=35)
             # Direct MediaStore selection must retain the actual video bytes.
             find(".mp4", timeout=25)
             capture("gallery-video-message")

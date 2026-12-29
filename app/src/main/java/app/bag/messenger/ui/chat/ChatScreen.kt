@@ -458,27 +458,55 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             }.onFailure { actions.toast("Не удалось прочитать контакт") }
         }
     }
+    var previewBatch by remember(peerId) { mutableStateOf<PreviewBatch?>(null) }
+    var previewAccount by remember(peerId) { mutableStateOf<String?>(null) }
+    var previewServer by remember(peerId) { mutableStateOf<String?>(null) }
+    var previewPreparing by remember(peerId) { mutableStateOf(false) }
+    fun previewOwnerValid(): Boolean {
+        val current = repo.state.value
+        return previewAccount != null && previewAccount == current.profile?.id &&
+            previewServer == current.accountServer && peerId !in current.departedGroups
+    }
+    fun openMediaPreview(uris: List<android.net.Uri>, cameraDraft: java.io.File? = null, original: Boolean = false) {
+        if (uris.isEmpty() || previewPreparing || previewBatch != null) {
+            cameraDraft?.delete()
+            return
+        }
+        attach = false
+        keyboard?.hide(); focusManager.clearFocus()
+        previewAccount = repo.myId
+        previewServer = repo.state.value.accountServer
+        if (!previewOwnerValid()) { cameraDraft?.delete(); return }
+        previewPreparing = true
+        val choice = uris.distinct().take(MAX_PREVIEW_ITEMS)
+        val job = scope.launch {
+            var held: PreviewBatch? = null
+            try {
+                withContext(Dispatchers.IO) { held = stageMediaPreview(ctx, choice, cameraDraft, original) }
+                if (previewOwnerValid()) { previewBatch = held; held = null }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { actions.toast(e.message ?: "Не удалось открыть выбранные фото или видео") }
+            finally {
+                held?.close()
+                cameraDraft?.delete()
+                previewPreparing = false
+            }
+        }
+        job.invokeOnCompletion { cameraDraft?.delete() }
+        if (uris.size > MAX_PREVIEW_ITEMS) actions.toast("За один раз можно выбрать до 10 файлов")
+    }
     fun sendPicked(uris: List<android.net.Uri>, kind: String) {
         if (uris.isEmpty()) return
+        if (kind == "gallery") { openMediaPreview(uris); return }
         attach = false
         scope.launch {
             var sent = 0
-            var rejectedMedia = 0
             val chosen = uris.distinct().take(10)
             for (uri in chosen) {
-                val (ok, mediaFile) = withContext(Dispatchers.IO) {
-                    val mime = runCatching { ctx.contentResolver.getType(uri) }.getOrNull()
-                    val selectedKind = if (kind == "gallery") galleryAttachmentKind(mime) else kind
-                    val success = runCatching {
-                        if (selectedKind == "photo") repo.sendPhoto(peerId, uri)
-                        else repo.sendFile(peerId, uri, selectedKind)
-                    }.getOrDefault(false)
-                    success to (kind == "gallery" && selectedKind == "file")
-                }
-                if (ok) sent++ else if (mediaFile) rejectedMedia++
+                val ok = withContext(Dispatchers.IO) { runCatching { repo.sendFile(peerId, uri, kind) }.getOrDefault(false) }
+                if (ok) sent++
             }
-            if (rejectedMedia > 0) actions.toast("Отправлено $sent из ${chosen.size}. Видео отправляются в исходном виде: до 100 МБ на файл (у старых версий меньше); проверьте размер и доступность.")
-            else if (sent != chosen.size) actions.toast("Отправлено $sent из ${chosen.size}: проверьте доступность и размер файлов")
+            if (sent != chosen.size) actions.toast("Отправлено $sent из ${chosen.size}: проверьте доступность и размер файлов")
             if (uris.size > 10) actions.toast("За один раз отправляются не более 10 файлов")
         }
     }
@@ -486,10 +514,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         peerId = peerId,
         onCameraOpening = { attach = false; keyboard?.hide(); focusManager.clearFocus() },
         canOpen = { recMode == null && calls.session.value == null && groupCalls.session.value == null },
-        sendPhoto = { uri -> repo.myId != null && peerId !in repo.state.value.departedGroups && repo.sendPhoto(peerId, uri) },
+        onCaptured = { file -> openMediaPreview(listOf(android.net.Uri.fromFile(file)), file) },
         onError = { actions.toast(it) },
     )
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris -> sendPicked(uris, "gallery") }
+    val originalPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> openMediaPreview(uris, original = true) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendPicked(uris, "file") }
     val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendPicked(uris, "music") }
     val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1017,12 +1046,32 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             confirmButton = {}, dismissButton = { TextButton({ forwarding = null }) { Text("Отмена") } },
         )
     }
+    if (previewPreparing) AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Подготовка выбранных файлов") },
+        text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
+        confirmButton = {},
+    )
+    previewBatch?.let { batch ->
+        DisposableEffect(batch) { onDispose { batch.close() } }
+        MediaSendPreview(batch, name, ::previewOwnerValid, onDismiss = { previewBatch = null },
+            onFinished = { sent, total ->
+                previewBatch = null
+                actions.toast("Добавлено в очередь: $sent из $total")
+            },
+            send = { uri, mime, compressed, caption ->
+                if (!previewOwnerValid()) false
+                else if (compressed) repo.sendPhoto(peerId, uri, caption, ::previewOwnerValid)
+                else repo.sendFile(peerId, uri, "file", caption, mime, ::previewOwnerValid)
+            },
+        )
+    }
     if (attach && !departed) GardenAttachmentSheet(
         peerId, recentAttachments, state.contacts.filter { it.id != peerId }, onDismiss = { attach = false },
         onGallery = { attach = false; photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
         onGalleryUris = { sendPicked(it, "gallery") },
         onCamera = capturePhoto,
-        onOriginalImage = { attach = false; filePicker.launch(arrayOf("image/*", "video/*")) },
+        onOriginalImage = { attach = false; originalPicker.launch(arrayOf("image/*", "video/*")) },
         onFile = { attach = false; filePicker.launch(arrayOf("*/*")) },
         onMusic = { attach = false; musicPicker.launch(arrayOf("audio/*")) },
         onPhone = { attach = false; phonePicker.launch(Intent(Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) },
