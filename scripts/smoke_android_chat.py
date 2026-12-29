@@ -414,8 +414,9 @@ def assert_chat_panel_geometry(main_nav):
     assert abs((action[2]-action[0])-(action[3]-action[1])) <= 2, action
     assert panel[2] <= action[0] and abs(panel[3]-action[3]) <= 3, (panel,action)
     density = int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
-    emoji = bounds("Эмодзи")
-    attach = bounds("Прикрепить")
+    # Measure the actual clickable 48dp wrapper, not the decorative 24dp glyph.
+    emoji = bounds_for_tag("bag-chat-emoji-action")
+    attach = bounds_for_tag("bag-chat-attachment-action")
     assert panel[0] <= emoji[0] < emoji[2] <= attach[0] < attach[2] <= panel[2], (panel,emoji,attach)
     assert all(b[2]-b[0] >= 48*density-1 and b[3]-b[1] >= 48*density-1 for b in (emoji,attach,action)), (density,emoji,attach,action)
     assert attach[0]-emoji[2] >= 40*density-1, (emoji,attach)
@@ -646,7 +647,7 @@ def main():
             # cover. A 404 preview must still open its working collection.
             hx1,hy1,hx2,hy2 = bounds("Hello")
             for attempt in range(20):
-                color = tuple(frame_pixel(raw_frame(), ((hx1+hx2)//2, (hy1+hy2)//2)))
+                color = tuple(frame_pixel(raw_frame(), (hx1+hx2)//2, (hy1+hy2)//2))
                 if color[1] > 90 and color[2] > 90 and color[0] < 45:
                     break
                 time.sleep(.3)

@@ -861,8 +861,9 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                             leadingIcon = { Icon(Icons.Default.Lock, null) })
                                     }
                                 }
-                            } else if (recMode == null) IconButton(::showMedia, Modifier.size(48.dp)) {
-                                Icon(Icons.Outlined.SentimentSatisfied, "Эмодзи", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else if (recMode == null) IconButton(::showMedia, Modifier.size(48.dp).testTag("bag-chat-emoji-action")
+                                .semantics { testTagsAsResourceId = true; contentDescription = "Эмодзи" }) {
+                                Icon(Icons.Outlined.SentimentSatisfied, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (recMode != null) {
                                 val cancelling = dragDx < -cancelPx
@@ -894,8 +895,9 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                 if (recordVideo && text.isBlank() && chrome.directLock) IconButton({ startRoundVideo(true) }, Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Lock, "Записать видеокружок без удержания", tint = MaterialTheme.colorScheme.primary)
                                 }
-                                if (!chrome.compactTools) IconButton(::showAttachments, Modifier.size(48.dp)) {
-                                    Icon(Icons.Outlined.AttachFile, "Прикрепить", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (!chrome.compactTools) IconButton(::showAttachments, Modifier.size(48.dp).testTag("bag-chat-attachment-action")
+                                    .semantics { testTagsAsResourceId = true; contentDescription = "Прикрепить" }) {
+                                    Icon(Icons.Outlined.AttachFile, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
