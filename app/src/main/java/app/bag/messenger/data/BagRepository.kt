@@ -43,6 +43,10 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     val signaling = Signaling(scope)
     val avatars = Avatars(ctx)
     val attachments = AttachmentStore(ctx)
+    private val _attachmentDownloads = MutableStateFlow<Map<Pair<String, String>, AttachmentDownloadState>>(emptyMap())
+    val attachmentDownloads: StateFlow<Map<Pair<String, String>, AttachmentDownloadState>> = _attachmentDownloads.asStateFlow()
+    private val attachmentDownloadMutex = Mutex()
+    private var attachmentDownloadJob: Job? = null
     private val vault = KeyVault(ctx)
     @Volatile private var privB64: String? = vault.load()
     private val keyCache = ConcurrentHashMap<String, ByteArray>()
@@ -776,6 +780,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }
             "error" -> helloWaiter?.complete(m.optString("code", "error"))
             "disconnected" -> {
+                _attachmentDownloads.update { it.mapValues { (_, value) -> if (value.loading) AttachmentDownloadState(false, "Связь прервана. Повторите загрузку.") else value } }
+                attachmentDownloadJob?.cancel()
                 acceptanceWatchdog.clear()
                 incomingReplayJob?.cancel()
                 _storyPolicyConfirmed.value = null
@@ -858,8 +864,14 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     val chat = _state.value.chats.firstOrNull { it.isGroup && target in it.members && _state.value.messages[it.id].orEmpty().any { x -> x.id == mid && x.fromMe } }
                     acceptanceWatchdog.forget((chat?.id ?: target) to mid)
                     setStatus(chat?.id ?: target, mid, MsgStatus.FAILED)
-                    if (m.optString("reason") == "recipient-update-required" && appInForeground)
-                        android.widget.Toast.makeText(ctx, "Для большого файла обновите BAG на устройствах получателя и повторите отправку.", android.widget.Toast.LENGTH_LONG).show()
+                    if (appInForeground) {
+                        val hint = when (m.optString("reason")) {
+                            "recipient-update-required" -> "Для большого файла обновите BAG на устройствах получателя и повторите отправку."
+                            "file-storage-full" -> "Хранилище вложений на сервере заполнено. Повторите отправку позже."
+                            else -> null
+                        }
+                        hint?.let { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_LONG).show() }
+                    }
                 }
                 else if (kind == "ack" || kind == "vote") {}
                 else if (kind.startsWith("call") || kind == "ice") scope.launch { _callSignals.emit(m) }
@@ -870,11 +882,120 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     private fun parseAtt(id: String, a: JSONObject?): Attachment? = a?.let {
         when (val k = it.optString("kind")) {
-            "photo", "file", "music", "voice", "vnote" ->
-                attachments.saveIncoming(id, k, it.optString("name", "file"), it.optString("mime"), it.optString("data"))
-                    ?: Attachment(k, it.optString("name", "file"), it.optString("mime"), 0, null)
+            "photo", "file", "music", "voice", "vnote" -> {
+                val digest = it.optString("rh")
+                val size = it.optLong("size")
+                if (digest.matches(Regex("[0-9a-f]{64}")) && size in (AttachmentStore.DEFERRED_THRESHOLD + 1)..AttachmentStore.MAX_BYTES &&
+                    !it.has("data")) Attachment(k, AttachmentStore.cleanName(it.optString("name", "file")), it.optString("mime").take(128), size, remoteSha256 = digest)
+                else (if (it.has("data")) attachments.saveIncoming(id, k, it.optString("name", "file"), it.optString("mime"), it.optString("data")) else null)
+                    ?: Attachment(k, AttachmentStore.cleanName(it.optString("name", "file")), it.optString("mime").take(128), 0, null)
+            }
             "contact", "poll", "event" -> Attachment(k, extra = it.optString("extra"))
             else -> null
+        }
+    }
+
+    /** Only a direct tap starts this request; no attachment is prefetched. */
+    fun downloadAttachment(chatId: String, msgId: String) {
+        val msg = _state.value.messages[chatId].orEmpty().firstOrNull { it.id == msgId } ?: return
+        val att = msg.att ?: return
+        val sha = att.remoteSha256 ?: return
+        val profile = _state.value.profile ?: return
+        val me = profile.id
+        val from = msg.from.ifBlank { chatId }
+        val index = chatId to msgId
+        if (msg.fromMe || att.path != null || !validAccountId(from) || !validMessageId(msgId)) return
+        if (_attachmentDownloads.value[index]?.loading == true) return
+        fun setDownload(status: AttachmentDownloadState?) {
+            // Keep only a bounded number of transient failure indicators.
+            _attachmentDownloads.update { map ->
+                if (_state.value.profile?.token != profile.token) map
+                else if (status == null) map - index
+                else (map.filterKeys { it != index }.toList().takeLast(31).toMap() + (index to status))
+            }
+        }
+        if (signaling.state.value != ConnState.ONLINE || !signaling.deferredFiles) {
+            setDownload(AttachmentDownloadState(false, "Нет связи с сервером. Повторите загрузку."))
+            return
+        }
+        if (!attachmentDownloadMutex.tryLock()) {
+            setDownload(AttachmentDownloadState(false, "Другая загрузка выполняется. Повторите позже."))
+            return
+        }
+        setDownload(AttachmentDownloadState(true))
+        attachmentDownloadJob = scope.launch {
+            try {
+                val rid = UUID.randomUUID().toString()
+                val response = ask(JSONObject().put("type", "file-get").put("from", from).put("id", msgId).put("rid", rid), 150_000L) {
+                    it.optString("type") == "file-result" && it.optString("rid") == rid &&
+                        it.optString("from") == from && it.optString("id") == msgId
+                }
+                if (response == null) {
+                    setDownload(AttachmentDownloadState(false, "Не удалось получить файл. Повторите загрузку."))
+                    return@launch
+                }
+                val reason = response.optString("reason")
+                if (reason.isNotBlank()) {
+                    val error = when (reason) {
+                        "expired-or-unavailable" -> "Срок хранения файла истёк или файл отсутствует. Попросите отправить его ещё раз."
+                        "busy" -> "Сервер занят. Повторите загрузку позже."
+                        "update-required" -> "Обновите приложение и повторите загрузку."
+                        else -> "Файл пока недоступен. Повторите загрузку."
+                    }
+                    setDownload(AttachmentDownloadState(false, error))
+                    return@launch
+                }
+                val key = ensurePeerKey(from)
+                if (key == null) {
+                    setDownload(AttachmentDownloadState(false, "Не удалось проверить ключ отправителя."))
+                    return@launch
+                }
+                val body = withContext(Dispatchers.Default) {
+                    runCatching { JSONObject(Crypto.openText(key, aad("msg", from, me, msgId), response.optString("enc")) ?: return@runCatching null) }.getOrNull()
+                }
+                val a = body?.optJSONObject("att")
+                val gid = if (chatId.startsWith("g-")) chatId else ""
+                if (body == null || body.optString("gid") != gid || a == null || a.optString("kind") != att.kind ||
+                    AttachmentStore.cleanName(a.optString("name", "file")) != att.name || a.optString("mime").take(128) != att.mime) {
+                    setDownload(AttachmentDownloadState(false, "Не удалось проверить подлинность файла."))
+                    return@launch
+                }
+                fun stillExpected() = _state.value.profile?.token == profile.token &&
+                    _state.value.messages[chatId].orEmpty().any {
+                        it.id == msgId && !it.fromMe && it.from.ifBlank { chatId } == from &&
+                            it.att?.let { a -> a.remoteSha256 == sha && a.path == null } == true
+                    }
+                if (!stillExpected()) return@launch
+                val saved = withContext(Dispatchers.IO) {
+                    if (!stillExpected()) null else runCatching {
+                        attachments.saveIncoming("$from:$chatId:$msgId", att.kind, att.name, att.mime,
+                            a.optString("data"), expectedSize = att.size, expectedSha256 = sha)?.also { result ->
+                            if (!stillExpected() && _state.value.messages.values.flatten().none { it.att?.path == result.path })
+                                attachments.fileOf(result)?.delete()
+                        }
+                    }.getOrNull()
+                }
+                if (saved == null) {
+                    setDownload(AttachmentDownloadState(false, "Файл повреждён или не удалось сохранить. Повторите загрузку."))
+                    return@launch
+                }
+                if (!stillExpected()) {
+                    // Do not retain a completed download after account change/deletion.
+                    if (_state.value.messages.values.flatten().none { it.att?.path == saved.path })
+                        withContext(Dispatchers.IO) { attachments.fileOf(saved)?.delete() }
+                    return@launch
+                }
+                updateMessage(chatId, msgId) { it.copy(att = saved.copy(remoteSha256 = sha)) }
+                if (!withContext(Dispatchers.IO) { writeState() }) {
+                    updateMessage(chatId, msgId) { if (it.att?.path == saved.path) it.copy(att = att) else it }
+                    setDownload(AttachmentDownloadState(false, "Не удалось сохранить файл. Повторите загрузку."))
+                } else setDownload(null)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { setDownload(AttachmentDownloadState(false, "Ошибка загрузки. Повторите попытку.")) }
+            finally {
+                attachmentDownloadMutex.unlock()
+                if (_attachmentDownloads.value[index]?.loading == true) setDownload(null)
+            }
         }
     }
 
@@ -1168,6 +1289,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     /** Переслать сообщение в другой чат (вложение берётся из локального файла). */
     fun forwardMessage(target: String, m: Message) {
+        if (m.att?.let { it.remoteSha256 != null && it.path == null } == true) return
         val att = m.att?.let { a ->
             if (a.kind == "poll" || a.kind == "event") {
                 val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
@@ -1669,10 +1791,10 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
         var ok = true
         val plain = withContext(Dispatchers.Default) { payload.toString() }
+        val manifest = deferredManifest(m, payload)
         for (to in others) {
             val key = keyFor(to) ?: continue
-            val enc = withContext(Dispatchers.Default) { Crypto.sealText(key, aad("msg", me, to, m.id), plain) }
-            if (!sendMessageFrame(m, JSONObject().put("type", "msg").put("to", to).put("id", m.id).put("enc", enc))) { ok = false; break }
+            if (!sendMessageFrame(m, messagePacket(me, to, m, key, plain, manifest))) { ok = false; break }
             else if (signaling.durableAck) noteAcceptance(m)
         }
         if (ok) keyFor(me)?.let { own ->
@@ -1704,7 +1826,38 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
     }
 
-    private fun isLargeAttachment(m: Message) = (m.att?.size ?: 0L) > 2_000_000L
+    private fun isLargeAttachment(m: Message) = (m.att?.size ?: 0L) > AttachmentStore.DEFERRED_THRESHOLD
+
+    /** Encrypt a small manifest independently of the original encrypted body.
+     * The server selects it only for recipients with compatible devices. */
+    private suspend fun deferredManifest(m: Message, payload: JSONObject): String? {
+        if (!signaling.deferredFiles || !isLargeAttachment(m)) return null
+        val a = m.att ?: return null
+        if (a.kind !in setOf("photo", "file", "music", "voice", "vnote") || a.size > AttachmentStore.MAX_BYTES) return null
+        val hash = withContext(Dispatchers.IO) { attachments.sha256(a) } ?: return null
+        return withContext(Dispatchers.Default) {
+            val meta = JSONObject().put("kind", a.kind).put("name", a.name).put("mime", a.mime)
+                .put("size", a.size).put("rh", hash)
+            // Copy only small fields, not the 5 MiB nested attachment payload.
+            val manifest = JSONObject()
+            payload.keys().forEach { k -> if (k != "att") manifest.put(k, payload.opt(k)) }
+            manifest.put("att", meta).toString().takeIf { it.toByteArray(Charsets.UTF_8).size <= 23_000 }
+        }
+    }
+
+    private suspend fun messagePacket(me: String, to: String, m: Message, key: ByteArray, plain: String,
+                                      manifest: String?): JSONObject = withContext(Dispatchers.Default) {
+        val aad = aad("msg", me, to, m.id)
+        val enc = Crypto.sealText(key, aad, plain)
+        JSONObject().put("type", "msg").put("to", to).put("id", m.id).put("enc", enc).apply {
+            if (manifest != null && signaling.deferredFiles) {
+                val deferredEnc = Crypto.sealText(key, aad, manifest)
+                // Keep the total frame in budget (older server always uses eager payload).
+                if (deferredEnc.length <= 32768 && enc.length + deferredEnc.length + 1024 <= signaling.serverFrameLimit)
+                    put("deferredEnc", deferredEnc)
+            }
+        }
+    }
 
     private fun noteAcceptance(m: Message) =
         acceptanceWatchdog.note(m.chatId to m.id, android.os.SystemClock.elapsedRealtime(), if (isLargeAttachment(m)) 180_000L else 30_000L)
@@ -1759,8 +1912,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         var ok = true
         val plain = withContext(Dispatchers.Default) { payload.toString() }
         if (!self) {
-            val enc = withContext(Dispatchers.Default) { Crypto.sealText(key, aad("msg", me, m.chatId, m.id), plain) }
-            ok = sendMessageFrame(m, JSONObject().put("type", "msg").put("to", m.chatId).put("id", m.id).put("enc", enc))
+            val manifest = deferredManifest(m, payload)
+            ok = sendMessageFrame(m, messagePacket(me, m.chatId, m, key, plain, manifest))
             if (ok && signaling.durableAck) noteAcceptance(m)
         }
         if (ok) {
@@ -1865,7 +2018,14 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun storageBytes(): Long = (if (file.exists()) file.length() else 0L) + attachments.sizeBytes() + avatars.sizeBytes()
 
-    fun clearAttachments() = attachments.clear()
+    fun clearAttachments() {
+        attachments.clear()
+        // Keep the encrypted manifest so an explicitly cleared incoming file
+        // can be downloaded again while the server's retention window lasts.
+        mutate { state -> state.copy(messages = state.messages.mapValues { (_, list) ->
+            list.map { msg -> val a = msg.att; if (!msg.fromMe && a?.remoteSha256 != null) msg.copy(att = a.copy(path = null)) else msg }
+        }) }
+    }
 
     /** Last-device logout cannot be recovered without another authorized device. */
     fun canLogout(): Boolean = _devices.value.any { !it.current && it.online }
@@ -1878,6 +2038,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         saveJob?.cancel()
         signaling.stop()
         _storyPolicyConfirmed.value = null
+        attachmentDownloadJob?.cancel()
+        _attachmentDownloads.value = emptyMap()
         _state.value = AppState(settings = Settings(serverUrl = BuildConfig.DEFAULT_SERVER))
         attachments.clear(); avatars.clear()
         vault.clear(); privB64 = null; keyCache.clear(); strangerPubs.clear(); _devices.value = emptyList()
