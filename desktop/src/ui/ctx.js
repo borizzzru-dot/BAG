@@ -1,6 +1,8 @@
 import { defaultMediaPrefs } from '../core/call.js';
 import { resolveTheme, buildVars } from './themes.js';
 import { normalizeGlass, requestedQuality, buildGlassDesign } from './glass-design.js';
+import { installCaptionGeometry, applyCaptionTheme } from './caption-style.js';
+installCaptionGeometry();
 export const ctx = { native: window.native, client: null, calls: null, openChat: null, info: null };
 const KEY = 'bag.prefs';
 const defaults = () => ({ theme: 'auto', fx: 'liquid', ...defaultMediaPrefs() });
@@ -32,6 +34,7 @@ export function applyTheme() {
   root.dataset.fx = ({refraction:'liquid',blur:'frosted',frosted:'frosted',off:'off'})[appearance.mode];
   root.dataset.glassMode=appearance.mode;root.dataset.glassQuality=appearance.quality;root.dataset.glassDepth=appearance.depth>0?'on':'off';
   document.getElementById('bag-lens')?.querySelector('feDisplacementMap')?.setAttribute('scale',String(appearance.depth));
+  applyCaptionTheme(th,appearance,ctx.native);
   document.querySelectorAll('section.bag-glass-settings').forEach(x=>x.refreshBagGlass?.());
 }
 mq.forEach(x=>x.addEventListener('change',applyTheme));

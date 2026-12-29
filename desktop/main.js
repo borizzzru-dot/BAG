@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, protocol, session, desktopCapturer, safeStorage, shell, dialog, nativeImage, net, nativeTheme } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, protocol, session, desktopCapturer, safeStorage, shell, dialog, nativeImage, net, nativeTheme, systemPreferences } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -61,14 +61,57 @@ function registerProtocol() {
 }
 
 const camWins = new Map();
+
+// Use Electron's real caption buttons rather than HTML button simulations.
+// This keeps Windows hit testing, system menus, Snap Layouts, DPI scaling,
+// maximize/restore and the existing minimize/close-to-tray behavior.
+const CAPTION_HEIGHT=36;
+let captionOverlayEnabled=false,captionLast=null,captionSaveTimer=null;
+const captionHex=v=>typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v);
+function captionColors(v){
+  if(!v||!captionHex(v.color)||!captionHex(v.symbolColor))return null;
+  return {color:v.color.toUpperCase(),symbolColor:v.symbolColor.toUpperCase()};
+}
+function nativeCaptionSystem(){
+  if(process.platform!=='win32'||(!nativeTheme.inForcedColorsMode&&!nativeTheme.shouldUseHighContrastColors))return null;
+  try{
+    const actual=captionColors({color:systemPreferences.getColor('window'),symbolColor:systemPreferences.getColor('window-text')});
+    if(actual)return {...actual,system:true};
+  }catch{}
+  return nativeTheme.shouldUseDarkColors?{color:'#000000',symbolColor:'#FFFFFF',system:true}:{color:'#FFFFFF',symbolColor:'#000000',system:true};
+}
+function captionInitial(){
+  return nativeCaptionSystem()||captionColors(prefs.captionPalette)||(nativeTheme.shouldUseDarkColors?
+    {color:'#172336',symbolColor:'#F7F9FD'}:{color:'#F2F6FD',symbolColor:'#142337'});
+}
+function applyWindowCaption(value){
+  if(!captionOverlayEnabled||!win||win.isDestroyed())return null;
+  const requested=captionColors(value);if(!requested)return null;
+  const actual=nativeCaptionSystem()||requested;
+  if(!captionLast||captionLast.color!==actual.color||captionLast.symbolColor!==actual.symbolColor){
+    try{win.setTitleBarOverlay({color:actual.color,symbolColor:actual.symbolColor,height:CAPTION_HEIGHT});captionLast=actual;}
+    catch{return null}
+  }
+  if(!actual.system&&(prefs.captionPalette?.color!==requested.color||prefs.captionPalette?.symbolColor!==requested.symbolColor)){
+    prefs.captionPalette=requested;clearTimeout(captionSaveTimer);captionSaveTimer=setTimeout(savePrefs,300);
+  }
+  return actual;
+}
 function createWindow() {
   const b = prefs.bounds || {};
-  win = new BrowserWindow({
+  const options = {
     width: b.width || 1120, height: b.height || 740, x: b.x, y: b.y, minWidth: 780, minHeight: 520,
     show: false, backgroundColor: '#0f1419', title: 'BAG', autoHideMenuBar: true,
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true, backgroundThrottling: false },
-  });
+  };
+  captionOverlayEnabled=process.platform==='win32'||(process.platform==='linux'&&!app.isPackaged&&process.argv.includes('--bag-caption-test'));
+  if(captionOverlayEnabled){
+    const initial=captionInitial();captionLast=initial;
+    try{win=new BrowserWindow({...options,backgroundColor:initial.color,titleBarStyle:'hidden',
+      titleBarOverlay:{color:initial.color,symbolColor:initial.symbolColor,height:CAPTION_HEIGHT}});}
+    catch{captionOverlayEnabled=false;captionLast=null;win=new BrowserWindow(options);}
+  }else win=new BrowserWindow(options);
   Menu.setApplicationMenu(null);
   if (prefs.maximized) win.maximize();
   win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
@@ -190,6 +233,7 @@ function setupIpc() {
     wc.on('render-process-gone',reset);wc.on('did-start-navigation',(_event,details)=>{if(typeof details==='object'?details.isMainFrame:true)reset()});
     wc.on('destroyed',reset);
   });
+  sensitive('caption:theme',applyWindowCaption);
   sensitive('appearance:get',appearanceState);
   nativeTheme.on('updated',()=>send('appearance:changed',appearanceState()));
   app.on('gpu-info-update',()=>send('appearance:changed',appearanceState()));

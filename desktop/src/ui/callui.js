@@ -5,6 +5,7 @@ import { pickScreen } from './dialogs.js';
 import { dlog } from './diag.js';
 import { fmtWhen } from './later.js';
 import { callVideoTransform } from './video-orientation.js';
+import { captionInset } from './caption-style.js';
 
 let overlay = null, incoming = null, timer = null, popEl = null;
 const els = {};
@@ -144,9 +145,10 @@ function cmenu(doc, x, y, items) {
   }
   doc.body.append(m);
   const W = doc.defaultView.innerWidth, H = doc.defaultView.innerHeight;
-  m.style.maxHeight = (H - 8) + 'px';
+  const menuTop=captionInset(doc)+4;
+  m.style.maxHeight = Math.max(32,H-menuTop-4) + 'px';
   const mw = m.offsetWidth, mh = m.offsetHeight;
-  m.style.left = Math.max(4, Math.min(x, W - mw - 4)) + 'px'; m.style.top = Math.max(4, Math.min(y, H - mh - 4)) + 'px';
+  m.style.left = Math.max(4, Math.min(x, W - mw - 4)) + 'px'; m.style.top = Math.max(menuTop, Math.min(y, H - mh - 4)) + 'px';
   openMenu = m;
   // нажатие внутри меню (например, ползунок) его не закрывает и не расходует обработчик; устаревший обработчик чужое меню не трогает
   const off = (e) => { if (openMenu !== m) { doc.removeEventListener('mousedown', off, true); return; } if (!m.contains(e.target)) { closeMenu(); doc.removeEventListener('mousedown', off, true); } };
@@ -388,7 +390,7 @@ function toggleMore() {
   moreBox = h('div', { class: 'moremenu' }, els.menuItems);
   overlay.append(moreBox);
   // меню растёт вверх от кнопки; в низком окне ограничиваем высоту и прокручиваем, по ширине держим внутри окна
-  moreBox.style.maxHeight = Math.max(120, r.top - 18) + 'px';
+  moreBox.style.maxHeight = Math.max(32,r.top-captionInset()-18) + 'px';
   moreBox.style.left = Math.max(8, Math.min(r.left, innerWidth - moreBox.offsetWidth - 8)) + 'px';
   moreBox.style.bottom = (innerHeight - r.top + 10) + 'px';
   const off = (e) => { if (!moreBox || moreBox.contains(e.target) || els.more.contains(e.target)) return; closeMore(); document.removeEventListener('mousedown', off, true); };

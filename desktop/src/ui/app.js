@@ -1,5 +1,6 @@
 import './stt.js';
 import './diag.js';
+import { captionInset } from './caption-style.js';
 import { mediaPicker } from './media-picker.js';
 import { klipySession, klipyCard, disposeKlipySession } from './klipy-ui.js';
 import { parseReference } from '../core/klipy.js';
@@ -324,10 +325,11 @@ function menu(e, items) {
     : h('button', { class: ((cls || '') + (icon ? ' wi' : '')).trim(), onclick: () => { close(); fn(); } }, ...(icon ? [ico(icon), h('span', null, l)] : [l]))));
   document.body.append(m);
   // размер без учёта анимации появления (scale), иначе меню у края окна выступало за него; длинное меню прокручивается
-  m.style.maxHeight = (innerHeight - 16) + 'px';
+  const menuTop=captionInset()+8;
+  m.style.maxHeight = Math.max(32,innerHeight - menuTop - 8) + 'px';
   const w = m.offsetWidth, hh = m.offsetHeight;
   const y0 = e.above ? e.clientY - hh : e.clientY; // above: меню растёт вверх от кнопки и не закрывает её
-  m.style.left = Math.max(8, Math.min(e.clientX, innerWidth - w - 8)) + 'px'; m.style.top = Math.max(8, Math.min(y0, innerHeight - hh - 8)) + 'px';
+  m.style.left = Math.max(8, Math.min(e.clientX, innerWidth - w - 8)) + 'px'; m.style.top = Math.max(menuTop, Math.min(y0, innerHeight - hh - 8)) + 'px';
   setTimeout(() => { document.addEventListener('mousedown', onDown, true); document.addEventListener('keydown', onKey, true); addEventListener('blur', close); }, 0);
 }
 
