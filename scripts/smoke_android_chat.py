@@ -514,6 +514,20 @@ def main():
             send = bounds("Отправить")
             tabs = bounds("Стикеры")
             assert send[3] <= tabs[1] and tuple(map(int,re.findall(r"\d+",draft.get("bounds",""))))[3] <= tabs[1]
+            # Compact media dock: centered and clearly narrower than the
+            # screen, with every visible tab retaining at least a 48dp target.
+            density = int(re.findall(r"\d+", shell("wm", "density"))[-1]) / 160.0
+            media_rects = [
+                tuple(map(int, re.findall(r"\d+", find_tab(label).get("bounds", ""))))
+                for label in ("Эмодзи", "GIF", "Стикеры")
+            ]
+            for x1, y1, x2, y2 in media_rects:
+                assert x2 - x1 >= 47 * density and y2 - y1 >= 47 * density, media_rects
+                assert y2 - y1 <= 60 * density, media_rects
+            left, right = min(b[0] for b in media_rects), max(b[2] for b in media_rects)
+            screen_w = int(re.findall(r"(\d+)x\d+", shell("wm", "size"))[-1])
+            assert right - left <= 250 * density, media_rects
+            assert abs((left + right) / 2 - screen_w / 2) <= 8 * density, media_rects
             capture("emoji-draft")
             tap("Отправить")
             find("Прикрепить")
