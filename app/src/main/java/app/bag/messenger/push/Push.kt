@@ -53,7 +53,7 @@ class BagMessagingService : FirebaseMessagingService() {
             if (!app.repo.appInForeground && app.repo.connection.value == ConnState.ONLINE &&
                 app.calls.session.value == null && app.groupCalls.session.value == null) {
                 app.repo.reconnect()
-            } else app.repo.connectIfReady()
+            } else app.repo.onNetworkAvailable(false)
             delay(6000)
             if (app.repo.connection.value != ConnState.ONLINE && !app.repo.appInForeground &&
                 app.repo.state.value.profile != null && app.repo.state.value.settings.notifyMessages) {

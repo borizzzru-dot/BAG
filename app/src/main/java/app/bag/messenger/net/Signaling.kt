@@ -2,6 +2,8 @@ package app.bag.messenger.net
 
 import app.bag.messenger.data.normalizeServerUrl
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -21,15 +23,27 @@ import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 enum class ConnState { OFFLINE, CONNECTING, ONLINE }
+internal enum class FrameSendResult { SENT, RETRY, TOO_LARGE }
 
-// server/server.js accepts frames up to 6 MiB and adds a small authenticated
-// routing envelope before delivery. Older queued frames must still be readable.
-internal const val MAX_SIGNAL_FRAME_CHARS = 6 * 1024 * 1024 + 64 * 1024
+// 5 MiB file -> nested base64/AES-GCM -> ~9.32 MB JSON envelope.
+// The server's hard frame limit is 10 MiB, with a bounded routing envelope.
+internal const val LEGACY_SERVER_FRAME_BYTES = 6 * 1024 * 1024
+internal const val MAX_SERVER_FRAME_BYTES = 10 * 1024 * 1024
+internal const val MAX_SIGNAL_FRAME_CHARS = MAX_SERVER_FRAME_BYTES + 64 * 1024
 internal fun fitsSignalFrame(text: String): Boolean = text.length <= MAX_SIGNAL_FRAME_CHARS
+private fun wireBytes(text: String): Int =
+    if (text.all { it.code < 128 }) text.length else text.toByteArray(Charsets.UTF_8).size
+internal fun fitsOutgoingFrame(text: String, limit: Int): Boolean =
+    text.length <= limit && wireBytes(text) <= limit
+internal fun negotiatedFrameLimit(advertised: Int): Int =
+    if (advertised in 1024..MAX_SERVER_FRAME_BYTES) advertised else LEGACY_SERVER_FRAME_BYTES
+// OkHttp's outgoing buffer is 16 MiB. Never overflow it (which closes the
+// socket), especially when two encrypted files are queued back-to-back.
+private const val SAFE_SOCKET_BUFFER = 14L * 1024 * 1024
 
 class Signaling(private val scope: CoroutineScope) {
     private val client = OkHttpClient.Builder()
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(35, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
     private val queue = Channel<Pair<Long, JSONObject>>(512)
@@ -41,6 +55,10 @@ class Signaling(private val scope: CoroutineScope) {
     private var reconnectJob: Job? = null
     private var handshakeJob: Job? = null
     @Volatile private var running = false
+    val hasSession: Boolean get() = running
+    @Volatile private var frameLimit = LEGACY_SERVER_FRAME_BYTES
+    val serverFrameLimit: Int get() = frameLimit
+    val hasQueuedFrames: Boolean get() = (socket?.queueSize() ?: 0L) > 0L
     private var url = ""
     private var hello: JSONObject? = null
     private var attempt = 0
@@ -50,12 +68,15 @@ class Signaling(private val scope: CoroutineScope) {
 
     fun start(serverUrl: String, id: String, name: String, token: String, device: String = "", pub: String = "", push: String = "", hideOnline: Boolean = false, storyViews: Boolean = true, storyAudience: String = "public", storyContacts: List<String> = emptyList()) {
         startRaw(serverUrl, JSONObject().put("type", "hello").put("id", id).put("name", name).put("token", token)
-            .put("device", device).put("pub", pub).put("durableAck", true).put("hideOnline", hideOnline).put("storyViews", storyViews).put("storyAudience", storyAudience).put("storyContacts", org.json.JSONArray(storyContacts))
+            .put("device", device).put("pub", pub).put("durableAck", true).put("rxFrameBytes", MAX_SIGNAL_FRAME_CHARS).put("hideOnline", hideOnline).put("storyViews", storyViews).put("storyAudience", storyAudience).put("storyContacts", org.json.JSONArray(storyContacts))
             .apply { if (push.isNotBlank()) put("fcm", push) })
     }
 
     @Synchronized fun startRaw(serverUrl: String, first: JSONObject) {
-        stop()
+        // A transport restart is distinct from a deliberate offline/logout.
+        // Server can temporarily retain its displayed presence over this handover.
+        stopInternal(if (running && first.optString("type") == "hello" && hello?.optString("id") == first.optString("id") &&
+            hello?.optString("token") == first.optString("token") && url == normalizeServerUrl(serverUrl)) 1012 else 1000)
         running = true
         attempt = 0
         lastError = null
@@ -64,25 +85,65 @@ class Signaling(private val scope: CoroutineScope) {
         connect()
     }
 
-    @Synchronized fun stop() {
+    @Synchronized fun stop() = stopInternal(1000)
+
+    private fun stopInternal(code: Int) {
         generation++
         running = false
         reconnectJob?.cancel()
         handshakeJob?.cancel()
-        socket?.close(1000, "bye")
+        socket?.close(code, if (code == 1000) "bye" else "reconnect")
         socket = null
+        frameLimit = LEGACY_SERVER_FRAME_BYTES
         durableAck = false
         _state.value = ConnState.OFFLINE
     }
 
+    // Network callbacks should expedite an existing retry without replacing
+    // a connecting socket or resetting backoff over and over.
+    @Synchronized fun retryPendingConnection() {
+        if (running && socket == null && _state.value == ConnState.OFFLINE) {
+            reconnectJob?.cancel()
+            connect()
+        }
+    }
+
     @Synchronized fun send(obj: JSONObject): Boolean {
-        if (_state.value != ConnState.ONLINE) return false
+        val text = obj.toString()
+        return sendEncoded(text, wireBytes(text))
+    }
+
+    private fun sendEncoded(text: String, bytes: Int): Boolean {
+        if (_state.value != ConnState.ONLINE || bytes > frameLimit) return false
         val ws = socket ?: return false
-        if (ws.send(obj.toString())) return true
+        if (ws.queueSize() + bytes > SAFE_SOCKET_BUFFER) return false
+        if (ws.send(text)) return true
         lastError = "Соединение закрыто, переподключение"
         ws.cancel()
         lost(generation, ws)
         return false
+    }
+
+    /** Wait for socket capacity for a large msg/sync pair, without creating a
+     * second over-limit frame or blocking the UI. A new generation replays it. */
+    internal suspend fun sendAwait(obj: JSONObject): FrameSendResult {
+        val started = generation
+        val (text, bytes) = withContext(Dispatchers.Default) {
+            val encoded = obj.toString()
+            encoded to wireBytes(encoded)
+        }
+        val deadline = android.os.SystemClock.elapsedRealtime() + 180_000L
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            synchronized(this) {
+                if (generation != started || _state.value != ConnState.ONLINE) return FrameSendResult.RETRY
+                if (bytes > frameLimit) return FrameSendResult.TOO_LARGE
+                val ws = socket ?: return FrameSendResult.RETRY
+                if (ws.queueSize() + bytes <= SAFE_SOCKET_BUFFER)
+                    return if (sendEncoded(text, bytes)) FrameSendResult.SENT else FrameSendResult.RETRY
+            }
+            delay(150L)
+        }
+        return FrameSendResult.RETRY
     }
 
     /** Keep the current token in the reconnect greeting, even before ONLINE. */
@@ -138,6 +199,7 @@ class Signaling(private val scope: CoroutineScope) {
                         lastError = null
                         attempt = 0
                         durableAck = msg.optBoolean("durableAck")
+                        frameLimit = negotiatedFrameLimit(msg.optInt("maxFrameBytes"))
                         _state.value = ConnState.ONLINE
                     }
                     emit(g, msg)
@@ -189,6 +251,7 @@ class Signaling(private val scope: CoroutineScope) {
         if (g != generation || ws != socket) return
         handshakeJob?.cancel()
         socket = null
+        frameLimit = LEGACY_SERVER_FRAME_BYTES
         durableAck = false
         _state.value = ConnState.OFFLINE
         emit(g, JSONObject().put("type", "disconnected"))
