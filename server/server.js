@@ -32,7 +32,20 @@ function validPublicKey(pub) {
   } catch (_) { return false; }
 }
 const dict = (obj = {}) => Object.assign(Object.create(null), obj);
-const MAX_FRAME = Number(process.env.MAX_FRAME || 6 * 1024 * 1024); // вложения идут base64 внутри сообщения
+const LEGACY_FRAME = 6 * 1024 * 1024;
+const ROUTING_HEADROOM = 64 * 1024;
+const MAX_SUPPORTED_FRAME = 10 * 1024 * 1024;
+// A 5 MiB file is base64 encoded inside an AES-GCM envelope that is itself
+// base64: approximately 9.32 MB, plus bounded metadata. Keep a hard wire cap.
+const configuredFrame = Number(process.env.MAX_FRAME || MAX_SUPPORTED_FRAME);
+const MAX_FRAME = Number.isSafeInteger(configuredFrame) && configuredFrame >= 1024
+  ? Math.min(configuredFrame, MAX_SUPPORTED_FRAME) : MAX_SUPPORTED_FRAME;
+const deviceFrameLimit = (value) => Number.isSafeInteger(value)
+  ? Math.max(LEGACY_FRAME + ROUTING_HEADROOM, Math.min(value, MAX_SUPPORTED_FRAME + ROUTING_HEADROOM))
+  : LEGACY_FRAME + ROUTING_HEADROOM;
+const receiveFrameLimit = (d) => deviceFrameLimit(d?.rxFrameBytes);
+const compatibleNewFrame = (d, bytes) => bytes <= receiveFrameLimit(d)
+  && (receiveFrameLimit(d) > LEGACY_FRAME + ROUTING_HEADROOM || bytes <= 6_220_000);
 const RELAY_TYPES = new Set([
   'msg', 'ack', 'typing', 'vote', 'sync',
   'call-offer', 'call-sdp', 'call-answer', 'ice', 'call-end', 'call-reject', 'call-taken',
@@ -141,7 +154,9 @@ function saveUsers() {
 const PENDING_FILE = process.env.PENDING_FILE || (USERS_FILE + '.pending');
 const QUEUE_TYPES = new Set(['msg', 'ack', 'vote', 'sync']);
 const QUEUE_MAX_ITEMS = 300;
-const QUEUE_MAX_BYTES = 12 * 1024 * 1024;
+// At least two maximum-sized encrypted attachments can wait per device.
+// Keep the global cap unchanged for small VPS installations.
+const QUEUE_MAX_BYTES = 22 * 1024 * 1024;
 const QUEUE_GLOBAL_MAX = Number(process.env.QUEUE_GLOBAL_MAX) || 128 * 1024 * 1024;
 const QUEUE_TTL_MS = 3 * 24 * 3600 * 1000;
 const qkey = (id, h) => id + '#' + h;
@@ -268,6 +283,9 @@ function flushPending(ws) {
   for (const it of ordered) {
     if (ws.inFlight.size >= inFlightLimit || ws.bufferedAmount > MAX_FRAME) break;
     if (ws.inFlight.has(it.deliveryId) || now - it.ts > queueTtl(it)) continue;
+    // A client may downgrade after the attachment was queued. Retain the
+    // unacknowledged item until it upgrades; never poison its reconnect loop.
+    if (it.bytes + 512 > ws.rxFrameBytes) continue;
     const waitForAck = ws.durableAck && QUEUE_TYPES.has(it.out.type);
     ws.inFlight.set(it.deliveryId, now);
     const out = waitForAck ? { ...it.out, deliveryId: it.deliveryId } : it.out;
@@ -350,14 +368,36 @@ function fanoutAudience(id, oldAllowed) {
     } else if (!hadAccess && maySee) sendStorySnapshot(w, id);
   }
 }
-// «в сети» — если хотя бы одно устройство в сети и не скрыло присутствие
-const visibleOnline = (id) => conns(id).some((w) => !w.hidden);
-function notifyPresence(id) {
-  const set = watchers.get(id);
-  if (!set) return;
+// A short grace interval bridges only unexpected transport loss. It is a
+// display hint, never a substitute for a live socket when delivering messages.
+const presenceGrace = new Map();
+const PRESENCE_GRACE_MS = 4000;
+const actualVisible = (id) => conns(id).some(w => w.readyState === 1 && !w.hidden &&
+  users[id]?.devices.some(d => d.h === w.dev));
+const visibleOnline = (id) => actualVisible(id) || (presenceGrace.get(id) || 0) > Date.now();
+function sendPresence(w, id, force = false) {
   const v = visibleOnline(id);
-  for (const w of set) send(w, { type: 'presence', id, online: v });
+  if (force || w.presenceSent.get(id) !== v) {
+    if (send(w, { type: 'presence', id, online: v })) w.presenceSent.set(id, v);
+  }
 }
+function notifyPresence(id) {
+  for (const w of watchers.get(id) || []) sendPresence(w, id);
+}
+function updatePresence(id, grace = false) {
+  if (actualVisible(id)) presenceGrace.delete(id);
+  else if (grace && (presenceGrace.has(id) || presenceGrace.size < 5000)) presenceGrace.set(id, Date.now() + PRESENCE_GRACE_MS);
+  else presenceGrace.delete(id);
+  notifyPresence(id);
+}
+const presenceSweep = setInterval(() => {
+  const now = Date.now();
+  for (const [id, deadline] of presenceGrace) if (now >= deadline) {
+    presenceGrace.delete(id);
+    notifyPresence(id);
+  }
+}, 250);
+presenceSweep.unref();
 const shortId = (h) => h.slice(0, 12);
 
 const handler = (req, res) => {
@@ -410,9 +450,10 @@ wss.on('connection', (ws, req) => {
     : remote;
   if (wss.clients.size > 5000 || overRate(ipRate, 'conn:' + ws.ip, Date.now(), 300, 60000)) { ws.close(1013, 'rate limit'); return; }
   ws.subs = new Set();
+  ws.presenceSent = new Map();
   ws.inFlight = new Map();
-  ws.alive = true;
-  ws.on('pong', () => { ws.alive = true; });
+  ws.missedPongs = 0;
+  ws.on('pong', () => { ws.missedPongs = 0; });
 
   ws.on('message', (raw) => {
     // Ограничения сообщений на соединение, IP и аккаунт.
@@ -445,22 +486,27 @@ wss.on('connection', (ws, req) => {
       }
       // открытый ключ аккаунта фиксируется первым устройством и дальше не меняется
       if (!rec.pub && m.pub) rec.pub = m.pub;
+      // Only the authenticated device may advertise its receive capability.
+      // Refresh it on every hello, including when the app is downgraded.
+      const rxFrameBytes = deviceFrameLimit(m.rxFrameBytes);
+      rec.devices.find(d => d.h === h).rxFrameBytes = rxFrameBytes;
       const audience = updateAudience(id, m, true);
       saveUsers();
       fanoutAudience(id, audience);
       const devs = online.get(id) || new Map();
       const prev = devs.get(h);
-      if (prev && prev !== ws) { try { prev.close(4000, 'replaced'); } catch (_) {} }
       devs.set(h, ws);
       online.set(id, devs);
+      if (prev && prev !== ws) { try { prev.close(4000, 'replaced'); } catch (_) {} }
       ws.id = id; ws.dev = h;
       ws.hidden = m.hidden === true || m.hideOnline === true;
       ws.storyViews = m.storyViews !== false;
+      ws.rxFrameBytes = rxFrameBytes;
       ws.durableAck = m.durableAck === true;
-      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null, durableAck: ws.durableAck, storyAudience: rec.storyAudience || 'public', storyContacts: rec.storyContacts || [] });
+      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null, durableAck: ws.durableAck, maxFrameBytes: MAX_FRAME, storyAudience: rec.storyAudience || 'public', storyContacts: rec.storyContacts || [] });
       flushPending(ws);
       if (rec.stories) sendStorySnapshot(ws, id); // свои статусы и статистика на всех устройствах
-      notifyPresence(id);
+      updatePresence(id);
       return;
     }
 
@@ -527,14 +573,14 @@ wss.on('connection', (ws, req) => {
       case 'subscribe': {
         const ids = new Set((Array.isArray(m.ids) ? m.ids.slice(0, 1000) : []).map(idOf).filter(Boolean));
         if (m.replace === true) for (const id of ws.subs) if (!ids.has(id)) {
-          watchers.get(id)?.delete(ws); if (!watchers.get(id)?.size) watchers.delete(id); ws.subs.delete(id);
+          watchers.get(id)?.delete(ws); if (!watchers.get(id)?.size) watchers.delete(id); ws.subs.delete(id); ws.presenceSent.delete(id);
         }
         for (const id of ids) {
           if (!ws.subs.has(id) && ws.subs.size >= 1000) break;
           if (!watchers.has(id)) watchers.set(id, new Set());
           watchers.get(id).add(ws);
           ws.subs.add(id);
-          send(ws, { type: 'presence', id, online: visibleOnline(id) });
+          sendPresence(ws, id, true);
           if (users[id] && users[id].pub) send(ws, { type: 'pubkey', id, pub: users[id].pub });
           if (users[id] && users[id].avatar) send(ws, { type: 'avatar', id, data: users[id].avatar });
           sendStorySnapshot(ws, id);
@@ -546,7 +592,7 @@ wss.on('connection', (ws, req) => {
         for (const id of ids) {
           watchers.get(id)?.delete(ws);
           if (!watchers.get(id)?.size) watchers.delete(id);
-          ws.subs.delete(id);
+          ws.subs.delete(id); ws.presenceSent.delete(id);
           send(ws, { type: 'statuses-snapshot', from: id, ids: [] });
         }
         return;
@@ -622,6 +668,7 @@ wss.on('connection', (ws, req) => {
           send(target, { type: 'revoked' });
           try { target.close(4001, 'revoked'); } catch (_) {}
         }
+        updatePresence(ws.id);
         for (const w of conns(ws.id)) if (w !== target) send(w, { type: 'devices-changed' });
         return;
       }
@@ -634,7 +681,11 @@ wss.on('connection', (ws, req) => {
             storyAudienceUpdate: m.storyAudienceUpdate === true, storyContactsUpdate: m.storyContactsUpdate === true });
         }
         if (typeof m.storyViews === 'boolean') ws.storyViews = m.storyViews;
-        notifyPresence(ws.id);
+        // Explicit hide/show takes effect immediately, never held by grace.
+        if (typeof m.hideOnline === 'boolean') {
+          if (ws.hidden || actualVisible(ws.id)) updatePresence(ws.id);
+          else notifyPresence(ws.id);
+        }
         return;
       }
       case 'push-token': {
@@ -752,6 +803,13 @@ wss.on('connection', (ws, req) => {
         const targets = rec.devices.filter((d) => (!self || d.h !== ws.dev) && (!m.toDevice || shortId(d.h) === m.toDevice));
         const isCall = m.type === 'call-offer';
         if (QUEUE_TYPES.has(m.type)) {
+          // Large frames cannot be delivered to an older client. Reject before
+          // enqueue, rather than let that client disconnect on the same frame
+          // repeatedly and strand unrelated messages. Upgrade then retry.
+          const neededBytes = Buffer.byteLength(JSON.stringify(out)) + 512;
+          if (targets.some(d => ws.rxFrameBytes > LEGACY_FRAME + ROUTING_HEADROOM ? !compatibleNewFrame(d, neededBytes) : neededBytes > receiveFrameLimit(d))) {
+            undelivered(ws, m, to, 'recipient-update-required'); return;
+          }
           let result;
           try { result = enqueueMany(targets.map((d) => qkey(to, d.h)), out, ws.dev); }
           catch (e) { console.error('queue persist:', e.code || e.name); undelivered(ws, m, to, 'storage'); return; }
@@ -799,7 +857,7 @@ wss.on('connection', (ws, req) => {
     }
   });
 
-  ws.on('close', () => {
+  ws.on('close', (code) => {
     if (ws.qrLid && qrWaiters.get(ws.qrLid)?.ws === ws) qrWaiters.delete(ws.qrLid);
     for (const id of ws.subs) { const s = watchers.get(id); if (s) { s.delete(ws); if (!s.size) watchers.delete(id); } }
     if (ws.id) {
@@ -809,7 +867,12 @@ wss.on('connection', (ws, req) => {
         if (!devs.size) online.delete(ws.id);
         const dev=users[ws.id]?.devices.find(x=>x.h===ws.dev);
         if ((pending[qkey(ws.id,ws.dev)]||[]).some(it=>it.out.type==='msg')) schedulePendingWake(ws.id,dev,1000);
-        notifyPresence(ws.id);
+        // Explicit logout, privacy changes and device revocation must
+        // not make a device appear online. A replacement socket is already
+        // excluded above by the identity check.
+        const transient = !ws.hidden && ![1000, 1005, 4000, 4001].includes(code)
+          && users[ws.id]?.devices.some(d => d.h === ws.dev);
+        if (ws.hidden) notifyPresence(ws.id); else updatePresence(ws.id, transient);
       }
     }
   });
@@ -834,12 +897,14 @@ const hb = setInterval(() => {
   for (const [key, link] of links) if (link.exp < now) links.delete(key);
   qrSweep();
   for (const ws of wss.clients) {
-    if (!ws.alive || Array.from(ws.inFlight || []).some(([, ts]) => now - ts > 60000)) { ws.terminate(); continue; }
-    ws.alive = false;
+    // Permit a brief network stall without repeatedly terminating a good
+    // connection; large durable frames need longer to be received and saved.
+    if (ws.missedPongs >= 2 || Array.from(ws.inFlight || []).some(([, ts]) => now - ts > 150000)) { ws.terminate(); continue; }
+    ws.missedPongs++;
     try { ws.ping(); } catch (_) {}
   }
-}, 30000);
-wss.on('close', () => { clearInterval(hb); clearInterval(wakeSweep); });
+}, 15000);
+wss.on('close', () => { clearInterval(hb); clearInterval(wakeSweep); clearInterval(presenceSweep); });
 
 if (require.main === module) {
   const HOST = process.env.HOST || '0.0.0.0';

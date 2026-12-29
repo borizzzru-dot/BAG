@@ -17,10 +17,10 @@ class AttachmentStore(private val ctx: Context) {
     private val dir = File(ctx.filesDir, "att").apply { mkdirs() }
 
     companion object {
-        const val MAX_BYTES = 2_000_000L
-        // Legacy/desktop frames already accepted by the server may contain
-        // larger files. Receive them without changing the outgoing file limit.
-        const val MAX_INCOMING_BYTES = 3_500_000L
+        const val MAX_BYTES = 5L * 1024 * 1024
+        const val MAX_INCOMING_BYTES = MAX_BYTES
+        // Gallery photos remain compressed instead of using the document limit.
+        private const val MAX_PHOTO_BYTES = 2_000_000L
 
         fun cleanName(n: String): String =
             n.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").trim().take(60).ifEmpty { "file" }
@@ -81,9 +81,9 @@ class AttachmentStore(private val ctx: Context) {
             val out = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.JPEG, q, out)
             bytes = out.toByteArray(); q -= 10
-        } while (bytes.size > MAX_BYTES && q >= 30)
+        } while (bytes.size > MAX_PHOTO_BYTES && q >= 30)
         bmp.recycle()
-        if (bytes.size > MAX_BYTES) return null
+        if (bytes.size > MAX_PHOTO_BYTES) return null
         val f = fileFor(msgId, "photo.jpg")
         writeAtomic(f, bytes)
         Attachment("photo", "photo.jpg", "image/jpeg", bytes.size.toLong(), f.path)

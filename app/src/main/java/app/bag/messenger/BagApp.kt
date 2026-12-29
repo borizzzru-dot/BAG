@@ -3,8 +3,9 @@ package app.bag.messenger
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
-import app.bag.messenger.net.ConnState
 import app.bag.messenger.net.ConnectionService
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -37,7 +38,7 @@ class BagApp : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 repo.appInForeground = true
-                repo.connectIfReady()
+                repo.onNetworkAvailable(false)
                 calls.onForeground()
                 groupCalls.onForeground()
             }
@@ -59,16 +60,24 @@ class BagApp : Application() {
         runCatching {
             val cm = getSystemService(ConnectivityManager::class.java)
             var last: Network? = null
+            var pending: Job? = null
+            var changedSinceRefresh = false
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     val changed = last != null && last != network
                     last = network
+                    // Default-network callbacks may come in a burst during
+                    // Wi-Fi/cellular handover. Coalesce on the main scope.
                     scope.launch {
-                        val wanted = repo.appInForeground || repo.state.value.settings.keepAlive
-                        if (!wanted) return@launch
-                        val st = repo.connection.value
-                        if (st == ConnState.OFFLINE) repo.connectIfReady()
-                        else if (changed) repo.reconnect()
+                        changedSinceRefresh = changedSinceRefresh || changed
+                        pending?.cancel()
+                        pending = scope.launch {
+                            delay(1200L)
+                            val shouldReconnect = changedSinceRefresh
+                            changedSinceRefresh = false
+                            val wanted = repo.appInForeground || repo.state.value.settings.keepAlive
+                            if (wanted) repo.onNetworkAvailable(shouldReconnect)
+                        }
                     }
                 }
             })
