@@ -15,6 +15,15 @@ export function onUiDocumentClose(doc,fn){
 function closeDocumentUi(doc){
   for(const fn of [...(cleanup.get(doc)||[])]){try{fn();}catch(e){console.error(e);}}cleanup.delete(doc);
 }
+// Intersection observers belong to a specific document. Rebind lazily when
+// nodes are first inserted, and explicitly when the live chat moves.
+export function observeOwnerIntersection(node,callback,options,fallback=()=>{}){
+  let observer=null,closed=false;
+  function bind(){if(closed)return;observer?.disconnect();observer=null;const W=node.ownerDocument.defaultView;if(!W?.IntersectionObserver){fallback();return;}observer=new W.IntersectionObserver(callback,options);observer.observe(node);}
+  node.addEventListener('bag-owner-document',bind);queueMicrotask(bind);
+  return ()=>{closed=true;observer?.disconnect();node.removeEventListener('bag-owner-document',bind);};
+}
+function signalOwnerDocument(node){node.dispatchEvent(new Event('bag-owner-document'));for(const n of node.querySelectorAll('[data-media-bound],[data-klipy-host]'))n.dispatchEvent(new Event('bag-owner-document'));}
 function syncTheme(doc){
   const src=document.documentElement,dst=doc.documentElement;
   for(const a of ['theme','skin','fx','glassMode','glassQuality','glassDepth']){if(src.dataset[a]!=null)dst.dataset[a]=src.dataset[a];else delete dst.dataset[a];}
@@ -34,7 +43,7 @@ export function createDetachedChat({native,node,title,onRedock,onFocus,onKey,bef
   function move(target){
     const scroll=node.querySelector('.msgs'),position=scroll?.scrollTop;
     const ta=node.querySelector('textarea'),selection=ta?[ta.selectionStart,ta.selectionEnd,ta.selectionDirection]:null;
-    target(node);
+    target(node);signalOwnerDocument(node);
     if(scroll&&position!=null)scroll.scrollTop=position;
     if(ta&&selection)ta.setSelectionRange(...selection);
   }

@@ -419,7 +419,8 @@ function renderChatPane() {
   chatUi = { pinBar, selectionBar, selected: new Set(), sbar, sinp, ssel, scount, q: '', filter: 'all', hits: [], idx: -1, hdr, msgs, ta, replyBar, comp, micB, stick: true, els: new Map(), peer, sendB };
   let resize=null;
   const fit=()=>{el.style.setProperty('--top',topStack.offsetHeight+12+'px');el.style.setProperty('--bot',botStack.offsetHeight+12+'px');if(chatUi?.msgs===msgs&&chatUi.stick)msgs.scrollTop=msgs.scrollHeight;};
-  if(window.ResizeObserver){resize=new ResizeObserver(fit);resize.observe(topStack);resize.observe(botStack);fit();}
+  const bindResize=()=>{resize?.disconnect();const W=el.ownerDocument.defaultView;if(W?.ResizeObserver){resize=new W.ResizeObserver(fit);resize.observe(topStack);resize.observe(botStack);}fit();};
+  bindResize();el.addEventListener('bag-owner-document',bindResize,opts);
   chatUi.saveDraft=()=>{clearTimeout(draftT);saveDraft();};
   chatUi.cleanup=()=>{clearTimeout(draftT);listeners.abort();resize?.disconnect();};
   function drawReply() { clear(replyBar); if (editing) { replyBar.style.display = 'flex'; replyBar.append(h('div', { class: 'rb-t' }, ico('edit'), h('span', null, 'Редактирование')), h('button', { class: 'ibtn', title: 'Отменить редактирование (Esc)', onclick: () => { editing = null; ta.value = ''; autosize(); drawReply(); } }, ico('x'))); ta.focus(); return; } if (!reply) { replyBar.style.display = 'none'; return; } replyBar.style.display = 'flex'; replyBar.append(h('div', null, 'Ответ: ' + reply), h('button', { class: 'ibtn', title: 'Отменить ответ (Esc)', onclick: () => { reply = null; drawReply(); } }, ico('x'))); ta.focus(); }

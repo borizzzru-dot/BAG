@@ -1,4 +1,4 @@
-import { uiDocument,uiDocuments,onUiDocumentClose } from './detached-chat.js';
+import { uiDocument,uiDocuments,onUiDocumentClose,observeOwnerIntersection } from './detached-chat.js';
 import { h, clear, fmtSize } from './util.js';
 import { ctx, toast } from './ctx.js';
 import { inspectMediaBlob, declaredMediaKind, localGallery, safeMediaName, MEDIA_LIMIT } from '../core/media-policy.js';
@@ -27,7 +27,7 @@ export function suspendDesktopMedia(){
 export function yieldDesktopMedia() {
   stopInlinePreview();
   uiDocuments().flatMap(doc=>[...doc.querySelectorAll('.bag-media-viewer video,.bag-media-stage video')]).forEach(v=>{v.muted=true;v.pause();});
-  if(active?.kind==='camera'||(active?.kind==='viewer'&&ctx.calls?.busy&&!ctx.callChat)) active.close('call');
+  if(active?.kind==='camera'||(active?.kind==='viewer'&&ctx.calls?.busy&&!ctx.callChat&&active.overlay.ownerDocument===document)) active.close('call');
 }
 export function openMediaOverlay(kind, title, body, {canClose=()=>true,onClose=()=>{},onKey=()=>{},className=''}={}) {
   if(active&&!active.close('replace')) return null;
@@ -228,7 +228,7 @@ export function openMediaViewer(peer,selectedId) {
     const up=e=>{if(!drag)return;let dx=e.clientX-drag.x;const moved=drag.moved;drag=null;if(zoom===1&&Math.abs(dx)>70)navigate(dx<0?1:-1);else if(!moved)toggleChrome();};
     stage.addEventListener('wheel',wheel,{passive:false});pic.addEventListener('pointerdown',down);pic.addEventListener('pointermove',move);pic.addEventListener('pointerup',up);
     pic.addEventListener('pointercancel',()=>{drag=null;});
-    const resize=new ResizeObserver(applyTransform);resize.observe(stage);
+    const resize=new stage.ownerDocument.defaultView.ResizeObserver(applyTransform);resize.observe(stage);
     cleanPage=()=>{resize.disconnect();stage.removeEventListener('wheel',wheel);pic=null;};
   }
   function updateVideo(){
@@ -299,7 +299,7 @@ export function renderMediaBubble(peer,m) {
   const a=m.att, kind=declaredMediaKind(a);
   const sticker=/^bag-sticker_/.test(a.name||''), emoji=/^bag-emoji_/.test(a.name||'');
   const box=h('div',{class:'bag-media-bubble'+(a.kind==='vnote'?' round':'')+(sticker?' sticker':emoji?' emoji':''),dataset:{mediaBound:'1'}});
-  let url=null, v=null, timer=null, observer=null, disposed=false;
+  let url=null, v=null, timer=null, offIntersection=()=>{}, disposed=false;
   const thumb=h('button',{class:'bag-media-thumb',type:'button',title:kind==='video'?'Открыть видео':'Открыть фото',
     'aria-label':(sticker?'Стикер: ':emoji?'Авторский эмодзи: ':kind==='video'?'Открыть видео: ':'Открыть фото: ')+(a.name||''),onclick:()=>openMediaViewer(peer,m.id)});
   const meta=h('span',{class:'bag-media-meta'},kind==='video'?'▶ Видео':'Фото');
@@ -339,14 +339,9 @@ export function renderMediaBubble(peer,m) {
       }
     }catch{if(!disposed)meta.textContent='Файл недоступен';}
   }
-  if('IntersectionObserver' in window){
-    observer=new IntersectionObserver(entries=>{
-      for(const e of entries)if(e.isIntersecting){load();}else if(v&&hoverPreview===v)stopInlinePreview();
-    },{root:null,threshold:[0,.75]});
-    observer.observe(box);
-  }else load();
+  offIntersection=observeOwnerIntersection(box,entries=>{for(const e of entries)if(e.isIntersecting)load();else if(v&&hoverPreview===v)stopInlinePreview();},{root:null,threshold:[0,.75]},load);
   registerMediaCleanup(box,()=>{
-    disposed=true;observer?.disconnect();clearTimeout(timer);
+    disposed=true;offIntersection();clearTimeout(timer);
     if(v){if(hoverPreview===v)stopInlinePreview();stopVideo(v);}
     if(url)URL.revokeObjectURL(url);url=null;
   });
@@ -381,15 +376,14 @@ export function bindAudioAttachment(audio,peer,m){
     if(url)URL.revokeObjectURL(url);url=null;
   };
   registerMediaCleanup(audio,cleanup);
-  let observer=null,started=false;
-  const load=()=>{if(started||disposed)return;started=true;observer?.disconnect();
+  let offIntersection=()=>{},started=false;
+  const load=()=>{if(started||disposed)return;started=true;offIntersection();
     readLocalAttachment(peer,m.id).then(blob=>{
       if(disposed||!blob)return;
       url=URL.createObjectURL(blob);audio.src=url;
     }).catch(()=>{});
   };
-  if('IntersectionObserver' in window){observer=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting))load();});observer.observe(audio);}
-  else load();
-  registerMediaCleanup(audio,()=>{observer?.disconnect();cleanup();});
+  offIntersection=observeOwnerIntersection(audio,es=>{if(es.some(e=>e.isIntersecting))load();},undefined,load);
+  registerMediaCleanup(audio,()=>{offIntersection();cleanup();});
   return audio;
 }

@@ -9,10 +9,12 @@ function socialDialog(title,body,onClose=()=>{}) {
   // Native modal dialog: keyboard trap, Escape and inert background are provided by Chromium.
   const doc=uiDocument(),previous=doc.activeElement, heading=h('h2',{id:'social-title-'+crypto.randomUUID()},title);
   const el=h('dialog',{class:'social-dialog','aria-labelledby':heading.id});
-  const close=()=>{if(el.open)el.close();};
+  let finished=false;
+  const finish=()=>{if(finished)return;finished=true;off();onClose();el.remove();if(previous?.isConnected)previous.focus();};
+  const close=()=>{if(el.open)el.close();finish();};
   el.append(h('div',{class:'social-title'},heading,btn('Закрыть',close)),body);
   const off=onUiDocumentClose(doc,close);
-  el.addEventListener('close',()=>{off();onClose();el.remove();if(previous?.isConnected)previous.focus();},{once:true});
+  el.addEventListener('close',finish,{once:true});
   doc.body.append(el);el.showModal();return {el,close};
 }
 function ask(title,message){return new Promise(resolve=>{let chosen=false;const body=h('div',{class:'social-body'},h('p',null,message));const dlg=socialDialog(title,body,()=>resolve(chosen));body.append(h('div',{class:'story-controls'},btn('Отмена',dlg.close),btn('Подтвердить',()=>{chosen=true;dlg.close();},'primary')));});}
