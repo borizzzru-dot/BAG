@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        phase: [garden, glass]
+        phase: [garden, glass, features]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
