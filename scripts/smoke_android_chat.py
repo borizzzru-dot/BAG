@@ -1041,6 +1041,50 @@ def main():
             assert max(b[3] for b in quick)-min(b[3] for b in quick)<=5, quick
             assert all(quick[i][2]<=quick[i+1][0] for i in range(2)), quick
             capture("glass-contact-profile-actions")
+            # Tap the full displayed peer ID, then paste in the real chat
+            # composer. This checks the clipboard value rather than a toast.
+            tap("@smoke_peer")
+            tap("Написать")
+            attach=bounds("Прикрепить")
+            emoji=bounds("Эмодзи")
+            x,y=(emoji[2]+attach[0])//2,(attach[1]+attach[3])//2
+            shell("input","tap",str(x),str(y))
+            def copied_peer_in_draft(timeout):
+                deadline=time.monotonic()+timeout
+                while time.monotonic()<deadline:
+                    try:
+                        for n in nodes():
+                            if ("EditText" in n.get("class","") or n.get("editable")=="true") and n.get("text")=="@smoke_peer":
+                                return True
+                    except (subprocess.CalledProcessError, ET.ParseError):
+                        pass
+                    time.sleep(.25)
+                return False
+            try:
+                shell("input","keycombination","113","50")  # Ctrl+V
+            except subprocess.CalledProcessError:
+                pass
+            if not copied_peer_in_draft(4):
+                # Fallback for a device where the hardware shortcut is not
+                # handled by the Compose IME: use the actual system Paste menu.
+                attach=bounds("Прикрепить")
+                emoji=bounds("Эмодзи")
+                x,y=(emoji[2]+attach[0])//2,(attach[1]+attach[3])//2
+                shell("input","swipe",str(x),str(y),str(x),str(y),"700")
+                try:
+                    find("Paste",timeout=4)
+                    tap("Paste")
+                except AssertionError:
+                    tap("Вставить")
+                assert copied_peer_in_draft(8), "Peer ID was not copied verbatim to the clipboard"
+            capture("glass-contact-peer-id-pasted")
+            # Keep the synthetic draft unsent and remove it before continuing.
+            shell("input","keyevent","123")  # MOVE_END
+            shell("input","keyevent",*(["67"]*len("@smoke_peer")))
+            assert not any(n.get("text","").strip() not in ("", "Сообщение") for n in nodes()
+                           if "EditText" in n.get("class","") or n.get("editable")=="true"), "Synthetic clipboard test draft did not clear"
+            tap("Назад")
+            find("@smoke_peer")
             back()
             find("Пригласить друзей")
             tap("Профиль")
