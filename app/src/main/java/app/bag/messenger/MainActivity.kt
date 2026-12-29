@@ -129,18 +129,20 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 26) runCatching { setPictureInPictureParams(pipParams(videoCall)) }
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                if (event.repeatCount == 0) swallowedVolumeDown = (application as BagApp).silenceIncomingCall()
-                if (swallowedVolumeDown) return true
-            }
-            if (event.action == KeyEvent.ACTION_UP && swallowedVolumeDown) {
-                swallowedVolumeDown = false
-                return true
-            }
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.repeatCount == 0) swallowedVolumeDown = (application as BagApp).silenceIncomingCall()
+            if (swallowedVolumeDown) return true
         }
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && swallowedVolumeDown) {
+            swallowedVolumeDown = false
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onStop() {
