@@ -81,7 +81,7 @@ async function main(){
   assert.equal((await req(a,'large-finish',{to})).done,true);
   a.j({type:'msg',to,id,enc:manifest,largeFile:true});
   await a.next(is('accepted',{id}));
-  let q=JSON.parse(fs.readFileSync(pending,'utf8'));
+  let q=require('./pending-queue').readQueueSnapshot(pending);
   assert(JSON.stringify(q).length<50000,'only tiny manifest is queued');
   const item=Object.values(q).flat().find(it=>it.out.id===id);
   assert.equal(item.out.enc,manifest);

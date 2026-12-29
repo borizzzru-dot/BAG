@@ -18,7 +18,7 @@ import { FILTERS, searchChat, searchAll, snippet, parseDay, splitHits } from './
 
 const native = ctx.native;
 const root = $('#root');
-const DEFAULT_SERVER = 'wss://bag.al29bag.site:8443';
+const DEFAULT_SERVER = 'wss://bag.al29bag.site';
 let ui = {};                       // ссылки на живые элементы основного экрана
 let renderQ = 0;
 const mediaUrls = new Map();       // id сообщения → object URL
@@ -140,6 +140,12 @@ function startMain(st) {
   ctx.calls = new CallManager(client, () => ctx.prefs);
   ctx.group = new GroupCall(client, () => ctx.prefs, ctx.calls);
   ctx.calls.groupBusy = () => ctx.group.active;
+  // Chat attachment playback yields to calls; never change the Windows mixer,
+  // endpoint volume, global communications settings or OS telephony.
+  const yieldChatMedia=()=>{ if(ctx.calls.busy) for(const media of document.querySelectorAll('.msgs audio,.msgs video')) { if(media.tagName==='VIDEO') media.muted=true; else media.pause(); } };
+  ctx.calls.on('session',yieldChatMedia); ctx.group.on('state',yieldChatMedia);
+  root.addEventListener('play', e=>{ if(ctx.calls.busy && e.target?.matches?.('.msgs audio,.msgs video')) { if(e.target.tagName==='VIDEO') e.target.muted=true; else e.target.pause(); toast('Звук медиа доступен после звонка'); } },true);
+  root.addEventListener('volumechange',e=>{ if(ctx.calls.busy && e.target?.matches?.('.msgs video') && !e.target.muted) e.target.muted=true; },true);
   window.addEventListener('beforeunload', () => client.flush());
   native.onFlush?.(async () => { client.flush(); await saving; });
   client.flush();                      // свежий аккаунт сразу записывается на диск, не дожидаясь первого изменения

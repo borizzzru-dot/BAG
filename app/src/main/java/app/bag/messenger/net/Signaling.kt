@@ -1,6 +1,7 @@
 package app.bag.messenger.net
 
 import app.bag.messenger.data.normalizeServerUrl
+import app.bag.messenger.data.sameServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,6 +61,9 @@ class Signaling(private val scope: CoroutineScope) {
     val serverFrameLimit: Int get() = frameLimit
     val hasQueuedFrames: Boolean get() = (socket?.queueSize() ?: 0L) > 0L
     private var url = ""
+    private var endpoints = SignalEndpointPlan("")
+    private var greetingSent = false
+    private var handshakeAnswered = false
     private var hello: JSONObject? = null
     private var attempt = 0
     @Volatile var lastError: String? = null
@@ -80,11 +84,12 @@ class Signaling(private val scope: CoroutineScope) {
         // A transport restart is distinct from a deliberate offline/logout.
         // Server can temporarily retain its displayed presence over this handover.
         stopInternal(if (running && first.optString("type") == "hello" && hello?.optString("id") == first.optString("id") &&
-            hello?.optString("token") == first.optString("token") && url == normalizeServerUrl(serverUrl)) 1012 else 1000)
+            hello?.optString("token") == first.optString("token") && sameServer(url, serverUrl)) 1012 else 1000)
         running = true
         attempt = 0
         lastError = null
         url = normalizeServerUrl(serverUrl)
+        endpoints = SignalEndpointPlan(url)
         hello = JSONObject(first.toString())
         connect()
     }
@@ -110,6 +115,7 @@ class Signaling(private val scope: CoroutineScope) {
     @Synchronized fun retryPendingConnection() {
         if (running && socket == null && _state.value == ConnState.OFFLINE) {
             reconnectJob?.cancel()
+            endpoints.beginRetryCycle()
             connect()
         }
     }
@@ -168,14 +174,16 @@ class Signaling(private val scope: CoroutineScope) {
     }
 
     @Synchronized private fun connect() {
-        if (!running) return
+        if (!running || socket != null || hello == null) return
         val g = ++generation
-        if (hello == null) return
         handshakeJob?.cancel()
+        greetingSent = false
+        handshakeAnswered = false
         _state.value = ConnState.CONNECTING
         val request = try {
-            require(url.startsWith("wss://"))
-            Request.Builder().url(url).build()
+            val endpoint = endpoints.current
+            require(endpoint.startsWith("wss://"))
+            Request.Builder().url(endpoint).build()
         } catch (e: IllegalArgumentException) {
             _state.value = ConnState.OFFLINE
             emit(g, JSONObject().put("type", "error").put("code", "bad-url"))
@@ -185,7 +193,8 @@ class Signaling(private val scope: CoroutineScope) {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 synchronized(this@Signaling) {
                     if (g != generation || webSocket != socket) { webSocket.close(1000, "stale"); return }
-                    if (webSocket.send(hello?.toString().orEmpty()) != true) webSocket.cancel()
+                    greetingSent = webSocket.send(hello?.toString().orEmpty())
+                    if (!greetingSent) webSocket.cancel()
                 }
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -200,8 +209,11 @@ class Signaling(private val scope: CoroutineScope) {
                 val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
                 synchronized(this@Signaling) {
                     if (g != generation || webSocket != socket) return
-                    if (msg.optString("type") in setOf("hello-ok", "link-ok", "link-fail")) handshakeJob?.cancel()
-                    if (msg.optString("type") == "hello-ok") {
+                    val type = msg.optString("type")
+                    if (type in setOf("hello-ok", "link-ok", "link-fail", "error")) handshakeAnswered = true
+                    if (type in setOf("hello-ok", "link-ok", "link-fail")) handshakeJob?.cancel()
+                    if (type == "hello-ok") {
+                        endpoints.beginRetryCycle()
                         lastError = null
                         attempt = 0
                         durableAck = msg.optBoolean("durableAck")
@@ -238,24 +250,25 @@ class Signaling(private val scope: CoroutineScope) {
                 synchronized(this@Signaling) {
                     if (g != generation || webSocket != socket) return
                     lastError = response?.let { "HTTP ${it.code}" } ?: (t.message ?: t.javaClass.simpleName)
-                    lost(g, webSocket)
+                    lost(g, webSocket, allowsSignalAlternate(t, response?.code))
                 }
             }
         })
+        val attemptTimeout = endpoints.attemptTimeoutMs
         handshakeJob = scope.launch {
-            delay(15_000)
+            delay(attemptTimeout)
             synchronized(this@Signaling) {
                 if (g == generation && _state.value == ConnState.CONNECTING) {
                     val ws = socket ?: return@synchronized
                     lastError = "Тайм-аут подтверждения соединения"
                     ws.cancel()
-                    lost(g, ws)
+                    lost(g, ws, transportFailure = true)
                 }
             }
         }
     }
 
-    @Synchronized private fun lost(g: Long, ws: WebSocket) {
+    @Synchronized private fun lost(g: Long, ws: WebSocket, transportFailure: Boolean = false) {
         if (g != generation || ws != socket) return
         handshakeJob?.cancel()
         socket = null
@@ -263,15 +276,41 @@ class Signaling(private val scope: CoroutineScope) {
         durableAck = false
         deferredFiles = false
         chunkedFiles = false
+        // During an initial managed-endpoint probe, keep the registration/link
+        // waiter alive until the alternate fails. An established connection
+        // always emits disconnected; a one-shot raw link join is never replayed
+        // once its greeting has been queued.
+        if (running && endpoints.tryAlternateBeforeConfirmation(
+                connecting = _state.value == ConnState.CONNECTING,
+                greetingSent = greetingSent,
+                repeatableGreeting = hello?.optString("type") == "hello",
+                answered = handshakeAnswered,
+                transportFailure = transportFailure)) {
+            reconnectJob?.cancel()
+            ws.cancel()
+            connect()
+            return
+        }
         _state.value = ConnState.OFFLINE
         emit(g, JSONObject().put("type", "disconnected"))
         if (!running) return
+        // A link join can consume its single-use code. Let its caller retry
+        // deliberately after an ambiguous response, not the persistent loop.
+        if (hello?.optString("type") != "hello") {
+            running = false
+            return
+        }
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             val wait = minOf(30_000L, 1_000L shl minOf(attempt, 5))
             attempt++
             delay(wait + Random.nextLong(0, 351))
-            synchronized(this@Signaling) { if (g == generation && running) connect() }
+            synchronized(this@Signaling) {
+                if (g == generation && running && socket == null) {
+                    endpoints.beginRetryCycle()
+                    connect()
+                }
+            }
         }
     }
 }

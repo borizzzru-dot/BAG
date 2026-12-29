@@ -13,7 +13,7 @@ const CHUNK = 256 * 1024;
 const OVERHEAD = 28; // random 96-bit nonce and 128-bit AES-GCM tag
 const MIN = 5 * 1024 * 1024 + 1;
 const MAX = 100 * 1024 * 1024;
-const TTL = 7 * 24 * 3600 * 1000;
+const TTL = 14 * 24 * 3600 * 1000;
 const PARTIAL_TTL = 2 * 3600 * 1000;
 const GLOBAL = 1024 * 1024 * 1024;
 const PARTY = 256 * 1024 * 1024;
@@ -166,6 +166,14 @@ class LargeFiles {
   manifest(from,to,id) {
     const m=this.read(this.key(from,to,id));
     return m?.done&&this.now()-m.updated<=TTL?m.manifest:null;
+  }
+  /** Bind a completed immutable transfer to a fresh queue lease. No new
+   * content or recipient permission is granted by the renewal. */
+  retainManifest(from,to,id) {
+    const key=this.key(from,to,id), m=this.read(key), {meta}=this.paths(key);
+    if(!m?.done||this.now()-m.updated>TTL)return null;
+    atomicMetadata(this.dir,meta,{...m,updated:this.now()});
+    return m.manifest;
   }
   get(from,to,id,index) {
     const key=this.key(from,to,id),m=this.read(key),{data}=this.paths(key);

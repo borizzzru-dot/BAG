@@ -64,6 +64,11 @@ internal object KlipyProtocol {
     const val PAGE_SIZE = 16
     const val MAX_GIF = 8 * 1024 * 1024
     const val MAX_THUMB = 512 * 1024
+    // Category cover images are distinct from search thumbnails; CDN covers
+    // can be larger or encoded differently from the filename extension.
+    const val MAX_CATEGORY_IMAGE = 2 * 1024 * 1024
+    const val MAX_CATEGORY_DIMENSION = 2048
+    val categoryImageMimeTypes = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
     const val MAX_JSON = 512 * 1024
     private val mediaHosts = setOf("static.klipy.com","static1.klipy.com","static2.klipy.com")
     fun key(s: String) = s.matches(Regex("[A-Za-z0-9_-]{8,200}"))
@@ -276,15 +281,10 @@ internal class KlipyClient(private val http: OkHttpClient = OkHttpClient.Builder
     }
     suspend fun categoryMedia(raw: String, format: String): ByteArray {
         require(KlipyProtocol.categoryImageFormat(raw) == format)
-        val type = when (format) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "png" -> "image/png"
-            "gif" -> "image/gif"
-            "webp" -> "image/webp"
-            else -> error("Unsupported category artwork")
-        }
         val request = Request.Builder().url(raw).header("Cache-Control", "no-store").build()
-        return bytes(request, KlipyProtocol.MAX_THUMB, setOf(type))
+        // Do not rewrite the provider URL; accept only known image content types
+        // and validate the actual decoded image header in the category renderer.
+        return bytes(request, KlipyProtocol.MAX_CATEGORY_IMAGE, KlipyProtocol.categoryImageMimeTypes)
     }
 }
 internal class KlipyLimited: IOException("Лимит запросов KLIPY")

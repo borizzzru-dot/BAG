@@ -128,6 +128,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.platform.testTag
+import app.bag.messenger.ui.common.mainNavigationBarHeight
+import app.bag.messenger.ui.theme.mainNavigationChromeHeight
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -818,19 +825,45 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                             Button({ finishVoice(false) }) { Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Отправить") }
                         }
                     }
-                } else Row(
-                    Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
+                } else BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    val navHeight = mainNavigationBarHeight(mainNavigationChromeHeight().value).dp
+                    val chrome = chatComposerMetrics(maxWidth.value, navHeight.value, LocalDensity.current.fontScale)
+                    val actionDiameter = chrome.actionDp.dp
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(chrome.gapDp.dp),
+                    ) {
                     Surface(
                         shape = RoundedCornerShape(34.dp),
                         color = if (glassOn) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .98f),
                         shadowElevation = if (glassOn) 0.dp else 4.dp,
-                        modifier = Modifier.weight(1f).then(if (glassOn) Modifier.glassPanel(RoundedCornerShape(34.dp)) else Modifier),
+                        modifier = Modifier.weight(1f).testTag("bag-chat-input-panel")
+                            .semantics { testTagsAsResourceId = true; contentDescription = "Панель ввода сообщения" }
+                            .then(if (glassOn) Modifier.glassPanel(RoundedCornerShape(34.dp)) else Modifier),
                     ) {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (recMode == null) IconButton(::showMedia, Modifier.size(48.dp)) {
-                                Icon(Icons.Outlined.SentimentSatisfied, "Эмодзи", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.fillMaxWidth().heightIn(min = chrome.heightDp.dp).padding(horizontal = chrome.panelPaddingDp.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (recMode == null && chrome.compactTools) {
+                                // A tiny split-screen still needs actual typing space,
+                                // so keep the same tools in an explicit, accessible menu.
+                                var toolsOpen by remember { mutableStateOf(false) }
+                                Box {
+                                    IconButton({ toolsOpen = true }, Modifier.size(48.dp)) {
+                                        Icon(Icons.Default.MoreVert, "Действия сообщения", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    DropdownMenu(toolsOpen, { toolsOpen = false }) {
+                                        DropdownMenuItem({ Text("Эмодзи") }, { toolsOpen = false; showMedia() },
+                                            leadingIcon = { Icon(Icons.Outlined.SentimentSatisfied, null) })
+                                        DropdownMenuItem({ Text("Прикрепить") }, { toolsOpen = false; showAttachments() },
+                                            leadingIcon = { Icon(Icons.Outlined.AttachFile, null) })
+                                        if (recordVideo && text.isBlank()) DropdownMenuItem(
+                                            { Text("Записать видеокружок без удержания") },
+                                            { toolsOpen = false; startRoundVideo(true) },
+                                            leadingIcon = { Icon(Icons.Default.Lock, null) })
+                                    }
+                                }
+                            } else if (recMode == null) IconButton(::showMedia, Modifier.size(48.dp).testTag("bag-chat-emoji-action")
+                                .semantics { testTagsAsResourceId = true; contentDescription = "Эмодзи" }) {
+                                Icon(Icons.Outlined.SentimentSatisfied, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (recMode != null) {
                                 val cancelling = dragDx < -cancelPx
@@ -847,7 +880,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                     if (recMode == "video") IconButton(::cancelRoundVideo, Modifier.size(44.dp)) { Icon(Icons.Default.Close, "Отменить видеокружок", tint = MaterialTheme.colorScheme.error) }
                                 }
                             } else {
-                                Box(Modifier.weight(1f).padding(vertical = 12.dp, horizontal = 4.dp)) {
+                                Box(Modifier.weight(1f).padding(vertical = 12.dp, horizontal = chrome.textPaddingDp.dp)) {
                                     if (text.isEmpty()) Text("Сообщение", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     BasicTextField(
                                         text, ::updateDraft,
@@ -859,16 +892,21 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                 }
                                 // Keep hands-free recording available as a compact icon,
                                 // without the separate "Видеокружок / Записать без удержания" panel.
-                                if (recordVideo && text.isBlank()) IconButton({ startRoundVideo(true) }, Modifier.size(48.dp)) {
+                                if (recordVideo && text.isBlank() && chrome.directLock) IconButton({ startRoundVideo(true) }, Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Lock, "Записать видеокружок без удержания", tint = MaterialTheme.colorScheme.primary)
                                 }
-                                IconButton(::showAttachments, Modifier.size(48.dp)) { Icon(Icons.Outlined.AttachFile, "Прикрепить", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                if (!chrome.compactTools) IconButton(::showAttachments, Modifier.size(48.dp).testTag("bag-chat-attachment-action")
+                                    .semantics { testTagsAsResourceId = true; contentDescription = "Прикрепить" }) {
+                                    Icon(Icons.Outlined.AttachFile, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
                     if (text.isNotBlank() && recMode == null) {
                         Box(
-                            Modifier.size(58.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
+                            Modifier.size(actionDiameter).testTag("bag-chat-round-action")
+                                .semantics { testTagsAsResourceId = true }
+                                .clip(CircleShape).background(MaterialTheme.colorScheme.primary)
                                 .combinedClickable(
                                     onClick = ::sendDraft,
                                     onLongClick = { if (editing == null && text.isNotBlank()) dialog = "later" },
@@ -877,7 +915,26 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     } else {
                         val isVideoMode = recMode == "video" || (recMode == null && recordVideo)
                         Box(
-                            Modifier.size(58.dp).clip(CircleShape).background(if (recMode != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                            Modifier.size(actionDiameter).testTag("bag-chat-round-action")
+                                .semantics {
+                                    testTagsAsResourceId = true
+                                    contentDescription = if (isVideoMode) "Видеокружок: нажать для смены режима, удерживать для записи"
+                                        else "Голосовое сообщение: нажать для смены режима, удерживать для записи"
+                                    if (recMode == null) {
+                                        onClick(label = "Переключить режим записи") {
+                                            recordVideo = !recordVideo
+                                            if (recordVideo) { keyboard?.hide(); focusManager.clearFocus() }
+                                            true
+                                        }
+                                        customActions = listOf(CustomAccessibilityAction(
+                                            if (recordVideo) "Записать видеокружок без удержания" else "Записать голос без удержания",
+                                        ) {
+                                            if (recordVideo) startRoundVideo(true) else startLockedVoice()
+                                            true
+                                        })
+                                    }
+                                }
+                                .clip(CircleShape).background(if (recMode != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                                 .pressToRecord(
                                     cancelPx,
                                     onToggle = { if (recMode == null) { recordVideo = !recordVideo; if (recordVideo) { keyboard?.hide(); focusManager.clearFocus() } } },
@@ -911,7 +968,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                         }
                                     },
                                 ), contentAlignment = Alignment.Center,
-                        ) { Icon(if (isVideoMode) Icons.Default.Videocam else Icons.Default.Mic, if (isVideoMode) "Видеокружок: нажать для смены режима, удерживать для записи" else "Голосовое сообщение: нажать для смены режима, удерживать для записи", tint = MaterialTheme.colorScheme.onPrimary) }
+                        ) { Icon(if (isVideoMode) Icons.Default.Videocam else Icons.Default.Mic, null, tint = MaterialTheme.colorScheme.onPrimary) }
+                    }
                     }
                 }
             }

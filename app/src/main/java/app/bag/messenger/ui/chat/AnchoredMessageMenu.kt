@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -47,8 +48,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,6 +83,15 @@ internal fun AnchoredMessageMenu(
     val shape = RoundedCornerShape(22.dp)
     val fill = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (glass) .96f else 1f)
     val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (glass) .72f else .36f))
+    val density = LocalDensity.current
+    val viewportWidth = with(density) { viewport.width.toDp().value.toInt() - 16 }.coerceAtLeast(0)
+    val viewportHeight = with(density) { viewport.height.toDp().value.toInt() - 16 }.coerceAtLeast(0)
+    val sizing = messageMenuLayout(viewportWidth, viewportHeight, actions.size, reactions, density.fontScale)
+    val crowded = sizing.desiredHeight > viewportHeight
+    val orderedActions = visibleFirstMenuActions(actions, crowded)
+    // On narrow screens or enlarged font settings the labels matter more than
+    // duplicate decorative icons. Keep the labels untruncated and tappable.
+    val showIcons = sizing.width / sizing.columns >= 180 * density.fontScale
     Box(Modifier.fillMaxSize()) {
         // Dim everything except the exact tapped bubble; the scrim consumes
         // all input outside the panel (including toolbar and composer).
@@ -107,31 +118,30 @@ internal fun AnchoredMessageMenu(
                 }.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                if (reactions) Surface(shape = RoundedCornerShape(32.dp), color = fill, border = border, shadowElevation = 5.dp) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 5.dp, vertical = 3.dp),
-                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                        menuReactions.forEach { e ->
-                            IconButton({ onReact(e) }, modifier = Modifier.size(42.dp)) {
-                                Text(e, fontSize = 23.sp, modifier = Modifier.semantics { contentDescription = "Реакция $e" })
-                            }
-                        }
-                    }
-                }
+                if (reactions && !crowded) MenuReactionRow(fill, border, onReact)
                 Surface(shape = shape, color = fill, border = border, shadowElevation = 8.dp) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-                        for (action in actions) {
-                            val (label, icon) = messageMenuPresentation(action)
-                            val color = if (action == MessageMenuAction.DELETE) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onAction(action) }
-                                .padding(horizontal = 17.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Icon(icon, null, Modifier.size(23.dp), tint = color)
-                                Text(label, Modifier.weight(1f), color = color, style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        for (row in orderedActions.chunked(sizing.columns)) {
+                            Row(Modifier.fillMaxWidth()) {
+                                for (action in row) {
+                                    val (label, icon) = messageMenuPresentation(action)
+                                    val color = if (action == MessageMenuAction.DELETE) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                    Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button) { onAction(action) }
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (showIcons) Icon(icon, null, Modifier.size(22.dp), tint = color)
+                                        Text(label, Modifier.weight(1f), color = color, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                                if (row.size < sizing.columns) Spacer(Modifier.weight(1f))
                             }
                         }
                     }
                 }
+                // Very short split-screen/landscape viewports cannot show every
+                // row at once. Selection and deletion are first; reactions stay
+                // reachable by the same scroll instead of stealing their space.
+                if (reactions && crowded) MenuReactionRow(fill, border, onReact)
             }
         }, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
             val requestedViewport = rectRelativeTo(viewport, host)
@@ -140,12 +150,25 @@ internal fun AnchoredMessageMenu(
                 requestedViewport.right.coerceIn(0, constraints.maxWidth),
                 requestedViewport.bottom.coerceIn(0, constraints.maxHeight))
             val target = rectRelativeTo(anchor, host)
-            val desiredHeight = (actions.size * 52 + 12 + if (reactions) 55 else 0).dp.roundToPx()
-            val plan = anchoredMenuSpace(usable, target, mine, 282.dp.roundToPx(), desiredHeight,
-                8.dp.roundToPx(), 7.dp.roundToPx(), 155.dp.roundToPx())
+            val plan = anchoredMenuSpace(usable, target, mine, sizing.width.dp.roundToPx(), sizing.desiredHeight.dp.roundToPx(),
+                8.dp.roundToPx(), 7.dp.roundToPx())
             val item = measurables.single().measure(Constraints(minWidth = plan.width, maxWidth = plan.width, maxHeight = plan.maxHeight))
             layout(constraints.maxWidth, constraints.maxHeight) {
                 item.place(plan.x, plan.yForHeight(item.height))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuReactionRow(fill: Color, border: BorderStroke, onReact: (String) -> Unit) {
+    Surface(shape = RoundedCornerShape(32.dp), color = fill, border = border, shadowElevation = 5.dp) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 5.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            menuReactions.forEach { e ->
+                IconButton({ onReact(e) }, modifier = Modifier.size(48.dp)) {
+                    Text(e, fontSize = 23.sp, modifier = Modifier.semantics { contentDescription = "Реакция $e" })
+                }
             }
         }
     }

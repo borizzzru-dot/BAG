@@ -119,7 +119,7 @@ server.listen(0,'127.0.0.1', async () => {
     send('modern_test','offline_a'); await accepted(a,'offline_a');
     send('modern_test','offline_b'); await accepted(a,'offline_b');
     send('modern_test','offline_c'); await a.next(is('undelivered',{id:'offline_c',reason:'queue-full'}),10000);
-    const before=JSON.parse(fs.readFileSync(process.env.PENDING_FILE,'utf8'));
+    const before=require('./pending-queue').readQueueSnapshot(process.env.PENDING_FILE);
     assert(Object.values(before).flat().some(it=>it.out.id==='offline_a'));
     assert(Object.values(before).flat().some(it=>it.out.id==='offline_b'));
     // Downgrade receiver with an old app: skip unsupported frames, permit

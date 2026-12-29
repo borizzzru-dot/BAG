@@ -23,7 +23,7 @@ class FakeWSS extends EventEmitter {constructor(){super();this.clients=new Set()
 const mod={exports:{}};
 const fakeRequire=n=>n==='fs'?fakeFs:n==='http'?{createServer:()=>new EventEmitter()}:n==='ws'?{WebSocketServer:FakeWSS}:n==='./fcm'?{create:()=>null}:require(n);
 vm.runInNewContext(source,{module:mod,require:fakeRequire,__dirname:'/virtual',
-  process:{env:{USERS_FILE:'/virtual/users',PENDING_FILE:'/virtual/pending'}},Buffer,console,Date,
+  process:{env:{USERS_FILE:'/virtual/users',PENDING_FILE:'/virtual/pending',BAG_QUEUE_BACKEND:'json'}},Buffer,console,Date,
   setInterval(){return {unref(){}}},clearInterval(){}},{filename:'server.js'});
 const {wss}=mod.exports;
 function client(id) {

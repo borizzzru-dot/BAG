@@ -426,7 +426,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         } catch (e: Exception) { return Result.failure(IllegalStateException("storage-error", e)) }
         helloWaiter = CompletableDeferred()
         startSignaling(url, profile)
-        val code = withTimeoutOrNull(12_000) { helloWaiter?.await() } ?: "timeout"
+        val code = withTimeoutOrNull(signalLoginTimeoutMs(url)) { helloWaiter?.await() } ?: "timeout"
         helloWaiter = null
         if (code != "ok") {
             val reason = signaling.lastError
@@ -665,7 +665,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val w = CompletableDeferred<JSONObject?>()
         joinWaiter = w
         signaling.startRaw(url, JSONObject().put("type", "link-join").put("lid", lk.lid).put("token", token).put("device", deviceName()))
-        val r = withTimeoutOrNull(12_000) { w.await() }
+        val r = withTimeoutOrNull(signalLoginTimeoutMs(url)) { w.await() }
         val reason = signaling.lastError
         joinWaiter = null
         signaling.stop()
