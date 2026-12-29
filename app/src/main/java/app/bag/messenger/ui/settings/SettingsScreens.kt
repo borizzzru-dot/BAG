@@ -111,6 +111,7 @@ private val sections = listOf(
     Section("devices", "Устройства", Icons.Default.Devices),
     Section("power", "Энергосбережение", Icons.Default.BatterySaver),
     Section("language", "Язык", Icons.Default.Language),
+    Section("developer", "Разработчик", Icons.Default.Lock),
     Section("about", "О приложении", Icons.Default.Info),
 )
 
@@ -175,6 +176,7 @@ fun SettingsSectionScreen(section: String, onBack: () -> Unit, onEditProfile: ()
                 "devices" -> DevicesSection()
                 "power" -> PowerSection()
                 "language" -> LanguageSection()
+                "developer" -> KlipyDeveloperSection()
             }
         }
     }
