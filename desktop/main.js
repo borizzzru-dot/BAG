@@ -285,7 +285,7 @@ function setupIpc() {
     return true;
   });
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform, portable: !!process.env.PORTABLE_EXECUTABLE_DIR }));
-  let updateBusy=false, updateAbort=null, stagedUpdate=null, callBusy=true;
+  let updateBusy=false, updateAbort=null, stagedUpdate=null, callBusy=true, pendingPrepare=null;
   const portable=()=>!!process.env.PORTABLE_EXECUTABLE_DIR;
   const fetcher=net.fetch.bind(net);
   const result=(ok,message,extra={})=>({ok,message,...extra});
@@ -293,10 +293,19 @@ function setupIpc() {
   // Only the authenticated main renderer, not chat content, may report its
   // call state. Start blocked and reset on navigation/crash.
   sensitive('update:call-state',busy=>{callBusy=busy!==false;return true;});
-  const resetUpdateCall=()=>{callBusy=true;};
+  const resetUpdateCall=()=>{callBusy=true;pendingPrepare?.finish(false);};
+  ipcMain.on('update:prepared',(e,id,ok)=>{
+    try{trusted(e);if(pendingPrepare?.id===id)pendingPrepare.finish(ok===true);}catch{}
+  });
+  const prepareConfirmedUpdate=()=>new Promise(resolve=>{
+    const id=require('node:crypto').randomUUID();
+    const finish=ok=>{if(pendingPrepare?.id!==id)return;clearTimeout(timer);pendingPrepare=null;resolve(ok);};
+    const timer=setTimeout(()=>finish(false),15000);
+    pendingPrepare={id,finish};send('update:prepare',id);
+  });
   app.on('web-contents-created',(_e,wc)=>{
-    wc.on('render-process-gone',resetUpdateCall);
-    wc.on('did-start-navigation',(_e,d)=>{if(typeof d!=='object'||d.isMainFrame)resetUpdateCall();});
+    wc.on('render-process-gone',()=>{if(win&&wc===win.webContents)resetUpdateCall();});
+    wc.on('did-start-navigation',(_e,d)=>{if(win&&wc===win.webContents&&(typeof d!=='object'||d.isMainFrame))resetUpdateCall();});
   });
   sensitive('update:check',async()=>{
     try{return selectRelease(await releases(fetcher),portable());}catch(_){return null;}
@@ -350,6 +359,7 @@ function setupIpc() {
       if(callBusy)return result(false,'Сначала завершите звонок');
       const answer=await dialog.showMessageBox(win,{type:'warning',title:'Обновление BAG',message:'Открыть установщик BAG '+found.version+'?',detail:'Файл проверен по SHA-256. Проверка не подтверждает цифровую подпись издателя. Не отключайте защиту Windows. Если система заблокирует файл, отмените установку.',buttons:['Отмена','Открыть установщик'],defaultId:0,cancelId:0,noLink:true});
       if(answer.response!==1)return result(false,'Установка отменена');
+      if(callBusy||!await prepareConfirmedUpdate())return result(false,'Не удалось сохранить данные или идёт звонок. Обновление не запущено.');
       await verifyLocal(pending.file,found);
       if(callBusy)return result(false,'Сначала завершите звонок');
       // Called only after an explicit in-app confirmation and durable state

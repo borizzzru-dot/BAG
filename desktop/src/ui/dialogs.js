@@ -253,7 +253,7 @@ export async function openSettings(tab = 'profile') {
     },
     async about(p,reg) {
       const inf = await ctx.native.info();
-      const update=updatePanel({native:ctx.native,info:inf,prepare:()=>ctx.prepareUpdate?.(),confirm:confirmBox,busy:()=>!!ctx.calls?.busy});
+      const update=updatePanel({native:ctx.native,info:inf,prepare:()=>ctx.prepareUpdate?.(),busy:()=>!!ctx.calls?.busy});
       reg(update.dispose);
       p.append(h('h3', null, 'BAG для Windows ' + inf.version), h('p', { class: 'hint' }, `Electron ${inf.electron} · Chromium ${inf.chrome}${inf.portable ? ' · портативная версия' : ''}`), h('p', { class: 'hint' }, 'Сервер: ' + st.serverUrl),
         update.panel,

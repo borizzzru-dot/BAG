@@ -2,7 +2,7 @@ import {h,clear,fmtSize} from './util.js';
 
 // One view for both About and the automatic notification. All actions call the
 // narrow preload interface; renderer never supplies a path, URL or digest.
-export function updatePanel({native,info,prepare,confirm,busy}) {
+export function updatePanel({native,info,prepare,busy}) {
   const panel=h('section',{'aria-label':'Обновления BAG'});
   const message=h('p',{class:'hint',role:'status','aria-live':'polite'});
   const bar=h('progress',{max:100,value:0,style:{width:'100%',display:'none'},'aria-label':'Загрузка обновления'});
@@ -33,10 +33,7 @@ export function updatePanel({native,info,prepare,confirm,busy}) {
     if(working||!ready||!release)return;
     if(busy()){message.textContent='Сначала завершите звонок.';return;}
     working=true;refresh();
-    const text=info.portable?'Новая портативная версия скачана отдельно. Закройте старую BAG и откройте новый файл из папки.':'Размер и SHA-256 проверены по данным GitHub. Это не цифровая подпись издателя: Windows может показать «Неизвестный издатель». Не отключайте защиту. Установщик откроется в обычном окне Windows.';
     try{
-      if(!await confirm(info.portable?'Открыть папку обновления?':'Открыть установщик BAG?',text,info.portable?'Открыть папку':'Открыть установщик'))return;
-      if(busy()){message.textContent='Сначала завершите звонок.';return;}
       if(!await prepare()){message.textContent='Не удалось сохранить данные или идёт звонок. Обновление не запущено.';return;}
       if(busy()){message.textContent='Сначала завершите звонок.';return;}
       const r=await (info.portable?native.showUpdateFolder(release.version):native.launchUpdate(release.version));
@@ -57,7 +54,7 @@ export function updatePanel({native,info,prepare,confirm,busy}) {
     else if(p.state==='checking')message.textContent='Проверяю версию…';
     else if(p.state==='verifying'){bar.value=100;message.textContent='Проверяю целостность и отметку безопасности Windows…';}
   });
-  panel.append(controls,bar,message,h('p',{class:'hint'},'Обновление не запускается автоматически. Windows продолжит обычные проверки безопасности.'));
+  panel.append(controls,bar,message,h('p',{class:'hint'},'Обновление не запускается автоматически. Проверка SHA-256 не заменяет цифровую подпись издателя; Windows может показать «Неизвестный издатель». Не отключайте защиту Windows.'));
   refresh();
   return {panel,dispose:()=>{closed=true;unsub?.();if(downloading)native.cancelUpdate().catch(()=>{});}};
 }

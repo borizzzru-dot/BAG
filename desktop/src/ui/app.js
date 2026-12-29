@@ -170,6 +170,7 @@ function startMain(st) {
     await syncUpdateCall();
     return !ctx.calls.busy;
   };
+  native.onUpdatePrepare(ctx.prepareUpdate);
   // Chat attachment playback yields to calls; never change the Windows mixer,
   // endpoint volume, global communications settings or OS telephony.
   const yieldChatMedia=()=>{ if(ctx.calls.busy) {

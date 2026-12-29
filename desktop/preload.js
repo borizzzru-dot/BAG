@@ -52,5 +52,6 @@ contextBridge.exposeInMainWorld('native', {
   showUpdateFolder: version => ipcRenderer.invoke('update:folder',version),
   updateCallState: busy => ipcRenderer.invoke('update:call-state',busy),
   onUpdateProgress: on('update:progress'),
+  onUpdatePrepare: fn => {const h=async(_e,id)=>{let ok=false;try{ok=await fn()===true;}catch{}ipcRenderer.send('update:prepared',id,ok);};ipcRenderer.on('update:prepare',h);return()=>ipcRenderer.removeListener('update:prepare',h);},
   onFocus: on('focus'), onOpenChat: on('open-chat'), onOpenCall: on('open-call'),
 });

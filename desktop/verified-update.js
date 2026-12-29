@@ -1,12 +1,12 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
-const BASE='https://api.github.com/repos/borizzzru-dot/BAG/releases?per_page=30';
+const BASE='https://api.github.com/repos/borizzzru-dot/BAG/releases?per_page=100';
 const LINK='https://github.com/borizzzru-dot/BAG/releases';
 const MAX_ASSET=300*1024*1024, VERSION=/^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/;
 const hosts=new Set(['release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com']);
 const cmp=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]-y[i];return 0;};
 function selectRelease(list,portable=false,requested=null){
-  if(!Array.isArray(list)||list.length>100)return null;
+  if(!Array.isArray(list)||list.length>500)return null;
   const found=[];
   for(const r of list){
     const v=typeof r?.tag_name==='string'&&r.tag_name.startsWith('win-v')?r.tag_name.slice(5):'';
@@ -21,11 +21,21 @@ function selectRelease(list,portable=false,requested=null){
   return found.sort((a,b)=>cmp(b.version,a.version))[0]||null;
 }
 async function releases(fetch){
-  const r=await fetch(BASE,{signal:AbortSignal.timeout(30000),headers:{'User-Agent':'BAG-Desktop',Accept:'application/vnd.github+json'},redirect:'error',cache:'no-store'});
-  if(!r.ok)throw Error('release metadata unavailable');
-  const chunks=[];let size=0;
-  for await(const c of r.body){size+=c.length;if(size>2*1024*1024)throw Error('release metadata too large');chunks.push(Buffer.from(c));}
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const all=[];
+  // GitHub mixes Android and Windows release tags. Use fixed, bounded
+  // pagination, never follow a server-supplied URL or its latest Android tag.
+  for(let page=1;page<=5;page++){
+    const r=await fetch(BASE+'&page='+page,{signal:AbortSignal.timeout(30000),headers:{'User-Agent':'BAG-Desktop',Accept:'application/vnd.github+json'},redirect:'error',cache:'no-store'});
+    if(!r.ok)throw Error('release metadata unavailable');
+    const chunks=[];let size=0;
+    for await(const c of r.body){size+=c.length;if(size>8*1024*1024)throw Error('release metadata too large');chunks.push(Buffer.from(c));}
+    const list=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if(!Array.isArray(list)||list.length>100)throw Error('invalid release metadata');
+    all.push(...list);
+    if(list.length<100||!/(?:^|,)\s*<[^>]+>;\s*rel="next"/.test(r.headers.get('link')||''))return all;
+  }
+  // No silent "latest" claim if the bounded scan cannot finish.
+  throw Error('release metadata exceeds page limit');
 }
 function redirectAllowed(raw){
   try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&hosts.has(u.hostname)&&!u.hash;}

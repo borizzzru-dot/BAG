@@ -694,12 +694,14 @@ test('Обновления: реальное меню О программе, з�
  await button('Скачать обновление');await a.until(`__updateFixture.calls.filter(v=>v.startsWith('download')).length===2`);
  await a.ev(`__updateFixture.resolve({ok:true,ready:true,message:'Файл проверен'})`);
  await a.until(`document.querySelector('${section}').textContent.includes('Установить обновление')`);
- await button('Установить обновление');await a.until(`[...document.querySelectorAll('.dlg h2')].some(x=>x.textContent==='Открыть установщик BAG?')`);
  assert.equal(await a.ev(`__updateFixture.calls.some(x=>x.startsWith('launch:'))`),false);
- await a.ev(`[...document.querySelectorAll('.ov:last-child .dlg-f button')].find(x=>x.textContent==='Отмена').click()`);
- await a.until(`!document.querySelector('${section} .btn.primary:disabled')`);
- await button('Установить обновление');await a.until(`[...document.querySelectorAll('.dlg h2')].some(x=>x.textContent==='Открыть установщик BAG?')`);
- await a.ev(`[...document.querySelectorAll('.ov:last-child .dlg-f button')].find(x=>x.textContent==='Открыть установщик').click()`);
+ // The native confirmation belongs to the main process (synthetic boundary
+ // returns a cancellation first). No launch happens merely on download.
+ await a.ev(`__bag.native.launchUpdate=async v=>{__updateFixture.calls.push('confirm:'+v);return {ok:false,message:'Установка отменена'};}`);
+ await button('Установить обновление');await a.until(`document.querySelector('${section}').textContent.includes('Установка отменена')`);
+ assert.equal(await a.ev(`__updateFixture.calls.some(x=>x.startsWith('launch:'))`),false);
+ await a.ev(`__bag.native.launchUpdate=async v=>{__updateFixture.calls.push('launch:'+v);return {ok:true,message:'Окно установки открыто.'};}`);
+ await button('Установить обновление');
  await a.until(`__updateFixture.calls.includes('launch:0.6.2')`);
  assert.deepEqual(await a.ev('__updateFixture.calls.slice(-2)'),['save','launch:0.6.2']);
 });
