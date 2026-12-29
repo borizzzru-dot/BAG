@@ -1,5 +1,6 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const nativeRealpath=require('node:util').promisify(fs.realpath.native);
 const BASE='https://api.github.com/repos/borizzzru-dot/BAG/releases?per_page=100';
 const LINK='https://github.com/borizzzru-dot/BAG/releases';
 const MAX_ASSET=300*1024*1024, VERSION=/^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/;
@@ -91,18 +92,39 @@ async function hasInternetMark(file,url){
   if(process.platform!=='win32')return false;
   try{return await fs.promises.readFile(file+':Zone.Identifier','utf8')===internetMark(url);}catch{return false;}
 }
-async function verifyLocal(file,asset,{markInternet=true}={}){
-  const stat=await fs.promises.lstat(file);
+const samePath=(a,b)=>path.relative(path.toNamespacedPath(path.resolve(a)),path.toNamespacedPath(path.resolve(b)))==='';
+const sameIdentity=(a,b)=>a.dev===b.dev&&a.ino===b.ino;
+async function pinUpdateDirectory(dir){
+  const stat=await fs.promises.lstat(dir,{bigint:true});
+  if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('update directory changed');
+  const canonical=await nativeRealpath(dir);
+  const resolved=await fs.promises.stat(canonical,{bigint:true});
+  if(!sameIdentity(stat,resolved))throw Error('update directory changed');
+  return {canonical,dev:stat.dev,ino:stat.ino};
+}
+async function verifyLocal(file,asset,{markInternet=true,directory=null}={}){
+  // Native realpath handles Windows short/long names consistently. Pin the
+  // newly created directory identity across download, confirmation and launch;
+  // a replaced directory/junction is rejected even if the leaf name matches.
+  const parent=await pinUpdateDirectory(path.dirname(file));
+  if(directory&&(!sameIdentity(parent,directory)||!samePath(parent.canonical,directory.canonical)))throw Error('update directory changed');
+  const stat=await fs.promises.lstat(file,{bigint:true});
   if(!stat.isFile()||stat.isSymbolicLink())throw Error('update file type changed');
-  if(stat.size!==asset.size)throw Error('update file size changed');
-  // Windows realpath can normalize drive/directory case. Comparing
-  // Win32 paths through path.relative is case-insensitive without accepting
-  // another directory, a junction target, or a different executable.
-  if(path.relative(path.toNamespacedPath(path.resolve(file)),path.toNamespacedPath(await fs.promises.realpath(file)))!=='')throw Error('update file path changed');
+  if(stat.size!==BigInt(asset.size))throw Error('update file size changed');
+  const resolved=await nativeRealpath(file);
+  if(!samePath(resolved,path.join(parent.canonical,path.basename(file))))throw Error('update file path changed');
   if(markInternet&&!await hasInternetMark(file,asset.download))throw Error('Windows security zone unavailable');
-  const h=crypto.createHash('sha256');let size=0;
-  for await(const b of fs.createReadStream(file)){size+=b.length;if(size>asset.size)throw Error('update file changed');h.update(b);}
-  if(size!==asset.size||h.digest('hex')!==asset.sha256)throw Error('update file changed');
+  const fh=await fs.promises.open(file,'r');
+  try{
+    const opened=await fh.stat({bigint:true});
+    if(!sameIdentity(stat,opened)||opened.size!==stat.size)throw Error('update file identity changed');
+    const h=crypto.createHash('sha256');let size=0;
+    for await(const b of fh.createReadStream({autoClose:false})){size+=b.length;if(size>asset.size)throw Error('update file changed');h.update(b);}
+    if(size!==asset.size||h.digest('hex')!==asset.sha256)throw Error('update integrity check failed');
+    const after=await fs.promises.lstat(file,{bigint:true}),endDir=await pinUpdateDirectory(path.dirname(file));
+    if(!after.isFile()||after.isSymbolicLink()||!sameIdentity(opened,after)||after.size!==opened.size||after.mtimeNs!==opened.mtimeNs||!sameIdentity(parent,endDir)||!samePath(parent.canonical,endDir.canonical))throw Error('update file changed');
+    if(markInternet&&!await hasInternetMark(file,asset.download))throw Error('Windows security zone unavailable');
+  }finally{await fh.close();}
   return true;
 }
-module.exports={selectRelease,releases,downloadVerified,cmp,redirectAllowed,MAX_ASSET,verifyLocal,writeInternetMark,hasInternetMark};
+module.exports={selectRelease,releases,downloadVerified,cmp,redirectAllowed,MAX_ASSET,verifyLocal,pinUpdateDirectory,writeInternetMark,hasInternetMark};

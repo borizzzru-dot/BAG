@@ -22,7 +22,7 @@ function savePrefs() { try { fs.writeFileSync(prefsFile(), JSON.stringify(prefs)
 // ---------- секреты (закрытый ключ и токен устройства): защита Windows + резервная копия, см. vault.js ----------
 const { createVault, createMainLog } = require('./vault.js');
 const { createDataVault, createHashSessions, protectedStorage } = require('./data-vault.js');
-const { selectRelease, releases, downloadVerified, verifyLocal, cmp } = require('./verified-update.js');
+const { selectRelease, releases, downloadVerified, verifyLocal, pinUpdateDirectory, cmp } = require('./verified-update.js');
 let vault = null, dataVault = null, hashSessions = null, mlog = null;
 const mainLog = (t) => { try { mlog?.write(t); } catch {} };
 function initVault() {
@@ -367,14 +367,14 @@ function setupIpc() {
       // Fresh directory controlled by this process, no user/renderer path or
       // overwrite of an existing executable; portable is saved side by side.
       if(stagedUpdate?.asset.version===version){
-        try{await verifyLocal(stagedUpdate.file,found);return result(true,'Файл уже скачан и проверен',{ready:true,portable:portable()});}catch{stagedUpdate=null;}
+        try{await verifyLocal(stagedUpdate.file,found,{directory:stagedUpdate.directory});return result(true,'Файл уже скачан и проверен',{ready:true,portable:portable()});}catch{stagedUpdate=null;}
       }
       dir=await fs.promises.mkdtemp(path.join(await fs.promises.realpath(app.getPath('downloads')),'BAG-update-'));
-      const file=path.join(dir,found.name);
+      const directory=await pinUpdateDirectory(dir);const file=path.join(directory.canonical,found.name);
       await downloadVerified({fetch:fetcher,asset:found,dest:file,signal:AbortSignal.any([updateAbort.signal,AbortSignal.timeout(30*60*1000)]),markInternet:true,onProgress:({received,total})=>progress('downloading',received,total)});
       progress('verifying',found.size,found.size);
-      await verifyLocal(file,found);updateAbort.signal.throwIfAborted();
-      stagedUpdate={asset:found,file};dir=null;
+      await verifyLocal(file,found,{directory});updateAbort.signal.throwIfAborted();
+      stagedUpdate={asset:found,file,directory};dir=null;
       return result(true,'Файл скачан, размер и SHA-256 проверены.',{ready:true,portable:portable()});
     }catch(error){
       return result(false,updateAbort.signal.aborted?'Скачивание отменено':error?.message==='Windows security zone unavailable'?'Не удалось сохранить отметку безопасности Windows. Файл не будет запущен.':'Не удалось скачать или подтвердить целостность обновления');
@@ -387,7 +387,7 @@ function setupIpc() {
   // user receives the verified new version alongside the old one.
   sensitive('update:folder',async version=>{
     if(updateBusy||!stagedUpdate||version!==stagedUpdate.asset.version)return result(false,'Сначала скачайте обновление');
-    try{await verifyLocal(stagedUpdate.file,stagedUpdate.asset);shell.showItemInFolder(stagedUpdate.file);return result(true,'Закройте старую портативную версию BAG и откройте скачанный файл.');}
+    try{await verifyLocal(stagedUpdate.file,stagedUpdate.asset,{directory:stagedUpdate.directory});shell.showItemInFolder(stagedUpdate.file);return result(true,'Закройте старую портативную версию BAG и откройте скачанный файл.');}
     catch{return result(false,'Не удалось подтвердить скачанный файл. Скачайте заново.');}
   });
   sensitive('update:launch',async version=>{
@@ -399,12 +399,12 @@ function setupIpc() {
       const pending=stagedUpdate;
       const found=selectRelease(await releases(fetcher),false,version);
       if(!found||cmp(found.version,app.getVersion())<=0||found.sha256!==pending.asset.sha256||found.size!==pending.asset.size)throw Error('release changed');
-      await verifyLocal(pending.file,found);
+      await verifyLocal(pending.file,found,{directory:pending.directory});
       if(callBusy)return result(false,'Сначала завершите звонок');
       const answer=await dialog.showMessageBox(win,{type:'warning',title:'Обновление BAG',message:'Открыть установщик BAG '+found.version+'?',detail:'Файл проверен по SHA-256. Проверка не подтверждает цифровую подпись издателя. Не отключайте защиту Windows. Если система заблокирует файл, отмените установку.',buttons:['Отмена','Открыть установщик'],defaultId:0,cancelId:0,noLink:true});
       if(answer.response!==1)return result(false,'Установка отменена');
       if(callBusy||!await prepareConfirmedUpdate())return result(false,'Не удалось сохранить данные или идёт звонок. Обновление не запущено.');
-      await verifyLocal(pending.file,found);
+      await verifyLocal(pending.file,found,{directory:pending.directory});
       if(callBusy)return result(false,'Сначала завершите звонок');
       // Called only after an explicit in-app confirmation and durable state
       // flush. No child_process, no silent options, no elevation or disabling

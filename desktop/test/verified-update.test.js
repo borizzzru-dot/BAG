@@ -1,6 +1,6 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,existsSync,rmSync,writeFileSync,readdirSync,realpathSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import crypto from 'node:crypto';import {createRequire} from 'node:module';
-const {selectRelease,releases,downloadVerified,verifyLocal,hasInternetMark}=createRequire(import.meta.url)('../verified-update.js');
+import {mkdtempSync,readFileSync,existsSync,rmSync,writeFileSync,readdirSync,realpathSync,mkdirSync,renameSync,symlinkSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import crypto from 'node:crypto';import {createRequire} from 'node:module';
+const {selectRelease,releases,downloadVerified,verifyLocal,hasInternetMark,pinUpdateDirectory}=createRequire(import.meta.url)('../verified-update.js');
 const bytes=Buffer.from('fixture installer bytes, not executable'),sha=crypto.createHash('sha256').update(bytes).digest('hex');
 const asset=(v='0.6.0',kind='Setup')=>({name:'BAG-'+kind+'-'+v+'.exe',state:'uploaded',browser_download_url:'https://github.com/borizzzru-dot/BAG/releases/download/win-v'+v+'/BAG-'+kind+'-'+v+'.exe',size:bytes.length,digest:'sha256:'+sha});
 const rel=(v,extra={})=>({tag_name:'win-v'+v,draft:false,prerelease:false,assets:[asset(v)],...extra});
@@ -53,4 +53,18 @@ test('bounded GitHub pagination discovers Windows releases after 100 Android rel
  const list=await releases(async u=>{pageUrls.push(u);return u.endsWith('page=1')?new Response(JSON.stringify(android),{headers:{link:'<https://evil.example/ignored>; rel="next"'}}):new Response(JSON.stringify([rel('0.6.2')]))});
  assert.equal(selectRelease(list).version,'0.6.2');assert.equal(pageUrls.length,2);assert(pageUrls.every(u=>u.startsWith('https://api.github.com/repos/borizzzru-dot/BAG/releases?')));
  await assert.rejects(releases(async()=>new Response(JSON.stringify(android),{headers:{link:'<https://example.invalid>; rel="next"'}})));
+});
+
+test('pinned update directory replacement and symlink fail closed even with expected bytes',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'bag-update-dir-pin-'));try{
+ const dir=join(root,'source');mkdirSync(dir);const pin=await pinUpdateDirectory(dir);
+ const a=selectRelease([rel('0.6.0')]),file=join(dir,a.name);writeFileSync(file,bytes);
+ assert(await verifyLocal(file,a,{markInternet:false,directory:pin}));
+ renameSync(dir,join(root,'old'));mkdirSync(dir);writeFileSync(file,bytes);
+ await assert.rejects(verifyLocal(file,a,{markInternet:false,directory:pin}),/directory changed/);
+ if(process.platform!=='win32'){
+ const link=join(root,'link');symlinkSync(dir,link);
+ await assert.rejects(verifyLocal(join(link,a.name),a,{markInternet:false}),/directory changed/);
+ }
+ }finally{rmSync(root,{recursive:true,force:true});}
 });
