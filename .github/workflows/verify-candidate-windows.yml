@@ -12,10 +12,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     env:
-      CANDIDATE_SHA: 215d22002ebf4c88a250c06c63fff3afb1b15089
-      CANDIDATE_RUN: '52578221775'
-      CANDIDATE_ARTIFACT: '18167244850'
-      CANDIDATE_DIGEST: e9aa8023a570bb0ab0b3651acaaf6e0b3342a5bf9e45ea3a6a59497df223fa3e
+      CANDIDATE_SHA: 8747f08727f626cafb5f148b4ca7887f4cc9d88b
+      CANDIDATE_RUN: '52581505039'
+      CANDIDATE_ARTIFACT: '18169069835'
+      CANDIDATE_DIGEST: fad7585bd8afaa832beacad6f64e48d7c9fcaacd29a43558beba412ef8c2548b
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
