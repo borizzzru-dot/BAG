@@ -575,3 +575,35 @@ test('вёрстка: входящий звонок, панель звонка, 
   await a.until(`!document.querySelector('.call')`);
   assert.deepEqual(bad, [], '\n' + bad.join('\n'));
 });
+
+// Actual Electron layout regression; DPI overrides emulate physical window at four scales.
+test('BAG glass appearance at 100/125/150/200%: keyboard, narrow layout, no clipped controls',async()=>{
+ const a=await newApp(119,'Очень длинное кириллическое имя профиля','design_alice');
+ await a.ev(`document.querySelector('.side .chat-i').click()`);await a.until(`!!document.querySelector('.composer textarea')`);
+ for(const scale of [1,1.25,1.5,2]){
+  const width=Math.floor(1440/scale),height=Math.floor(900/scale);
+  await a.cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:scale,mobile:false});
+  await sleep(150);
+  const ok=await a.ev(`(()=>{const view=innerWidth,r=document.querySelector('.composer').getBoundingClientRect();return r.left>=0&&r.right<=view+1&&[...document.querySelectorAll('.composer button,.composer textarea,.chat-h button')].filter(e=>e.getClientRects().length).every(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=view+1&&r.width>0&&r.height>0})})()`);
+  assert.ok(ok,'chat controls at '+scale);
+  // settings may be hidden by the intentional single-pane layout: use the back control.
+  if(await a.ev(`getComputedStyle(document.querySelector('.side')).display==='none'`))await a.ev(`document.querySelector('.narrow-back').click()`);
+  await a.ev(`document.querySelector('.side-h .ibtn[title="Настройки"]').click()`);await a.until(`!!document.querySelector('.ov nav button')`);
+  await a.ev(`[...document.querySelectorAll('.ov nav button')].find(x=>x.textContent==='Оформление').click()`);await a.until(`!!document.querySelector('.bag-glass-settings input[type=range]')`);
+  await a.ev(`(()=>{const s=document.querySelector('.bag-glass-settings select');s.value='natural';s.dispatchEvent(new Event('change'));const r=document.querySelector('.bag-glass-settings input[type=range]');r.value='120';r.dispatchEvent(new Event('input'));r.scrollIntoView({block:'center'});r.focus();})()`);
+  assert.equal(await a.ev(`__bag.prefs.glassQuality`),'natural');assert.equal(await a.ev(`__bag.prefs.glass.scale`),120);
+  const layout=await a.ev(`(()=>{const e=document.querySelector('.bag-glass-settings input[type=range]'),r=e.getBoundingClientRect(),pane=document.querySelector('.set .pane'),p=pane.getBoundingClientRect();return r.left>=p.left-1&&r.right<=p.right+1&&r.width>0&&pane.scrollWidth<=pane.clientWidth+2})()`);assert.ok(layout,'glass settings did not fit '+scale);
+  assert.equal(await a.ev(`document.activeElement.getAttribute('aria-label')`),'Размер панелей');
+  await a.ev(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);await a.until(`!document.querySelector('.ov')`);
+  if(!await a.ev(`!!document.querySelector('.composer textarea')`))await a.ev(`document.querySelector('.side .chat-i').click()`);
+ }
+ // Explicit narrow viewport and keyboard back navigation.
+ await a.cdp('Emulation.setDeviceMetricsOverride',{width:560,height:450,deviceScaleFactor:2,mobile:false});await sleep(150);
+ assert.equal(await a.ev(`getComputedStyle(document.querySelector('.side')).display`),'none');
+ await a.ev(`document.querySelector('.narrow-back').focus();document.querySelector('.narrow-back').click()`);await a.until(`getComputedStyle(document.querySelector('.side')).display!=='none'`);
+ await a.ev(`(()=>{const x=document.querySelector('.side .chat-i');x.focus();x.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))})()`);await a.until(`!!document.querySelector('.composer textarea')`);
+ await a.cdp('Emulation.clearDeviceMetricsOverride');
+ await a.cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-transparency',value:'reduce'},{name:'prefers-reduced-motion',value:'reduce'}]});await sleep(200);
+ if(await a.ev(`matchMedia('(prefers-reduced-transparency: reduce)').matches`))assert.equal(await a.ev(`__bag.glassAppearance.accessible&&__bag.glassAppearance.colors.chrome===1`),true);
+ await a.cdp('Emulation.setEmulatedMedia',{features:[]});
+});

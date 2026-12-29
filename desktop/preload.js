@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('native', {
   sttHas: () => ipcRenderer.invoke('stt:has'),
   sttModel: () => ipcRenderer.invoke('stt:model'),
   onSttProgress: on('stt:progress'),
+  appearanceState: () => ipcRenderer.invoke('appearance:get'),
+  onAppearanceChanged: on('appearance:changed'),
   info: () => ipcRenderer.invoke('app:info'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   onFocus: on('focus'), onOpenChat: on('open-chat'), onOpenCall: on('open-call'),

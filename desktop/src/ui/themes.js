@@ -16,6 +16,123 @@ const rgba = (hex, a) => { const [r, g, b] = hexToRgb(hex); return `rgba(${r},${
 export const pickOn = (bg) => (contrast(bg, '#ffffff') >= contrast(bg, '#0b0f14') ? '#ffffff' : '#0b0f14');
 
 const T = (id, name, base, colors) => ({ id, name, base, colors });
+// Source palette table: Android app/bag/messenger/ui/theme/Skins.kt (same IDs and exact colors).
+export const ANDROID_SKINS = Object.freeze([
+  [
+    "garden",
+    "BAG · Сад",
+    "light",
+    "#e5efd1 #fffef8 #f2f6e9 #ccdabb #1e3024 #62725d #f9fcf3 #ffffff #e2f5d2 #287e4e #256a42"
+  ],
+  [
+    "ios",
+    "Дневная (iPhone)",
+    "light",
+    "#ffffff #ffffff #f2f2f7 #d1d1d6 #000000 #8e8e93 #f9f9f9 #ffffff #3a8ee6 #3a8ee6 #3a8ee6"
+  ],
+  [
+    "iosnight",
+    "Ночная (iPhone)",
+    "dark",
+    "#000000 #000000 #1c1c1e #38383a #ffffff #8e8e93 #1c1c1e #262628 #4ea1f2 #4ea1f2 #6fb6ff"
+  ],
+  [
+    "pure",
+    "Pure White",
+    "light",
+    "#f6f7f9 #ffffff #eef1f5 #e5e9ef #12161c #5f6976 #ffffff #ffffff #dbe7ff #2f5fe0 #2455c9"
+  ],
+  [
+    "milk",
+    "Milk White",
+    "light",
+    "#f5f2ea #fdfbf6 #eeeadf #e4ded0 #201c16 #6c6558 #fdfbf6 #fffdf8 #ffe1cd #b34a1b #9c4117"
+  ],
+  [
+    "pearl",
+    "Pearl White",
+    "light",
+    "#f0eff5 #fbfaff #e9e7f1 #dcd9e8 #1b1a22 #656275 #fbfaff #ffffff #e3ddfa #6450bd #5541a8"
+  ],
+  [
+    "cream",
+    "Warm Cream",
+    "light",
+    "#f7f0e0 #fffaf0 #f1e8d3 #e7dbc0 #2a2113 #71644a #fffaf0 #fffdf7 #fbe5b0 #8c5d08 #7d5206"
+  ],
+  [
+    "beige",
+    "Soft Beige",
+    "light",
+    "#eee6dd #f8f2eb #e7ddd1 #dbcebd #2a221b #6b5e54 #f8f2eb #fcf8f3 #e8d2bd #85563a #774c31"
+  ],
+  [
+    "ice",
+    "Ice Blue",
+    "light",
+    "#e9f2f9 #f8fcff #e0edf7 #cfe1ee #0f2230 #4f697b #f8fcff #ffffff #cbe7fb #12679a #0f5b89"
+  ],
+  [
+    "mint",
+    "Mint Breeze",
+    "light",
+    "#e9f5f0 #f8fdfb #deefe8 #cbe4da #10241d #49685c #f8fdfb #ffffff #c6eedb #0e7054 #0b624a"
+  ],
+  [
+    "lavender",
+    "Lavender Light",
+    "light",
+    "#f1edfb #fcfaff #eae4f8 #dcd3f0 #211b33 #645b7f #fcfaff #ffffff #e4d8fc #7043c0 #6139ac"
+  ],
+  [
+    "sand",
+    "Sand Light",
+    "light",
+    "#f1e9da #fbf5e9 #eadfca #ded0b5 #2b2314 #6c5f44 #fbf5e9 #fefaf1 #edd8a8 #7d5712 #714e10"
+  ],
+  [
+    "arctic",
+    "Arctic Minimal",
+    "light",
+    "#ffffff #ffffff #f3f5f7 #e9ecef #0b0d10 #5f666e #ffffff #f1f3f5 #e0e6ec #1c2530 #0b5fad"
+  ],
+  [
+    "geek",
+    "Geek Dark",
+    "dark",
+    "#0b0c10 #111318 #161a20 #272c36 #eaeaea #9aa0ab #111318 #161a20 #2b1519 #d43737 #ff5c5c"
+  ],
+  [
+    "night",
+    "Ночная",
+    "dark",
+    "#0f1720 #17212b #222e3b #2b3947 #f2f5f8 #8595a6 #17212b #1f2b38 #47352f #ff7a45 #ff9a70"
+  ],
+  [
+    "amoled",
+    "Чёрная (AMOLED)",
+    "dark",
+    "#000000 #000000 #15171b #22252b #f2f3f5 #8b8f98 #000000 #15171b #352118 #ff7a45 #ff9a70"
+  ]
+]);
+function accessible(hex, backgrounds, fallback, threshold=4.5) {
+  let v=hex;
+  for(let i=0;i<48&&backgrounds.some(bg=>contrast(v,bg)<threshold);i++)v=mix(v,fallback,.1);
+  return v;
+}
+export function androidPalette(id) {
+ const tuple=ANDROID_SKINS.find(x=>x[0]===id);if(!tuple)return null;
+ const [bg,panel,panel2,line,text,muted,bar,inBubble,outBubble,accent,link]=tuple[3].split(' ');
+ return {bg,panel,panel2,line,text,muted,bar,inBubble,outBubble,accent,link};
+}
+function androidTheme(tuple){
+ const [id,name,base]=tuple,p=androidPalette(id),d=deriveAccent(p.accent,p.panel);
+ const colors={bg:p.bg,panel:p.panel,panel2:p.panel2,line:p.line,text:p.text,
+ muted:accessible(p.muted,[p.panel,p.bg],p.text,4.5),accent:d.accent,out1:d.out1,out2:d.out2,
+ a1:mix(p.accent,p.bg,.7),a2:mix(p.outBubble,p.bg,.45),a3:mix(p.link,p.bg,.8),bgbase:p.bg};
+ return T(id,name,base,colors);
+}
+
 export const THEMES = [
   // Светлая и тёмная — как были: палитру берут из styles.css / glass.css, поэтому colors пустые
   T('light', 'Светлая', 'light', null),
@@ -34,6 +151,7 @@ export const THEMES = [
   T('coffee', 'Кофе', 'dark', { bg: '#17110d', panel: '#211812', panel2: '#2c2018', text: '#f1e6dc', muted: '#b09a88', line: '#3a2b20', accent: '#e0a46a', out1: '#a8693a', out2: '#82491f', a1: '#6b4423', a2: '#5a3a2e', a3: '#7a5c2a', bgbase: '#0f0a07' }),
   T('cyber', 'Киберпанк', 'dark', { bg: '#0b0614', panel: '#140b24', panel2: '#1d1033', text: '#f5ecff', muted: '#b39bd6', line: '#33204f', accent: '#ff4fdc', out1: '#c11fa8', out2: '#8a1380', a1: '#ff2bd6', a2: '#00b8d4', a3: '#7b2cff', bgbase: '#07030f' }),
 ];
+for(const tuple of ANDROID_SKINS)if(!THEMES.some(t=>t.id===tuple[0]))THEMES.push(androidTheme(tuple));
 export const THEME_IDS = THEMES.map((t) => t.id);
 export const REQUIRED = ['bg', 'panel', 'panel2', 'text', 'muted', 'line', 'accent', 'out1', 'out2', 'a1', 'a2', 'a3', 'bgbase'];
 

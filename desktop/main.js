@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, protocol, session, desktopCapturer, safeStorage, shell, dialog, nativeImage, net } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, protocol, session, desktopCapturer, safeStorage, shell, dialog, nativeImage, net, nativeTheme } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -134,7 +134,14 @@ function setupSession() {
 }
 
 // ---------- IPC ----------
+function appearanceState() {
+  let softwareGpu=false;try{const gpu=app.getGPUFeatureStatus();softwareGpu=/disabled|unavailable|software|readback/i.test(gpu.gpu_compositing||'');}catch{}
+  return {reducedTransparency:nativeTheme.prefersReducedTransparency===true,highContrast:nativeTheme.shouldUseHighContrastColors===true,forcedColors:nativeTheme.inForcedColorsMode===true,softwareGpu};
+}
 function setupIpc() {
+  ipcMain.handle('appearance:get',e=>win&&e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame?appearanceState():null);
+  nativeTheme.on('updated',()=>send('appearance:changed',appearanceState()));
+  app.on('gpu-info-update',()=>send('appearance:changed',appearanceState()));
   ipcMain.handle('secret:get', () => { const r = vault.get(); mainLog('чтение секрета: ' + (r.value ? 'прочитан (' + r.source + ')' : 'нет данных')); return r.value; });
   ipcMain.handle('secret:set', (_e, o) => vault.set(o));
   ipcMain.handle('secret:clear', () => { mainLog('секрет удалён (выход из аккаунта)'); return vault.clear(); });
