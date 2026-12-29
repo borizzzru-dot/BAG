@@ -175,7 +175,9 @@ function pruneFiles(now = Date.now()) {
     if (!st.isFile()) continue;
     if (!m) {
       // Remove only our abandoned temporary uploads, never unknown files.
-      if (name.endsWith('.bag-upload-tmp') && now - st.mtimeMs > 3600000) fs.unlinkSync(p);
+      // Uploads and pruning are synchronous in this single server process.
+      // No live writer can be using a leftover temporary file here.
+      if (name.endsWith('.bag-upload-tmp')) fs.unlinkSync(p);
       continue;
     }
     if (now - st.mtimeMs > FILE_TTL) { fs.unlinkSync(p); continue; }
@@ -184,40 +186,48 @@ function pruneFiles(now = Date.now()) {
   return files;
 }
 function readDeferred(from, to, id) {
-  if (!fileStorageAvailable || !ID_RE.test(from) || !ID_RE.test(to) || !FIELD_ID_RE.test(id)) return null;
+  if (!fileStorageAvailable || typeof from !== 'string' || typeof to !== 'string' ||
+      typeof id !== 'string' || !ID_RE.test(from) || !ID_RE.test(to) || !FIELD_ID_RE.test(id)) return null;
   const p = filePath(from, to, id);
   try {
     const st = fs.lstatSync(p);
     if (!st.isFile() || st.size < 1 || st.size > MAX_SUPPORTED_FRAME ||
         Date.now() - st.mtimeMs > FILE_TTL) return null;
-    const enc = fs.readFileSync(p, 'utf8');
-    return str(enc, MAX_SUPPORTED_FRAME) ? enc : null;
+    const raw = fs.readFileSync(p, 'utf8'), sep = raw.indexOf('\n');
+    if (sep < 36 || sep > 32768) return null;
+    const manifest = raw.slice(0, sep), enc = raw.slice(sep + 1);
+    return str(enc, MAX_SUPPORTED_FRAME, 500000) ? { manifest, enc } : null;
   } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
 }
-function putDeferred(from, to, id, enc) {
-  if (!fileStorageAvailable) return 'storage';
+function putDeferred(from, to, id, enc, manifest) {
+  if (!fileStorageAvailable) return { error: 'storage' };
   const files = pruneFiles();
   const name = fileKey(from, to, id);
-  // A retry may use a different AES-GCM nonce. Keep immutable first payload.
-  if (files.some(f => f.name === name)) return readDeferred(from, to, id) ? null : 'storage';
-  const bytes = Buffer.byteLength(enc);
+  // A retry may use different AES-GCM nonces. Keep the first body AND
+  // manifest together; never queue mismatched metadata after retry/ACK.
+  if (files.some(f => f.name === name)) {
+    const prior = readDeferred(from, to, id);
+    return prior ? { manifest: prior.manifest } : { error: 'storage' };
+  }
+  const stored = manifest + '\n' + enc;
+  const bytes = Buffer.byteLength(stored);
   const total = files.reduce((n, f) => n + f.bytes, 0);
   const fromBytes = files.filter(f => f.from === from).reduce((n, f) => n + f.bytes, 0);
   const toBytes = files.filter(f => f.to === to).reduce((n, f) => n + f.bytes, 0);
   if (files.length >= FILE_COUNT || total + bytes > FILE_GLOBAL ||
-      fromBytes + bytes > FILE_PARTY || toBytes + bytes > FILE_PARTY) return 'file-storage-full';
+      fromBytes + bytes > FILE_PARTY || toBytes + bytes > FILE_PARTY || bytes > MAX_SUPPORTED_FRAME) return { error: 'file-storage-full' };
   const p = filePath(from, to, id), tmp = p + '.bag-upload-tmp';
   let fd;
   try {
     fd = fs.openSync(tmp, 'w', 0o600);
-    fs.writeFileSync(fd, enc, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined;
+    fs.writeFileSync(fd, stored, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined;
     fs.renameSync(tmp, p); syncFileDir();
-    return null;
+    return { manifest };
   } catch (e) {
     if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {}
     try { fs.unlinkSync(tmp); } catch (_) {}
     console.error('attachment persist:', e.code || e.name);
-    return 'storage';
+    return { error: 'storage' };
   }
 }
 
@@ -373,7 +383,7 @@ function flushPending(ws) {
       // Downgrade after queuing: restore the original envelope only if the
       // older client can receive it; otherwise it waits safely for upgrade.
       let enc;
-      try { enc = readDeferred(it.out.from, ws.id, it.out.id); } catch (_) { continue; }
+      try { enc = readDeferred(it.out.from, ws.id, it.out.id)?.enc; } catch (_) { continue; }
       if (!enc || enc.length + 1024 > ws.rxFrameBytes ||
           (ws.rxFrameBytes <= LEGACY_FRAME + ROUTING_HEADROOM && enc.length + 1024 > 6_220_000)) continue;
       restored = { ...it.out, enc }; delete restored.fileDeferred;
@@ -501,6 +511,8 @@ const server = process.env.TLS_CERT && process.env.TLS_KEY
   ? require('https').createServer({ cert: fs.readFileSync(process.env.TLS_CERT), key: fs.readFileSync(process.env.TLS_KEY) }, handler)
   : http.createServer(handler);
 const wss = new WebSocketServer({ server, maxPayload: MAX_FRAME });
+let fileDownloadsActive = 0;
+const FILE_DOWNLOAD_CONCURRENCY = 4;
 const ipRate = new Map(), accountRate = new Map();
 function overRate(map, key, now, limit, window) {
   let r = map.get(key);
@@ -657,14 +669,25 @@ wss.on('connection', (ws, req) => {
         if (!ws.deferredFiles || !from || !str(m.id, 128) || !FIELD_ID_RE.test(m.id) ||
             !str(m.rid, 128) || !FIELD_ID_RE.test(m.rid)) return;
         const result = { type: 'file-result', from, id: m.id, rid: m.rid };
-        if (ws.bufferedAmount > 1024 * 1024 || overRate(accountRate, 'file-get:' + ws.id, now, 6, 60000)) {
+        if (ws.fileGetActive || fileDownloadsActive >= FILE_DOWNLOAD_CONCURRENCY ||
+            ws.bufferedAmount > 1024 * 1024 || overRate(accountRate, 'file-get:' + ws.id, now, 6, 60000)) {
           send(ws, { ...result, reason: 'busy' }); return;
         }
         try {
-          const enc = readDeferred(from, ws.id, m.id);
+          const enc = readDeferred(from, ws.id, m.id)?.enc;
           if (!enc) { send(ws, { ...result, reason: 'expired-or-unavailable' }); return; }
           if (enc.length + 1024 > ws.rxFrameBytes) { send(ws, { ...result, reason: 'update-required' }); return; }
-          send(ws, { ...result, enc });
+          ws.fileGetActive = true;
+          fileDownloadsActive++;
+          let released = false;
+          const release = () => {
+            if (released) return;
+            released = true;
+            ws.fileGetActive = false; fileDownloadsActive--;
+            ws.removeListener('close', release);
+          };
+          ws.once('close', release);
+          if (!send(ws, { ...result, enc }, release)) release();
         } catch (_) { send(ws, { ...result, reason: 'storage' }); }
         return;
       }
@@ -921,9 +944,9 @@ wss.on('connection', (ws, req) => {
           // read the manifest. Persist encrypted body BEFORE accepting/queuing it.
           if (m.type === 'msg' && !self && ws.deferredFiles && fileStorageAvailable &&
               m.deferredEnc && targets.length && targets.every(d => d.deferredFiles === true)) {
-            const err = putDeferred(ws.id, to, m.id, m.enc);
-            if (err) { undelivered(ws, m, to, err); return; }
-            out.enc = m.deferredEnc;
+            const result = putDeferred(ws.id, to, m.id, m.enc, m.deferredEnc);
+            if (result.error) { undelivered(ws, m, to, result.error); return; }
+            out.enc = result.manifest;
             out.fileDeferred = true;
           }
           // Large frames cannot be delivered to an older client. Reject before
