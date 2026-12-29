@@ -297,7 +297,7 @@ private fun PickerDismissHandle(onDismiss: () -> Unit) {
 internal fun GardenAttachmentSheet(
     peerId: String,
     recent: List<Attachment>, contacts: List<Contact>, onDismiss: () -> Unit,
-    onGallery: () -> Unit, onGalleryUris: (List<android.net.Uri>) -> Unit,
+    onGallery: () -> Unit, onGalleryUris: (List<android.net.Uri>) -> Unit, onCamera: () -> Unit,
     onOriginalImage: () -> Unit, onFile: () -> Unit, onMusic: () -> Unit, onPhone: () -> Unit,
     onRecent: (List<Attachment>) -> Unit, onContact: (String) -> Unit, onText: (String) -> Unit,
     onEvent: (String, Long, String) -> Unit,
@@ -331,7 +331,7 @@ internal fun GardenAttachmentSheet(
             if (tab == "contact") "Поиск контактов" else "Поиск музыки")
         key(tab) {
             when (tab) {
-                "gallery" -> DeviceGallery(onGalleryUris, onGallery, Modifier.fillMaxWidth().weight(1f))
+                "gallery" -> DeviceGallery(onGalleryUris, onGallery, onCamera, Modifier.fillMaxWidth().weight(1f))
                 "poll" -> Box(Modifier.fillMaxWidth().weight(1f)) {
                     PollComposer(peerId, onCreated = onDismiss, modifier = Modifier.fillMaxSize())
                 }

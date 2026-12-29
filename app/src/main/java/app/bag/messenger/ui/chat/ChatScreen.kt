@@ -452,6 +452,13 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             if (uris.size > 10) actions.toast("За один раз отправляются не более 10 файлов")
         }
     }
+    val capturePhoto = rememberChatPhotoCapture(
+        peerId = peerId,
+        onCameraOpening = { attach = false; keyboard?.hide(); focusManager.clearFocus() },
+        canOpen = { recMode == null && calls.session.value == null && groupCalls.session.value == null },
+        sendPhoto = { uri -> repo.sendPhoto(peerId, uri) },
+        onError = { actions.toast(it) },
+    )
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris -> sendPicked(uris, "gallery") }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendPicked(uris, "file") }
     val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendPicked(uris, "music") }
@@ -524,9 +531,13 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 actionsVisible = recMode == null,
                 navigationIcon = { IconButton({ if (vctl != null) cancelRoundVideo() else if (recMode != null) finishVoice(true) else onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                 title = {
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !self && recMode == null) { if (isGroup) groupInfo = true else onOpenProfile(peerId) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Avatar(name, peerId, if (garden) 36.dp else 40.dp)
-                        Column {
+                    BoxWithConstraints(Modifier.fillMaxWidth().clickable(enabled = !self && recMode == null) {
+                        if (isGroup) groupInfo = true else onOpenProfile(peerId)
+                    }) {
+                      val showAvatar = maxWidth >= 112.dp
+                      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (showAvatar) Avatar(name, peerId, if (garden) 36.dp else 40.dp)
+                        Column(Modifier.weight(1f)) {
                             Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                             if (isGroup) {
                                 val tp = peerId in typing
@@ -542,28 +553,24 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                 color = if (peerId in typing || peerId in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                      }
                     }
                 },
                 actions = {
                     if (!self && !isGroup && webrtc && recMode == null) {
                         IconButton({ actions.startCall(peerId, false) }) { Icon(Icons.Default.Call, "Звонок") }
-                        // Video call remains available in the overflow menu, leaving room for the contact name.
+                        IconButton({ actions.startCall(peerId, true) }) { Icon(Icons.Default.Videocam, "Видеозвонок") }
                     }
                     if (isGroup && !departed && webrtc && recMode == null) {
                         val others = chat?.members.orEmpty().filter { it != repo.myId }
                         if (others.isNotEmpty()) {
                             IconButton({ if (others.size < GROUP_MAX) actions.startGroupCall(others, false) else gcPick = false }) { Icon(Icons.Default.Call, "Групповой звонок") }
-                            // Group video call is in the overflow menu.
+                            IconButton({ if (others.size < GROUP_MAX) actions.startGroupCall(others, true) else gcPick = true }) { Icon(Icons.Default.Videocam, "Групповой видеозвонок") }
                         }
                     }
                     if (recMode == null) Box {
                         IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
                         DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                            if (!self && !isGroup && webrtc) DropdownMenuItem({ Text("Видеозвонок") }, { menu = false; actions.startCall(peerId, true) }, leadingIcon = { Icon(Icons.Default.Videocam, null) })
-                            if (isGroup && !departed && webrtc) {
-                                val others = chat?.members.orEmpty().filter { it != repo.myId }
-                                if (others.isNotEmpty()) DropdownMenuItem({ Text("Групповой видеозвонок") }, { menu = false; if (others.size < GROUP_MAX) actions.startGroupCall(others, true) else gcPick = true }, leadingIcon = { Icon(Icons.Default.Videocam, null) })
-                            }
                             if (self) DropdownMenuItem({ Text("Разделы избранного") }, { menu = false; savedPanel = true })
                             DropdownMenuItem(
                                 { Text("Уведомления") },
@@ -946,6 +953,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         peerId, recentAttachments, state.contacts.filter { it.id != peerId }, onDismiss = { attach = false },
         onGallery = { attach = false; photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
         onGalleryUris = { sendPicked(it, "gallery") },
+        onCamera = capturePhoto,
         onOriginalImage = { attach = false; filePicker.launch(arrayOf("image/*", "video/*")) },
         onFile = { attach = false; filePicker.launch(arrayOf("*/*")) },
         onMusic = { attach = false; musicPicker.launch(arrayOf("audio/*")) },
