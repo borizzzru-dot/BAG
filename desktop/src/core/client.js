@@ -168,7 +168,7 @@ export class BagClient extends Emitter {
     this.#stopped = true; this.#backoff = 1000;
   }
   #ws = null; #stopped; #backoff; #timers = {}; #lastRx = 0; #linkWaiter = null; #saveT = null; #asks = new Set();
-  #incoming=Promise.resolve(); #pendingIn=0; #sending=new Set(); #lastSent=new Map(); #downloads=new Set(); #saveChain=Promise.resolve();
+  #incomingQueue=[]; #incomingTimer=null; #incomingActive=false; #pendingIn=0; #sending=new Set(); #lastSent=new Map(); #downloads=new Set(); #saveChain=Promise.resolve();
   #endpoint = 0; #endpointBase = ''; #callOut = Promise.resolve(); #callIn = Promise.resolve(); #outCount=0; #inCount=0;
 
   get me() { return this.state.profile?.id; }
@@ -187,22 +187,62 @@ export class BagClient extends Emitter {
     this.#saveChain=task.catch(()=>false);
     return task;
   }
-  async #receiveDurable(m, handler) {
+  #receiveDurable(m, handler) {
     const ws=this.#ws;
     if(this.#pendingIn>=16){this.reconnect();return;}
     this.#pendingIn++;
-    this.#incoming=this.#incoming.then(async()=>{
-      if(ws!==this.#ws) return;
-      const stamp=F.validId(m.deliveryId)?[m.deliveryId,m.type,m.from,m.id].join(':'):null;
-      const seen=this.state.deliverySeen||(this.state.deliverySeen=[]);
-      const valid=stamp&&seen.includes(stamp)?true:await handler(m);
-      if(!valid) return;
-      if(stamp&&!seen.includes(stamp)){seen.push(stamp);if(seen.length>4096)seen.splice(0,seen.length-4096);}
-      if(!await this.#persist()) {this.emit('storage-error','incoming');this.reconnect();return;}
-      if(ws!==this.#ws)return;
-      if(m.type==='msg'&&this.state.settings.sendReceipts&&F.validAccount(m.from)&&F.validId(m.id)&&!this.send({type:'ack',to:m.from,id:m.id}))return;
-      if(this.durable&&F.validId(m.deliveryId))this.send({type:'delivery-ack',deliveryId:m.deliveryId});
-    }).catch(()=>{this.emit('storage-error','incoming');}).finally(()=>this.#pendingIn--);
+    this.#incomingQueue.push({ws,m,handler});
+    this.#scheduleIncoming();
+  }
+  #scheduleIncoming(){
+    if(this.#incomingActive||!this.#incomingQueue.length)return;
+    // Server sends at most four unconfirmed durable envelopes. Collect that
+    // small window for a single strict history transaction, not a full-DB
+    // rewrite per envelope. A lone message waits at most one short window.
+    const live=this.#incomingQueue[0].m.type==='msg';
+    if(live||this.#incomingQueue.length>=4){
+      clearTimeout(this.#incomingTimer);this.#incomingTimer=null;
+      void this.#drainIncoming();return;
+    }
+    if(this.#incomingTimer===null)this.#incomingTimer=setTimeout(()=>{
+      this.#incomingTimer=null;void this.#drainIncoming();
+    },12);
+  }
+  async #drainIncoming(){
+    if(this.#incomingActive)return;
+    this.#incomingActive=true;
+    // Ordinary incoming messages emit end-to-end receipts, which share the
+    // server's general signaling rate limit. Do not accelerate that lane.
+    const nextLive=this.#incomingQueue.findIndex(x=>x.m.type==='msg');
+    const count=nextLive===0?1:Math.min(4,nextLive<0?this.#incomingQueue.length:nextLive);
+    const batch=this.#incomingQueue.splice(0,count),applied=[];
+    try{
+      for(const {ws,m,handler} of batch){
+        if(ws!==this.#ws)continue;
+        try{
+          const stamp=F.validId(m.deliveryId)?[m.deliveryId,m.type,m.from,m.id].join(':'):null;
+          const seen=this.state.deliverySeen||(this.state.deliverySeen=[]);
+          const valid=stamp&&seen.includes(stamp)?true:await handler(m);
+          if(!valid)continue;
+          if(stamp&&!seen.includes(stamp)){seen.push(stamp);if(seen.length>4096)seen.splice(0,seen.length-4096);}
+          applied.push({ws,m});
+        }catch{this.emit('storage-error','incoming');}
+      }
+      if(!applied.length)return;
+      if(!await this.#persist()){
+        this.emit('storage-error','incoming');
+        if(applied.some(x=>x.ws===this.#ws))this.reconnect();
+        return;
+      }
+      for(const {ws,m} of applied){
+        if(ws!==this.#ws)continue;
+        if(m.type==='msg'&&this.state.settings.sendReceipts&&F.validAccount(m.from)&&F.validId(m.id)&&!this.send({type:'ack',to:m.from,id:m.id}))continue;
+        if(this.durable&&F.validId(m.deliveryId))this.send({type:'delivery-ack',deliveryId:m.deliveryId});
+      }
+    }catch{this.emit('storage-error','incoming');}
+    finally{
+      this.#pendingIn-=batch.length;this.#incomingActive=false;this.#scheduleIncoming();
+    }
   }
   // ---------- соединение ----------
   start() {
