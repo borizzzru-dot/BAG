@@ -357,7 +357,17 @@ def main():
             find("Только у меня")
             assert not any(n.get("text")=="У всех участников" for n in nodes()), "Mixed incoming/outgoing selection must not offer remote deletion"
             tap("Отмена")
+            # Wait until the confirmation Dialog has left the window before
+            # pressing system Back; otherwise Android consumes Back in the closing dialog.
+            deadline=time.monotonic()+8
+            while time.monotonic()<deadline:
+                if not any(n.get("text")=="Удалить сообщения?" for n in nodes()): break
+                time.sleep(.2)
+            else: raise AssertionError("Delete confirmation did not close")
+            find("Выбрано: 2")
+            time.sleep(.5)
             back()
+            find("Прикрепить", timeout=12)
             find("Smoke incoming")
             find("Smoke outgoing")
             tap("Эмодзи")
