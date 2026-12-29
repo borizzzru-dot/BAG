@@ -52,6 +52,16 @@ fun PermissionsSection(modifier: Modifier = Modifier) {
     val camera = remember(revision) { allowed(Manifest.permission.CAMERA) }
     val notifications = remember(revision) { NotificationManagerCompat.from(ctx).areNotificationsEnabled() }
     val location = remember(revision) { allowed(Manifest.permission.ACCESS_COARSE_LOCATION) || allowed(Manifest.permission.ACCESS_FINE_LOCATION) }
+    val galleryStatus = remember(revision) {
+        when {
+            Build.VERSION.SDK_INT >= 33 && allowed(Manifest.permission.READ_MEDIA_IMAGES) && allowed(Manifest.permission.READ_MEDIA_VIDEO) -> "Все фото и видео"
+            Build.VERSION.SDK_INT >= 34 && allowed(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) -> "Выбранные фото и видео"
+            Build.VERSION.SDK_INT >= 33 && allowed(Manifest.permission.READ_MEDIA_IMAGES) -> "Только фото"
+            Build.VERSION.SDK_INT >= 33 && allowed(Manifest.permission.READ_MEDIA_VIDEO) -> "Только видео"
+            Build.VERSION.SDK_INT < 33 && allowed(Manifest.permission.READ_EXTERNAL_STORAGE) -> "Доступ разрешён"
+            else -> "Не разрешено; доступен системный выбор"
+        }
+    }
     val micRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++ }
     val camRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++ }
     val notifRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++ }
@@ -77,12 +87,15 @@ fun PermissionsSection(modifier: Modifier = Modifier) {
             if (microphone) "Разрешено" else "Не разрешено", if (microphone) null else "Разрешить") {
             micRequest.launch(Manifest.permission.RECORD_AUDIO)
         }
-        PermissionCard("Камера", "Видеозвонки и запись видеокружков.",
+        PermissionCard("Камера", "Фото, видеозвонки и запись видеокружков.",
             if (camera) "Разрешено" else "Не разрешено", if (camera) null else "Разрешить") {
             camRequest.launch(Manifest.permission.CAMERA)
         }
-        PermissionCard("Фото, видео, файлы и музыка",
-            "При выборе вложения Android предложит выбрать нужные элементы. Только выбранные файлы будут доступны BAG.",
+        PermissionCard("Фото и видео",
+            "Встроенная галерея показывает медиа, доступные по разрешению Android. Можно дать частичный доступ на Android 14+, отказать и использовать системный выбор. Отправляются только выбранные вами элементы.",
+            galleryStatus, null) {}
+        PermissionCard("Документы и музыка",
+            "Системный выбор предоставляет доступ только к выбранным файлам.",
             "Доступ по выбору", null) {}
         PermissionCard("Контакты", "Можно выбрать отдельный контакт из телефонной книги. Вся адресная книга не запрашивается.",
             "Доступ по выбору", null) {}
