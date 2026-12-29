@@ -867,18 +867,29 @@ def main():
             tap("Воспроизвести")
             tap("Закрыть просмотр")
             find("Прикрепить")
-            # External gallery -> BAG chooser with a real MediaStore content URI.
-            rows = shell("content","query","--uri","content://media/external/video/media","--projection","_id:_display_name")
-            candidate = next((line for line in rows.splitlines() if "BAG-smoke-video.mp4" in line), "")
-            match = re.search(r"_id=(\d+)",candidate)
-            assert match, "Cannot locate synthetic MediaStore video id"
-            share_uri = "content://media/external/video/media/" + match.group(1)
+            # External app sends a genuine scoped URI grant (the adb Intent
+            # parser does not reliably migrate EXTRA_STREAM to ClipData).
+            from android_share_fixture import install_share_fixture, PACKAGE as GALLERY_PACKAGE
+            install_share_fixture(clip, adb)
             prior_files = {name for name in shell("run-as",PACKAGE,"ls","files/att").splitlines() if name.endswith(".mp4")}
             assert len(prior_files)==1, "Expected exactly one original queued attachment"
-            shell("am","start","-W","-n",f"{PACKAGE}/.ShareMediaActivity","-a","android.intent.action.SEND",
-                  "-t","video/mp4","--eu","android.intent.extra.STREAM",share_uri,"--grant-read-uri-permission")
+            sender = f"{GALLERY_PACKAGE}/.ShareActivity"
+            # No-grant attempt must fail closed before showing any recipients.
+            print(shell("am","start","-W","-n",sender,"--ez","without_grant","true"), flush=True)
             find("Поделиться через BAG")
-            find("Кому отправить?")
+            find("Галерея не предоставила безопасный доступ")
+            capture("external-share-invalid-grant")
+            tap("Закрыть")
+            # Grant from the actual independent gallery UID; then cancel once.
+            print(shell("am","start","-W","-n",sender), flush=True)
+            find("Поделиться через BAG")
+            find("Кому отправить?", timeout=35)
+            tap("Smoke Peer")
+            tap("Отмена")
+            assert {name for name in shell("run-as",PACKAGE,"ls","files/att").splitlines() if name.endswith(".mp4")} == prior_files
+            print(shell("am","start","-W","-n",sender), flush=True)
+            find("Поделиться через BAG")
+            find("Кому отправить?", timeout=35)
             capture("external-share-chooser")
             tap("Smoke Peer")
             find("Отправить")
