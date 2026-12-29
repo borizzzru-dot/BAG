@@ -30,7 +30,8 @@ import java.io.File
 @Composable
 internal fun InlineBagMedia(a: Attachment, onOpen: () -> Unit) {
     val gif = a.mime.equals("image/gif", true)
-    val modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth().heightIn(min = 100.dp, max = 220.dp)
+    val customEmoji = a.name.startsWith("bag-emoji_") && !gif
+    val modifier = (if (customEmoji) Modifier.size(60.dp) else Modifier.widthIn(max = 220.dp).fillMaxWidth().heightIn(min = 100.dp, max = 220.dp))
         .clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpen)
     val path = a.path
     if (gif && Build.VERSION.SDK_INT >= 28) {
@@ -63,6 +64,6 @@ internal fun InlineBagMedia(a: Attachment, onOpen: () -> Unit) {
         value = withContext(Dispatchers.IO) { path?.let { BoundedImages.decodeFile(it, 360)?.asImageBitmap() } }
     }
     val image = bitmap
-    if (image != null) Image(image, if (gif) "GIF" else "Стикер", modifier.aspectRatio(1f), contentScale = ContentScale.Fit)
-    else Box(modifier, contentAlignment = Alignment.Center) { Text(if (gif) "Открыть GIF" else "Открыть стикер") }
+    if (image != null) Image(image, if (gif) "GIF" else if (customEmoji) "Авторский эмодзи" else "Стикер", modifier.aspectRatio(1f), contentScale = ContentScale.Fit)
+    else Box(modifier, contentAlignment = Alignment.Center) { Text(if (gif) "Открыть GIF" else if (customEmoji) "Эмодзи" else "Открыть стикер") }
 }

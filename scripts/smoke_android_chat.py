@@ -172,6 +172,49 @@ def frame_pixel(frame, x, y):
     pos=offset+(y*w+x)*4
     return raw[pos:pos+3]
 
+def composer_band_delta(baseline, actual, composer):
+    """Compare the old input capsule's pixel band with the same empty Chats list.
+    Accessibility alone cannot catch a translucent, non-interactive ghost layer."""
+    _,w,h,_ = baseline
+    assert actual[1:3] == baseline[1:3], "Screen geometry changed during Back"
+    top = max(h//2, composer[1] - h//120)
+    bottom = min(h-h//60, composer[3] + h//120)
+    assert bottom > top, f"Invalid sampled composer band: {composer}"
+    deltas = [
+        max(abs(a-b) for a,b in zip(frame_pixel(baseline,x,y),frame_pixel(actual,x,y)))
+        for x in range(w//20,w*19//20,max(2,w//60))
+        for y in range(top,bottom,max(2,(bottom-top)//18))
+    ]
+    return sum(deltas)/max(1,len(deltas)), sum(d>24 for d in deltas)/max(1,len(deltas))
+
+def assert_chat_return_clean(baseline, composer, close, tag, ime_was_open=False):
+    # Take the first visual sample before uiautomator waits for idle; a 700ms
+    # crossfade can disappear by the time a normal UI dump returns.
+    close()
+    time.sleep(.25)
+    early=raw_frame()
+    capture(tag+"-back-early")
+    early_mean,early_bad=composer_band_delta(baseline,early,composer)
+    if not ime_was_open:
+        assert early_mean <= 12 and early_bad <= .15, f"Composer ghost during Back ({tag}): mean={early_mean:.1f}, changed={early_bad:.3f}"
+    # With the IME open, its independent OS exit animation may still occupy
+    # the lower band in the first frame. Check visual cleanup after it settles.
+    find_tab("Чаты")
+    find("Smoke Peer")
+    time.sleep(.35)
+    visible=list(nodes())
+    for node in visible:
+        desc=node.get("content-desc","")
+        label=node.get("text","")
+        assert desc not in ("Прикрепить","Эмодзи","Отправить") and label!="Сообщение", f"Composer still composed off-route: {desc or label}"
+        assert not desc.startswith(("Голосовое сообщение: нажать","Видеокружок: нажать")), f"Record button leaked off-route: {desc}"
+    assert not re.search(r"mInputShown\s*=\s*true",shell("dumpsys","input_method")), "Keyboard remained open outside chat"
+    settled=raw_frame()
+    mean,bad=composer_band_delta(baseline,settled,composer)
+    print(f"{tag}: Back pixels early={early_mean:.2f}/{early_bad:.3f}, settled={mean:.2f}/{bad:.3f}",flush=True)
+    assert mean<=5 and bad<=.035, f"Stale composer pixels after Back ({tag}): mean={mean:.1f}, changed={bad:.3f}"
+    capture(tag+"-back-settled")
+
 def scroll_find(label, forward=True):
     _,w,h,_=raw_frame()
     for _ in range(5):
@@ -319,6 +362,12 @@ def main():
                      "theme": "LIGHT", "ka": False, "au": False, "nm": False, "nc": False},
         "accountServer": "wss://127.0.0.1:1",
     }
+    if phase == "features":
+        # A few older synthetic rows give us a real anchor near the top and
+        # retain the two known recent messages adjacent to the composer.
+        older = [{"id": f"context_top_{i}", "me": False, "text": f"Context anchor {i:02d}",
+                  "t": now-100000+i*1000, "st": "DELIVERED"} for i in range(10)]
+        fake["messages"]["smoke_peer"] = older + fake["messages"]["smoke_peer"]
     if phase == "media":
         # Only synthetic in-app files, never real user data. The server URL is
         # loopback and inaccessible. Private paths deliberately match AttachmentStore.
@@ -399,6 +448,20 @@ def main():
             tap("Close app")
             find("Smoke incoming", timeout=30)
         find("Smoke outgoing")
+        if phase == "garden":
+            # System Back from a normal chat in the existing Garden palette.
+            back()
+            find_tab("Чаты")
+            find("Smoke Peer")
+            time.sleep(.35)
+            garden_list=raw_frame()
+            capture("garden-list-before-chat")
+            tap("Smoke Peer")
+            find("Smoke outgoing")
+            garden_composer=bounds("Прикрепить")
+            assert_chat_return_clean(garden_list,garden_composer,back,"garden")
+            tap("Smoke Peer")
+            find("Smoke outgoing")
         if phase == "social":
             for action in ("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"):
                 for mime in ("image/jpeg", "video/mp4"):
@@ -462,16 +525,74 @@ def main():
             find("Выбрать GIF на устройстве")
             find("До слёз")
             capture("gif-collection")
+            tap("GIF из интернета — KLIPY")
+            find("Каталог KLIPY не подключён")
+            find("Ключ API KLIPY")
+            capture("klipy-opt-in")
+            back()
+            find("Прикрепить")
+            tap("Эмодзи")
             tap("Стикеры")
             find("С улыбкой")
             capture("sticker-collection")
+            tap("Эмодзи")
+            tap("Создать эмодзи")
+            find("Название в коллекции")
+            tap("Название в коллекции")
+            shell("input","text","SmokeEmoji")
             back()
+            scroll_find("Текст или эмодзи поверх")
+            tap("Текст или эмодзи поверх")
+            shell("input","text","BAG")
+            back()
+            find("BAG")
+            tap("Сохранить")
+            find("Мои")
+            find("SmokeEmoji")
+            capture("custom-emoji-library")
+            tap("SmokeEmoji")
+            find("Авторский эмодзи",timeout=30)
+            find("Прикрепить")
+            capture("custom-emoji-sent")
+            tap("Эмодзи")
+            tap("Мои")
+            hold("SmokeEmoji",800)
+            find("Удалить")
+            tap("Удалить")
+            find("Пока нет своих изображений.")
+            back()
+            find("Авторский эмодзи")
             find("Прикрепить")
         if phase == "features":
-            # Long-press on the bubble padding instead of on the text.
+            # Top-row tap opens a contextual menu below the bubble. Its
+            # content remains between actual header and composer on screen.
+            header=bounds("Smoke Peer")
+            composer=bounds("Прикрепить")
+            choices=[]
+            for n in nodes():
+                label = re.search(r"Context anchor \d+", (n.get("text","")+" "+n.get("content-desc","")))
+                if label:
+                    bs=tuple(map(int,re.findall(r"\d+",n.attrib["bounds"])))
+                    if bs[1] >= header[3]+8 and bs[3] <= composer[1]-8:
+                        choices.append((bs[1],label.group(),bs))
+            assert choices, "No visible older context anchor"
+            _,label,top_anchor=min(choices)
+            tap(label)
+            reply=bounds("Ответить")
+            assert reply[1]>=top_anchor[3] and reply[3]<=composer[1], (top_anchor,reply,composer)
+            capture("context-menu-below")
+            # A tap on the toolbar is outside the menu, so it only dismisses.
+            shell("input","tap",str((header[0]+header[2])//2),str((header[1]+header[3])//2))
+            find("Прикрепить")
+            # Long-press on the bubble padding instead of on the text. The
+            # bottom anchor must place the contextual menu above the bubble.
             x1,y1,x2,y2=bounds("Smoke incoming")
             x=max(1,x1-10); y=(y1+y2)//2
             shell("input","swipe",str(x),str(y),str(x),str(y),"700")
+            choose=bounds("Выбрать")
+            assert choose[3] <= y1 and choose[1] >= header[3], (choose,(x1,y1,x2,y2),header)
+            capture("context-menu-above")
+            tap("Выбрать")
             find("Выбрано: 1")
             tap("Сообщение: Smoke outgoing")
             find("Выбрано: 2")
@@ -494,6 +615,10 @@ def main():
             find("Прикрепить", timeout=12)
             find("Smoke incoming")
             find("Smoke outgoing")
+            tap("Smoke outgoing")
+            find("Изменить")
+            back()
+            find("Прикрепить")
             tap("Эмодзи")
             tap("Живые эмодзи")
             capture("animated-emoji-picker")
@@ -771,11 +896,17 @@ def main():
             settings_title = top_title_geometry("Настройки")
             capture("glass-settings")
             tap("Чаты")
+            find_tab("Чаты")
+            find("Smoke Peer")
+            time.sleep(.35)
+            glass_list=raw_frame()
+            capture("glass-list-before-chat")
             tap("Smoke Peer")
             # Header, message and composer must all own non-overlapping viewport regions.
             _, _, _, header_bottom = bounds("Smoke Peer")
             _, msg_top, _, msg_bottom = bounds("Smoke outgoing")
-            _, composer_top, _, _ = bounds("Прикрепить")
+            glass_composer=bounds("Прикрепить")
+            _, composer_top, _, _ = glass_composer
             assert header_bottom <= msg_top < msg_bottom <= composer_top, "chat overlaps glass chrome"
             capture("glass-chat")
             tap("Прикрепить")
@@ -788,9 +919,57 @@ def main():
             assert_file_sheet_stable()
             back()
             find("Прикрепить")
-            tap("Назад")
+            assert_chat_return_clean(glass_list,glass_composer,lambda:tap("Назад"),"glass")
+            # Toolbar Back with the actual composer focused must also dismiss
+            # the IME and retire its glass layer, not merely hide the icons.
+            tap("Smoke Peer")
+            find("Smoke outgoing")
+            focus_bounds=bounds("Прикрепить")
+            emoji_bounds=bounds("Эмодзи")
+            # An empty BasicTextField exports an EditText node, but its separate
+            # decorative placeholder "Сообщение" need not be in the UI dump.
+            # Locate the actual composer edit field, not its painted text.
+            left,right=emoji_bounds[2],focus_bounds[0]
+            top,bottom=focus_bounds[1],focus_bounds[3]
+            assert right-left>=24 and bottom>top, f"Invalid composer geometry: {emoji_bounds}, {focus_bounds}"
+            candidates=[]
+            for node in nodes():
+                if "EditText" not in node.get("class","") and node.get("editable")!="true":
+                    continue
+                x1,y1,x2,y2=map(int,re.findall(r"\d+",node.attrib["bounds"]))
+                overlap=max(0,min(right,x2)-max(left,x1))*max(0,min(bottom,y2)-max(top,y1))
+                if overlap>0:
+                    candidates.append((overlap,(x1,y1,x2,y2)))
+            if candidates:
+                _,(x1,y1,x2,y2)=max(candidates,key=lambda item:item[0])
+                # Clamp to the composer gap in case accessibility expanded its hit bounds.
+                x=(max(left,x1)+min(right,x2))//2
+                y=(max(top,y1)+min(bottom,y2))//2
+                print(f"Focusing composer EditText bounds {(x1,y1,x2,y2)}",flush=True)
+            else:
+                # On Compose/OEM versions hiding empty editable semantics, tap
+                # the measured text area bounded by the two actual composer icons.
+                x,y=(left+right)//2,(top+bottom)//2
+                print(f"Focusing composer text area at {(x,y)}",flush=True)
+            shell("input","tap",str(x),str(y))
+            deadline=time.monotonic()+8
+            focused=ime_shown=moved=False
+            while time.monotonic()<deadline:
+                visible=list(nodes())
+                focused=any(
+                    ("EditText" in n.get("class","") or n.get("editable")=="true") and n.get("focused")=="true"
+                    for n in visible
+                )
+                ime_shown=bool(re.search(r"mInputShown\s*=\s*true",shell("dumpsys","input_method")))
+                moved=bounds("Прикрепить")[1] < focus_bounds[1]-20
+                if focused or ime_shown or moved:
+                    break
+                time.sleep(.25)
+            print(f"Focused composer: edit focus={focused}, software IME={ime_shown}, moved={moved}",flush=True)
+            assert focused or ime_shown or moved, "Composer did not acquire real input focus"
+            capture("glass-composer-focused")
+            assert_chat_return_clean(glass_list,glass_composer,lambda:tap("Назад"),"glass-focused",ime_was_open=ime_shown or moved)
             find("Контакты")
-            find("Smoke Peer")
             capture("glass-chats")
             chats_title=top_title_geometry("Чаты")
             tap("Меню")
