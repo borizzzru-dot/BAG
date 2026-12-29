@@ -29,7 +29,7 @@ async function newApp(n, name, id, extra=[]) {
 }
 
 test('регистрация в интерфейсе, чат и обмен сообщениями между двумя окнами', async () => {
-  const a = await newApp(1, 'Алиса', 'ui_alice',['--bag-pip-test']), b = await newApp(2, 'Боб', 'ui_bob',['--bag-pip-test']);
+  const a = await newApp(1, 'Алиса', 'ui_alice',['--bag-pip-test','--bag-focus-test']), b = await newApp(2, 'Боб', 'ui_bob',['--bag-pip-test','--bag-focus-test']);
   // Алиса ищет Боба по ID и пишет
   await a.ev(`(()=>{const s=document.querySelector('.search input');s.value='ui_bob';s.dispatchEvent(new Event('input'));})()`);
   await a.until(`!!document.querySelector('.chat-i')`);
@@ -62,6 +62,19 @@ test('видеозвонок между двумя окнами Electron: сое
   assert.equal(await a.ev(`__bag.calls.s.dualVideo&&__bag.calls.s.enc&&__bag.calls.s.peerCamOn`),true);
   assert.equal(await b.ev(`__bag.calls.s.dualVideo&&__bag.calls.s.enc&&__bag.calls.s.peerCamOn`),true);
   await a.ev(`window.__cameraSender=__bag.calls.cameraTx.sender;window.__cameraTrack=__cameraSender.track;`);
+  // The actual native fullscreen transition fills the monitor, with all call tiles hidden.
+  const oldFocusWindow=await a.ev(`native.callFocusState()`);
+  await rclick(a,'.call video.remote');
+  await a.until(`native.callFocusState().then(s=>s.fullscreen&&s.engaged&&document.querySelector('.call.focus-video')&&Math.abs(s.bounds.width-screen.width)<=2&&Math.abs(s.bounds.height-screen.height)<=2)`,15000);
+  assert.equal(await a.ev(`(()=>{const c=document.querySelector('.call');return ['.ctl','.top','.pip','.self-pip','.share-badge'].every(q=>getComputedStyle(c.querySelector(q)).display==='none')&&c.dataset.mainRole==='camera'&&Math.round(c.getBoundingClientRect().top)===0&&Math.round(c.getBoundingClientRect().bottom)===innerHeight})()`),true);
+  assert.equal(await a.ev(`__bag.calls.cam.enabled&&__bag.calls.cameraTx.sender.track===__cameraTrack`),true);
+  await rclick(a,'.call video.remote');
+  await a.until(`native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring&&!document.querySelector('.call.focus-video'))`,15000);
+  assert.deepEqual((await a.ev(`native.callFocusState()`)).bounds,oldFocusWindow.bounds);
+  await rclick(a,'.call video.remote');await a.until(`native.callFocusState().then(s=>s.fullscreen&&s.engaged)`);
+  for(const type of ['keyDown','keyUp'])await a.cdp('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
+  await a.until(`native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring)`);
+  assert.deepEqual((await a.ev(`native.callFocusState()`)).bounds,oldFocusWindow.bounds);
   // Настоящее сворачивание BrowserWindow: видео собеседника переиспользуется без второй аудиодорожки.
   try{
   await a.ev(`window.__callPc=__bag.calls.pc;window.__audioCount=document.querySelectorAll('audio').length;native.minimizeCallWindow()`);
@@ -114,6 +127,26 @@ test('видеозвонок между двумя окнами Electron: сое
   assert.equal(await b.ev(`document.querySelector('.call .feed-label').textContent+'|'+document.querySelector('.call .pip .lbl').textContent`),'Камера собеседника|Экран собеседника');
   await rclick(b,'.call .pip');
   await b.until(`document.querySelector('.call').dataset.mainRole==='screen'`);
+  // Immersive screen mode keeps the two remote feeds plus an optional, separately closeable self preview.
+  const beforePeerFull=await b.ev(`native.callFocusState()`);
+  await rclick(b,'.call video.remote');
+  await b.until(`native.callFocusState().then(s=>s.fullscreen&&s.engaged&&document.querySelector('.call.focus-video')?.dataset.mainRole==='screen'&&document.querySelector('.call').dataset.secondaryRole==='camera'&&getComputedStyle(document.querySelector('.call .self-pip')).display!=='none'&&document.querySelector('.call .self-pip video').videoWidth>0)`,15000);
+  assert.equal(await b.ev(`getComputedStyle(document.querySelector('.call .ctl')).display==='none'&&getComputedStyle(document.querySelector('.call .top')).display==='none'&&getComputedStyle(document.querySelector('.call .pip')).display!=='none'`),true);
+  await rclick(b,'.call .pip');
+  await b.until(`document.querySelector('.call.focus-video')?.dataset.mainRole==='camera'&&document.querySelector('.call').dataset.secondaryRole==='screen'`);
+  assert.equal(await b.ev(`native.callFocusState().then(s=>s.fullscreen&&s.engaged)`),true);
+  await rclick(b,'.call .self-pip .self-close');
+  await b.until(`getComputedStyle(document.querySelector('.call .self-pip')).display==='none'`);
+  assert.equal(await b.ev(`__bag.calls.s.camOn&&__bag.calls.cam.enabled&&__bag.calls.cameraTx.sender.track===__bag.calls.cam&&native.callFocusState().then(s=>s.engaged)`),true);
+  await b.ev(`document.querySelector('.call video.remote').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:250,clientY:250}))`);
+  await b.until(`[...document.querySelectorAll('.cm button')].some(x=>x.textContent.includes('Показать моё видео'))`);
+  await b.ev(`[...document.querySelectorAll('.cm button')].find(x=>x.textContent.includes('Показать моё видео')).click()`);
+  await b.until(`getComputedStyle(document.querySelector('.call .self-pip')).display!=='none'`);
+  await rclick(b,'.call .pip');
+  await b.until(`document.querySelector('.call.focus-video')?.dataset.mainRole==='screen'`);
+  await rclick(b,'.call video.remote');
+  await b.until(`native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring&&!document.querySelector('.call.focus-video'))`);
+  assert.deepEqual((await b.ev(`native.callFocusState()`)).bounds,beforePeerFull.bounds);
   // The receiver's native floating window follows the remote camera, never the shared screen.
   await b.ev(`native.minimizeCallWindow()`);
   await b.until(`native.callPipState().then(s=>s.open&&s.visible&&s.top)`,15000);
@@ -186,8 +219,13 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.until(`!__bag.calls.s.sharing`);
   await a.ev(`(()=>{const t=__win10,c=__bag.calls;t.osc.stop();t.ac.close();__bag.native=t.oldNative;c.env.native=t.oldEnvNative;c.env.mediaDevices=t.oldMedia;window.AudioContext=t.OldAC;navigator.mediaDevices.enumerateDevices=t.enumerate;})()`);
   await b.ev(`__shareMeter.ac.close()`);
-  await a.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
-  await a.until(`!document.querySelector('.call')`); await b.until(`!document.querySelector('.call')`, 10000);
+  const beforeHangup=await a.ev(`native.callFocusState()`);
+  await rclick(a,'.call video.remote');await a.until(`native.callFocusState().then(s=>s.fullscreen&&s.engaged)`);
+  await b.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
+  await a.until(`!document.querySelector('.call')&&native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring)`);
+  await b.until(`!document.querySelector('.call')`,10000);
+  assert.deepEqual((await a.ev(`native.callFocusState()`)).bounds,beforeHangup.bounds);
+
 });
 
 // настоящий щелчок мыши по центру элемента (программный .click() обходит mousedown и скрывает ошибки меню)

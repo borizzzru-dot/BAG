@@ -10,7 +10,11 @@ module.exports.launch = async function launch(port, dataDir, extra = []) {
   port = await freePort(port);
   const electron = require('electron');
   const windows=process.platform==='win32';
-  const p = spawn(windows?electron:'xvfb-run', [...(windows?[]:['-a',electron,'--no-sandbox']), '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${dataDir}`, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', ...(process.env.BAG_TEST_OS_KEYRING==='1' ? ['--password-store=gnome-libsecret'] : []), ...extra, path.join(__dirname, '..')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  // Actual X11 fullscreen needs a window manager. Only the fullscreen peer fixture uses one;
+  // no app or test shims resize the window or pretend that EWMH fullscreen succeeded.
+  const managed=!windows&&extra.includes('--bag-focus-test');
+  const prefix=windows?[]:managed?['-a','sh','-c','openbox >/dev/null 2>&1 & wm=$!; trap "kill $wm 2>/dev/null || :" EXIT; sleep 0.5; "$@"','bag-wm',electron,'--no-sandbox']:['-a',electron,'--no-sandbox'];
+  const p = spawn(windows?electron:'xvfb-run', [...prefix, '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${dataDir}`, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', ...(process.env.BAG_TEST_OS_KEYRING==='1' ? ['--password-store=gnome-libsecret'] : []), ...extra, path.join(__dirname, '..')], { stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; p.stdout.on('data', (d) => (log += d)); p.stderr.on('data', (d) => (log += d));
   let target;
   for (let i = 0; i < 80 && !target; i++) { await sleep(500); try { const l = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); target = l.find((t) => t.type === 'page' && t.url.startsWith('app://')); } catch {} }

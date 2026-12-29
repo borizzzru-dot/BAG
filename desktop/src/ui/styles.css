@@ -173,3 +173,20 @@ mark{background:#ffd54f;color:#000;border-radius:3px;padding:0 1px}
 .call .pip .lbl.dual-label{inset:auto 5px 5px 5px;min-height:22px;padding:3px 6px;border-radius:6px;background:#111b;color:#fff;font-size:11px;pointer-events:none}
 .call.dual-peer-share .pip video{object-fit:contain;transform:none}
 .call .pip:focus-visible{outline:2px solid #8ac5ff;outline-offset:2px}
+
+/* Native immersive call: only video planes remain. Native caption geometry is restored by its existing observer. */
+html[data-call-focus=on] #bag-caption{display:none!important}
+html[data-call-focus=on] .call.focus-video{inset:0!important;border:0!important;border-radius:0!important}
+.call.focus-video .top,.call.focus-video .ctl,.call.focus-video .share-badge,.call.focus-video .pttbadge,.call.focus-video .pop,.call.focus-video .moremenu,.call.focus-video .feed-label,.call.focus-video .pip .lbl{display:none!important}
+.call.focus-video .stage{background:#000}
+.call.focus-video[data-corner=br] .pip,.call.focus-video[data-corner=bl] .pip{bottom:18px!important}
+.call.focus-video[data-corner=tr] .pip,.call.focus-video[data-corner=tl] .pip{top:18px!important}
+.call video.remote:focus-visible{outline:2px solid #8ac5ff;outline-offset:-3px}
+.call .self-pip{position:absolute;left:18px;bottom:112px;width:clamp(98px,14vw,180px);aspect-ratio:16/10;border:1px solid #fff4;border-radius:12px;overflow:hidden;background:#10151c;z-index:3;box-shadow:0 4px 18px #000a}
+.call[data-corner=bl] .self-pip,.call[data-corner=tl] .self-pip{left:auto;right:18px}
+.call.focus-video .self-pip{bottom:18px}
+.call .self-pip video{width:100%;height:100%;object-fit:contain}
+.call .self-pip .self-label{position:absolute;left:6px;bottom:6px;border-radius:6px;padding:2px 7px;background:#111b;color:#fff;font-size:11px;pointer-events:none}
+.call .self-pip .self-close{position:absolute;right:5px;top:5px;display:grid;place-items:center;width:30px;height:30px;padding:0;border:1px solid #ffffff5a;border-radius:50%;background:#111b;color:#fff;font:22px/1 system-ui,sans-serif;cursor:pointer}
+.call .self-pip .self-close:focus-visible{outline:2px solid #8ac5ff}
+.call.focus-video .self-pip .self-label{display:none}

@@ -133,6 +133,77 @@ function applyWindowCaption(value){
   }
   return actual;
 }
+// Native immersive call view. This state belongs only to the trusted main call UI;
+// it is not browser HTML fullscreen or a fake enlarged window.
+let focusCallActive=false,focusBefore=null,focusRestore=null,focusGeometryBusy=false,focusSeq=0,focusAwaitLeave=false,focusCancel=null;
+const alive=()=>!!win&&!win.isDestroyed();
+const sameBounds=(a,b)=>!!a&&!!b&&['x','y','width','height'].every(k=>a[k]===b[k]);
+function callFocusState(){
+  const w=alive()?win:null;
+  return {active:focusCallActive,engaged:!!focusBefore&&!!w?.isFullScreen(),fullscreen:!!w?.isFullScreen(),maximized:!!w?.isMaximized(),bounds:w?.getBounds()||null,normalBounds:w?.getNormalBounds()||null,restoring:!!focusRestore};
+}
+function reportCallFocus(){send('call-focus:state',callFocusState());}
+function restoreCallFocusBounds(){
+  const before=focusRestore,w=alive()?win:null;
+  if(!before||!w||focusGeometryBusy||focusAwaitLeave||w.isFullScreen()||w.isMinimized()||!w.isVisible())return;
+  focusGeometryBusy=true;
+  try{
+    const desired=before.maximized?before.normalBounds:before.bounds;
+    if(before.maximized){
+      if(!w.isMaximized()||!sameBounds(w.getNormalBounds(),before.normalBounds)){
+        if(w.isMaximized())w.unmaximize();
+        if(w.isMaximized())return;
+        if(!sameBounds(w.getBounds(),desired))w.setBounds(desired);
+        w.maximize();
+      }
+      if(!w.isMaximized())return;
+    }else{
+      if(w.isMaximized())w.unmaximize();
+      if(w.isMaximized())return;
+      if(!sameBounds(w.getBounds(),desired))w.setBounds(desired);
+    }
+    focusRestore=null;
+  }finally{focusGeometryBusy=false;}
+}
+function leaveCallFocus(force=false){
+  const snap=focusBefore,w=alive()?win:null;
+  focusBefore=null;focusSeq++;
+  if(snap&&w){
+    if(!snap.fullscreen||force){
+      focusRestore=snap.fullscreen?{...snap,fullscreen:false,bounds:snap.normalBounds}:snap;
+      const wasFull=w.isFullScreen();
+      focusAwaitLeave=wasFull;
+      if(!wasFull&&!snap.fullscreen)focusCancel={until:Date.now()+3000,snapshot:focusRestore};
+      // Also request false if enter is still in flight.
+      if(wasFull||!snap.fullscreen)w.setFullScreen(false);
+      restoreCallFocusBounds();
+      if(wasFull)setTimeout(()=>{if(alive()&&!win.isFullScreen()&&focusAwaitLeave){focusAwaitLeave=false;restoreCallFocusBounds();reportCallFocus();}},500);
+    }
+  }else restoreCallFocusBounds();
+  reportCallFocus();
+}
+async function changeCallFocus(on){
+  const w=alive()?win:null;
+  if(!w)return callFocusState();
+  if(on===true){
+    if(!focusCallActive||mainHidden()||quitting||focusRestore)return callFocusState();
+    if(!focusBefore){
+      const token=++focusSeq;focusCancel=null;
+      const snap={fullscreen:w.isFullScreen(),maximized:w.isMaximized(),bounds:w.getBounds(),normalBounds:w.getNormalBounds()};
+      focusBefore=snap;
+      try{if(!w.isFullScreen())w.setFullScreen(true);}catch{focusBefore=null;reportCallFocus();return callFocusState();}
+      for(let i=0;i<80&&alive()&&focusBefore===snap&&focusSeq===token&&!w.isFullScreen();i++)await new Promise(r=>setTimeout(r,25));
+      if(focusBefore===snap&&!w.isFullScreen())leaveCallFocus();
+    }
+  }else{
+    const priorFull=focusBefore?.fullscreen;
+    leaveCallFocus();
+    if(!priorFull)for(let i=0;i<80&&alive()&&focusRestore;i++){
+      restoreCallFocusBounds();if(!focusRestore)break;await new Promise(r=>setTimeout(r,25));
+    }
+  }
+  reportCallFocus();return callFocusState();
+}
 function createWindow() {
   const b = prefs.bounds || {};
   const options = {
@@ -153,12 +224,29 @@ function createWindow() {
   win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
   win.loadURL('app://bag/ui/index.html');
   win.on('close', (e) => {
-    if (!quitting && prefs.closeToTray) { e.preventDefault(); win.hide(); return; }
-    prefs.maximized = win.isMaximized(); if (!prefs.maximized) prefs.bounds = win.getBounds(); savePrefs();
+    const before=focusBefore||focusRestore;
+    if (!quitting && prefs.closeToTray) { e.preventDefault(); leaveCallFocus(true);win.hide(); return; }
+    leaveCallFocus(true);
+    prefs.maximized=before?.maximized??win.isMaximized();
+    if(before)prefs.bounds=before.maximized?before.normalBounds:before.bounds;
+    else if(!prefs.maximized)prefs.bounds=win.getBounds();
+    savePrefs();
   });
   win.on('focus', () => send('focus', true));
   win.on('blur', () => send('focus', false));
-  for(const name of ['minimize','hide','restore','show']) win.on(name,()=>{if(!mainHidden())closeAutomaticPip();send('call-window:state',callWindowState());});
+  for(const name of ['minimize','hide','restore','show']) win.on(name,()=>{
+    if(name==='minimize'||name==='hide')leaveCallFocus(true);
+    else restoreCallFocusBounds();
+    if(!mainHidden())closeAutomaticPip();send('call-window:state',callWindowState());
+  });
+  win.on('enter-full-screen',()=>{if(!focusBefore&&(focusRestore||focusCancel&&Date.now()<focusCancel.until)){focusRestore ||= focusCancel?.snapshot;focusAwaitLeave=true;win.setFullScreen(false);}reportCallFocus();});
+  win.on('leave-full-screen',()=>{
+    focusAwaitLeave=false;
+    if(focusBefore){const snap=focusBefore;focusRestore=snap.fullscreen?{...snap,bounds:snap.normalBounds,fullscreen:false}:snap;focusBefore=null;focusSeq++;}
+    restoreCallFocusBounds();reportCallFocus();
+  });
+  win.on('unmaximize',()=>{if(focusRestore)setTimeout(()=>{restoreCallFocusBounds();reportCallFocus();},0);});
+  win.on('maximize',()=>{if(focusRestore)setTimeout(()=>{restoreCallFocusBounds();reportCallFocus();},0);});
   // отдельные окна камер: по умолчанию поверх всех окон, переключается из их меню (правая кнопка)
   win.webContents.on('did-create-window', (w, details) => {
     const name = details.frameName;
@@ -189,7 +277,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://bag/')) { e.preventDefault(); if (/^https?:\/\//i.test(url)) shell.openExternal(url); } });
-  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();callCaptureActive=false;closeAutomaticPip();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
+  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();callCaptureActive=false;focusCallActive=false;leaveCallFocus(true);closeAutomaticPip();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
   win.on('session-end', () => mainLog('завершение сеанса Windows'));
 }
 function send(ch, ...a) { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); }
@@ -317,9 +405,13 @@ function setupIpc() {
   });
   ipcMain.on('show', showWin);
   sensitive('call-pip:capture-state',active=>{callCaptureActive=active===true;if(callCaptureActive)for(const w of camWins.values())if(!w.isDestroyed()&&(!captureExcludeSupported()||!w.isContentProtected()))w.close();return true;});
+  sensitive('call-focus:active',active=>{focusCallActive=active===true;if(!focusCallActive)leaveCallFocus(true);return callFocusState();});
+  sensitive('call-focus:set',want=>changeCallFocus(want===true));
+  sensitive('call-focus:state',()=>callFocusState());
   sensitive('call-window:state',()=>callWindowState());
   sensitive('call-window:minimize',()=>{
     if(win&&!win.isDestroyed()){
+      leaveCallFocus(true);
       // Bare Xvfb has no window manager/EWMH minimize support. The source-
       // only Linux fixture exercises the actual hide/restore event instead,
       // identical to closing BAG into its tray. Packaged Windows always
@@ -495,7 +587,7 @@ app.on('second-instance', showWin);
 app.on('will-quit',()=>{hashSessions?.clear();dataVault?.close();});
 let flushed = false;
 app.on('before-quit', (e) => {
-  quitting = true; closeAutomaticPip(); if (!flushed) mainLog('выход: before-quit');
+  quitting = true; focusCallActive=false;leaveCallFocus(true);closeAutomaticPip(); if (!flushed) mainLog('выход: before-quit');
   // перед выходом даём окну дописать данные на диск (иначе обновление/выход могут оборвать запись)
   if (!flushed && win && !win.isDestroyed()) {
     e.preventDefault(); flushed = true;

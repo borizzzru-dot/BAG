@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createRequire} from 'node:module';
@@ -33,5 +33,32 @@ test('actual Windows BAG caption overlay and native theme IPC',{skip:process.pla
   assert.equal(await a.ev(`native.callPipState().then(s=>s.open)`),false);
   await a.ev(`native.show()`);
   await a.until(`native.callWindowState().then(s=>s.enabled&&!s.hidden)`,15000);
+ }finally{a?.kill();rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});
+
+// Real native fullscreen and exact geometry restoration, including a prior maximized window.
+for(const maximized of [false,true])test('actual Windows call fullscreen restores '+(maximized?'maximized':'normal')+' window and caption',{skip:process.platform!=='win32'},async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'bag-focus-native-'));let a;
+ try{
+  writeFileSync(join(dir,'shell-prefs.json'),JSON.stringify({maximized,bounds:{x:40,y:40,width:940,height:620}}));
+  a=await launch(0,dir);
+  await a.until(`document.documentElement.dataset.captionOverlay==='on'&&native.callFocusState().then(s=>s.maximized===${maximized})`,30000);
+  const before=await a.ev(`native.callFocusState()`);
+  assert.equal(before.maximized,maximized);
+  const denied=await a.ev(`native.callFocusSet(true)`);assert.equal(denied.engaged,false);assert.equal(denied.fullscreen,false);
+  // The app's renderer reports active-call eligibility; the real native window, not a mock, changes fullscreen.
+  await a.ev(`native.callFocusActive(true)`);
+  await a.ev(`native.callFocusSet(true)`);
+  await a.until(`native.callFocusState().then(s=>s.engaged&&s.fullscreen&&Math.abs(s.bounds.height-screen.height)<=2&&Math.abs(s.bounds.width-screen.width)<=2)`,15000);
+  await a.until(`!navigator.windowControlsOverlay.visible&&document.documentElement.dataset.captionOverlay==='off'`,10000);
+  await a.ev(`native.callFocusSet(false)`);
+  await a.until(`native.callFocusState().then(s=>!s.engaged&&!s.fullscreen&&!s.restoring&&s.maximized===${maximized})`,15000);
+  const after=await a.ev(`native.callFocusState()`);
+  assert.deepEqual(after.bounds,before.bounds);assert.deepEqual(after.normalBounds,before.normalBounds);
+  await a.until(`navigator.windowControlsOverlay.visible&&document.documentElement.dataset.captionOverlay==='on'`,10000);
+  // Hang-up / losing active-call eligibility also leaves native fullscreen.
+  await a.ev(`native.callFocusSet(true)`);await a.until(`native.callFocusState().then(s=>s.fullscreen&&s.engaged)`);
+  await a.ev(`native.callFocusActive(false)`);await a.until(`native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring)`);
+  const restored=await a.ev(`native.callFocusState()`);assert.deepEqual(restored.bounds,before.bounds);assert.deepEqual(restored.normalBounds,before.normalBounds);
  }finally{a?.kill();rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
 });
