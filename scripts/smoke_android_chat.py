@@ -710,32 +710,62 @@ def main():
             find("Реалистичный")
             scroll_find("Цвет стекла")
             tap("Мята")
-            def glass_settings():
-                return json.loads(adb("exec-out","run-as",PACKAGE,"cat","files/bag_state.json"))["settings"].get("gc",{})
-            deadline=time.monotonic()+8
-            while time.monotonic()<deadline:
-                if glass_settings().get("color")=="#30BDA7": break
-                time.sleep(.3)
-            else: raise AssertionError("Glass tint was not persisted")
+            # State is encrypted at rest; verify persisted settings through the
+            # actual user interface across process restarts, not plaintext files.
+            scroll_find("#30BDA7")
             capture("glass-custom-color")
+            def scale_controls():
+                # Require the size label, its percentage, and the entire slider
+                # in the same accessibility frame before interacting.
+                _,w,h,_ = raw_frame()
+                for _ in range(6):
+                    visible = list(nodes())
+                    label = next((n for n in visible if n.get("text")=="Размер окошек"),None)
+                    slider = next((n for n in visible if n.get("content-desc")=="Размер окошек"),None)
+                    if label is not None and slider is not None:
+                        row = tuple(map(int,re.findall(r"\d+",label.attrib["bounds"])))
+                        sb = tuple(map(int,re.findall(r"\d+",slider.attrib["bounds"])))
+                        values = []
+                        for n in visible:
+                            value = n.get("text","")
+                            if re.fullmatch(r"\d+%",value):
+                                bx1,by1,bx2,by2=map(int,re.findall(r"\d+",n.attrib["bounds"]))
+                                if max(row[1],by1)<min(row[3],by2):
+                                    values.append(value)
+                        if len(values)==1 and sb[3] < h-40 and sb[3]-sb[1]>=20:
+                            return values[0],slider
+                    shell("input","swipe",str(w//2),str(h*3//4),str(w//2),str(h//2),"350")
+                raise AssertionError("Glass size label, value or slider missing")
             scroll_find("Размер окошек")
-            slider = next((n for n in nodes() if n.get("content-desc")=="Размер окошек"), None)
-            assert slider is not None, "Glass panel-size slider missing"
+            initial_size, slider = scale_controls()
+            assert initial_size=="100%", "Unexpected default glass size"
             x1,y1,x2,y2=map(int,re.findall(r"\d+",slider.attrib["bounds"]))
             shell("input","tap",str(x1+(x2-x1)*4//5),str((y1+y2)//2))
-            deadline=time.monotonic()+8
-            while time.monotonic()<deadline:
-                if glass_settings().get("scale",100)!=100: break
-                time.sleep(.3)
-            else: raise AssertionError("Glass panel size was not persisted")
+            size, _ = scale_controls()
+            assert size!="100%", f"Glass panel size did not change: {size}"
             capture("glass-custom-geometry")
+            # Leaving the screen allows its debounced encrypted state write to finish.
+            back()
+            time.sleep(1.5)
+            shell("am","force-stop",PACKAGE)
+            shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
+            tap("Настройки")
+            tap("Визуальная текстура")
+            scroll_find("#30BDA7")
+            scroll_find("Размер окошек")
+            assert scale_controls()[0]==size, "Glass panel size did not survive restart"
             scroll_find("Сбросить настройки стекла")
             tap("Сбросить настройки стекла")
-            deadline=time.monotonic()+8
-            while time.monotonic()<deadline:
-                if glass_settings().get("scale")==100 and glass_settings().get("color")=="theme": break
-                time.sleep(.3)
-            else: raise AssertionError("Glass customization reset did not persist")
+            back()
+            time.sleep(1.5)
+            shell("am","force-stop",PACKAGE)
+            shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
+            tap("Настройки")
+            tap("Визуальная текстура")
+            scroll_find("HEX-цвет")
+            assert not any("#30BDA7" in n.get("text","") for n in nodes()), "Glass tint did not reset"
+            scroll_find("Размер окошек")
+            assert scale_controls()[0]=="100%", "Glass size did not reset"
             capture("glass-custom-reset")
             back()
             settings_title = top_title_geometry("Настройки")
@@ -843,8 +873,8 @@ def main():
             match = re.search(r"_id=(\d+)",candidate)
             assert match, "Cannot locate synthetic MediaStore video id"
             share_uri = "content://media/external/video/media/" + match.group(1)
-            before_share = json.loads(adb("exec-out","run-as",PACKAGE,"cat","files/bag_state.json"))
-            prior_ids = {m["id"] for m in before_share["messages"]["smoke_peer"]}
+            prior_files = {name for name in shell("run-as",PACKAGE,"ls","files/att").splitlines() if name.endswith(".mp4")}
+            assert len(prior_files)==1, "Expected exactly one original queued attachment"
             shell("am","start","-W","-n",f"{PACKAGE}/.ShareMediaActivity","-a","android.intent.action.SEND",
                   "-t","video/mp4","--eu","android.intent.extra.STREAM",share_uri,"--grant-read-uri-permission")
             find("Поделиться через BAG")
@@ -856,9 +886,15 @@ def main():
             tap("Отправить")
             find("Прикрепить",timeout=35)
             capture("external-share-complete")
-            after_share = json.loads(adb("exec-out","run-as",PACKAGE,"cat","files/bag_state.json"))
-            added = [m for m in after_share["messages"]["smoke_peer"] if m["id"] not in prior_ids]
-            assert len(added)==1 and added[0].get("att",{}).get("n")=="BAG-smoke-video.mp4", "Shared video missing or duplicated in queue/state"
+            find("в очереди: 2",timeout=25)
+            added_files = {name for name in shell("run-as",PACKAGE,"ls","files/att").splitlines() if name.endswith(".mp4")} - prior_files
+            assert len(added_files)==1, f"Expected one distinct shared video, found {added_files}"
+            assert adb("exec-out","run-as",PACKAGE,"cat","files/att/"+next(iter(added_files))) == clip.read_bytes(), "Shared MP4 bytes changed"
+            time.sleep(1.5)
+            shell("am","force-stop",PACKAGE)
+            shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity","--es","chat","smoke_peer")
+            find("BAG-smoke-video.mp4")
+            find("в очереди: 2")
     except Exception:
         capture("failure")
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))
