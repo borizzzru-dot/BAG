@@ -12,7 +12,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     env:
-      BAG_CANDIDATE_DIR: ${{ runner.temp }}/bag-candidate-artifact
       CANDIDATE_SHA: 065dfd8a0816d2e12c0cea85fbde74c901c97fb2
       CANDIDATE_RUN: '52570454452'
       CANDIDATE_ARTIFACT: '18166757155'
@@ -28,6 +27,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          echo "BAG_CANDIDATE_DIR=$RUNNER_TEMP/bag-candidate-artifact" >> "$GITHUB_ENV"
           gh api "repos/borizzzru-dot/BAG/actions/runs/$CANDIDATE_RUN" > "$RUNNER_TEMP/bag-candidate-run.json"
           gh api "repos/borizzzru-dot/BAG/actions/artifacts/$CANDIDATE_ARTIFACT" > "$RUNNER_TEMP/bag-candidate-meta.json"
           node -e 'const fs=require("fs"),assert=require("assert/strict"),p=process.env;const r=JSON.parse(fs.readFileSync(p.RUNNER_TEMP+"/bag-candidate-run.json")),a=JSON.parse(fs.readFileSync(p.RUNNER_TEMP+"/bag-candidate-meta.json"));assert.equal(r.head_sha,p.CANDIDATE_SHA);assert.equal(r.conclusion,"success");assert.equal(r.name,"Desktop (Windows)");assert.equal(r.id,Number(p.CANDIDATE_RUN));assert.equal(a.id,Number(p.CANDIDATE_ARTIFACT));assert.equal(a.workflow_run.id,r.id);assert.equal(a.workflow_run.head_sha,r.head_sha);assert.equal(a.name,"BAG-Windows");assert.equal(a.expired,false);assert.equal(a.digest,"sha256:"+p.CANDIDATE_DIGEST);console.log("Exact successful CI workflow and artifact metadata verified");'
