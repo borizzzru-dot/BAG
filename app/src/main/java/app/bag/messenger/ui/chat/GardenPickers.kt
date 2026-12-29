@@ -74,8 +74,11 @@ private val attachTabs = listOf(
     PickerTab("file", "Файл", Icons.Outlined.Description),
     PickerTab("location", "Геопозиция", Icons.Outlined.LocationOn),
     PickerTab("article", "Статья", Icons.Outlined.Article),
+    PickerTab("poll", "Опрос", Icons.Outlined.Poll),
+    PickerTab("event", "Событие", Icons.Outlined.Event),
     PickerTab("contact", "Контакт", Icons.Outlined.Person),
     PickerTab("music", "Музыка", Icons.Outlined.MusicNote),
+    PickerTab("task", "Задачи", Icons.Outlined.Checklist),
 )
 private val mediaTabs = listOf(
     PickerTab("emoji", "Эмодзи", Icons.Outlined.SentimentSatisfied),
@@ -289,13 +292,15 @@ private fun PickerDismissHandle(onDismiss: () -> Unit) {
     }
 }
 
-/** Real local content via Android Photo Picker / SAF; no broad storage permission required. */
+/** Expandable attachment dock. Only the active tab is measured and scrolls inside fixed chrome. */
 @Composable
 internal fun GardenAttachmentSheet(
+    peerId: String,
     recent: List<Attachment>, contacts: List<Contact>, onDismiss: () -> Unit,
-    onGallery: () -> Unit, onOriginalImage: () -> Unit, onFile: () -> Unit, onMusic: () -> Unit, onPhone: () -> Unit,
+    onGallery: () -> Unit, onGalleryUris: (List<android.net.Uri>) -> Unit,
+    onOriginalImage: () -> Unit, onFile: () -> Unit, onMusic: () -> Unit, onPhone: () -> Unit,
     onRecent: (List<Attachment>) -> Unit, onContact: (String) -> Unit, onText: (String) -> Unit,
-    onPoll: () -> Unit, onEvent: () -> Unit, onVoice: () -> Unit, onVideo: () -> Unit,
+    onEvent: (String, Long, String) -> Unit,
 ) {
     var tab by remember { mutableStateOf("gallery") }
     val audioPreview = rememberLocalAudioPreview()
@@ -304,12 +309,11 @@ internal fun GardenAttachmentSheet(
     var chosen by remember(tab) { mutableStateOf<List<String>>(emptyList()) }
     val visible = recent.filter { a ->
         val matches = when (tab) {
-            "gallery" -> a.kind == "photo" || (a.kind == "file" && isVideoMime(a.mime))
             "music" -> a.kind == "music" || a.mime.startsWith("audio/")
-            "file" -> a.kind == "file" && !a.mime.startsWith("audio/")
+            "file" -> a.kind in setOf("file", "photo", "music")
             else -> false
         }
-        matches && (a.name.contains(query, ignoreCase = true) || query.isBlank())
+        matches && (query.isBlank() || a.name.contains(query, ignoreCase = true))
     }.take(60)
     fun toggle(a: Attachment) {
         val path = a.path ?: return
@@ -317,73 +321,38 @@ internal fun GardenAttachmentSheet(
         else if (chosen.size < 10) chosen = chosen + path
     }
     val selected = chosen.mapNotNull { path -> recent.firstOrNull { it.path == path } }
-    StablePickerSheet(onDismiss, .88f) {
-            val label = attachTabs.first { it.key == tab }.label
-            SheetHeading(label, onDismiss) {
+    ExpandableAttachmentSheet(onDismiss) {
+        if (tab !in setOf("gallery", "poll")) {
+            SheetHeading(attachTabs.first { it.key == tab }.label, onDismiss) {
                 if (selected.isNotEmpty()) TextButton({ chosen = emptyList() }) { Text("Сбросить") }
             }
-            if (tab !in setOf("location", "article")) PickerSearch(query, { query = it }, when (tab) {
-                "contact" -> "Поиск контактов"
-                "gallery" -> "Поиск недавних фото и видео"
-                "music" -> "Поиск музыки"
-                else -> "Поиск недавних файлов"
-            })
-            key(tab) {
-                Column(
+        }
+        if (tab in setOf("contact", "music")) PickerSearch(query, { query = it },
+            if (tab == "contact") "Поиск контактов" else "Поиск музыки")
+        key(tab) {
+            when (tab) {
+                "gallery" -> DeviceGallery(onGalleryUris, onGallery, Modifier.fillMaxWidth().weight(1f))
+                "poll" -> Box(Modifier.fillMaxWidth().weight(1f)) {
+                    PollComposer(peerId, onCreated = onDismiss, modifier = Modifier.fillMaxSize())
+                }
+                else -> Column(
                     Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                     when (tab) {
-                        "gallery" -> {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Surface(onClick = onGallery, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                                    Column(Modifier.fillMaxWidth().heightIn(min = 114.dp).padding(13.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                        Icon(Icons.Outlined.Image, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.height(7.dp))
-                                        Text("Открыть галерею", textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
-                                        Text("До 10 фото и видео", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                                Surface(onClick = onOriginalImage, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                    Column(Modifier.fillMaxWidth().heightIn(min = 114.dp).padding(13.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                        Icon(Icons.Outlined.Description, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.height(7.dp))
-                                        Text("Галерея без сжатия", textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
-                                        Text("Фото и видео до 2 МБ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                            PickerSection("Недавние фото и видео из BAG", "Касание отмечает файл; можно выбрать до десяти. Видео до 2 МБ.")
-                            if (visible.isEmpty()) Text(if (query.isBlank()) "Здесь появятся ранее отправленные и полученные фото и видео." else "Ничего не найдено.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
-                            val columns = (LocalConfiguration.current.screenWidthDp / 112).coerceIn(2, 5)
-                            visible.chunked(columns).forEach { row ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    row.forEach { att -> LocalThumb(att, Modifier.weight(1f).aspectRatio(1f), chosen.indexOf(att.path.orEmpty()) + 1) { toggle(att) } }
-                                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-                                }
-                            }
-                        }
                         "file", "music" -> {
                             val music = tab == "music"
-                            PickerSection(if (music) "Аудиофайлы" else "Места хранения")
-                            PickerRow(if (music) Icons.Outlined.MusicNote else Icons.Outlined.Folder, if (music) "Выбрать музыку" else "Внутреннее хранилище",
+                            PickerRow(if (music) Icons.Outlined.MusicNote else Icons.Outlined.Folder,
+                                if (music) "Выбрать музыку" else "Внутреннее хранилище",
                                 "Файлы на устройстве и в подключённых хранилищах", if (music) onMusic else onFile)
-                            if (!music) PickerRow(Icons.Outlined.Image, "Галерея без сжатия", "Оригинальные фото и видео до 2 МБ", onOriginalImage)
-                            PickerSection(if (music) "Недавние аудиофайлы BAG" else "Недавние файлы BAG")
+                            if (!music) PickerRow(Icons.Outlined.Image, "Галерея", "Оригинальные фото и видео без сжатия · до 5 МБ", onOriginalImage)
+                            PickerSection(if (music) "Недавние аудиофайлы BAG" else "Недавние файлы")
                             if (visible.isEmpty()) Text("Нет подходящих недавних файлов.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
                             visible.forEach { a ->
                                 val isSelected = a.path.orEmpty() in chosen
                                 if (music) MusicPickerRow(a, isSelected, audioPreview) { toggle(a) }
                                 else PickerRow(if (isSelected) Icons.Default.CheckCircle else Icons.Outlined.Description,
                                     a.name.ifBlank { "Файл" }, "${a.size / 1024} КБ${if (isSelected) " · выбрано" else ""}") { toggle(a) }
-                            }
-                            if (!music) {
-                                PickerSection("Другие вложения")
-                                PickerRow(Icons.Outlined.Poll, "Создать опрос", "Добавить вопрос и варианты", onPoll)
-                                PickerRow(Icons.Outlined.Event, "Создать событие", "Дата, время и место", onEvent)
-                                PickerRow(Icons.Outlined.Mic, "Записать голосовое", "Запись с паузой, отменой и отправкой", onVoice)
-                                PickerRow(Icons.Outlined.Videocam, "Записать видеокружок", "Камера, просмотр и отправка по подтверждению", onVideo)
                             }
                         }
                         "contact" -> {
@@ -404,15 +373,55 @@ internal fun GardenAttachmentSheet(
                         }
                         "location" -> LocationPicker(onText)
                         "article" -> ArticlePicker(onText)
+                        "event" -> EventPicker(onEvent)
+                        "task" -> TaskPicker(onText)
                     }
                 }
             }
-            if (selected.isNotEmpty()) Button(
-                onClick = { onRecent(selected) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).heightIn(min = 48.dp),
-                shape = RoundedCornerShape(26.dp),
-            ) { Icon(Icons.Default.Check, null); Spacer(Modifier.width(8.dp)); Text("Отправить · ${selected.size}") }
-            PickerTabs(attachTabs, tab) { tab = it }
+        }
+        if (selected.isNotEmpty()) Button(
+            onClick = { onRecent(selected) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).heightIn(min = 48.dp),
+            shape = RoundedCornerShape(26.dp),
+        ) { Icon(Icons.Default.Check, null); Spacer(Modifier.width(8.dp)); Text("Отправить · ${selected.size}") }
+        PickerTabs(attachTabs, tab) { tab = it }
     }
+}
+
+@Composable
+private fun EventPicker(onEvent: (String, Long, String) -> Unit) {
+    var title by remember { mutableStateOf("") }
+    var place by remember { mutableStateOf("") }
+    var at by remember { mutableLongStateOf(0L) }
+    var picking by remember { mutableStateOf(false) }
+    Text("Новое событие", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    OutlinedTextField(title, { title = it.take(60) }, label = { Text("Название") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(place, { place = it.take(80) }, label = { Text("Место (необязательно)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedButton({ picking = true }, modifier = Modifier.fillMaxWidth()) { Text(if (at == 0L) "Выбрать дату и время" else "Когда: " + whenText(at)) }
+    Button({ onEvent(title.trim(), at, place.trim()) }, enabled = title.isNotBlank() && at > System.currentTimeMillis(),
+        modifier = Modifier.fillMaxWidth()) { Text("Создать событие") }
+    if (picking) WhenDialog("Когда", eventOptions(), onPick = { at = it; picking = false }, onDismiss = { picking = false })
+}
+
+/** Shares a human-readable checklist using the ordinary message protocol on all BAG clients. */
+internal fun taskChecklistMessage(title: String, body: String): String? {
+    val items = body.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(35).toList()
+    if (items.isEmpty()) return null
+    return (title.trim().ifBlank { "Задачи" } + "\n" + items.joinToString("\n") { "☐ $it" }).take(4000)
+}
+
+@Composable
+private fun TaskPicker(onText: (String) -> Unit) {
+    var title by remember { mutableStateOf("") }
+    var tasks by remember { mutableStateOf("") }
+    Text("Список задач", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    OutlinedTextField(title, { title = it.take(120) }, label = { Text("Название списка (необязательно)") },
+        singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(tasks, { tasks = it.take(3300) }, label = { Text("Задачи") },
+        placeholder = { Text("Одна задача в строке") }, minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth())
+    val message = taskChecklistMessage(title, tasks)
+    Text("Список будет отправлен текстовым сообщением.", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Button({ message?.let(onText) }, enabled = message != null, modifier = Modifier.fillMaxWidth()) { Text("Отправить задачи") }
 }
 
 @Composable

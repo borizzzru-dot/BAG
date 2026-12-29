@@ -432,7 +432,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 }
                 if (ok) sent++ else if (mediaFile) rejectedMedia++
             }
-            if (rejectedMedia > 0) actions.toast("Отправлено $sent из ${chosen.size}. Видео отправляются в исходном виде: до 2 МБ на файл; проверьте размер и доступность.")
+            if (rejectedMedia > 0) actions.toast("Отправлено $sent из ${chosen.size}. Видео отправляются в исходном виде: до 5 МБ на файл; проверьте размер и доступность.")
             else if (sent != chosen.size) actions.toast("Отправлено $sent из ${chosen.size}: проверьте доступность и размер файлов")
             if (uris.size > 10) actions.toast("За один раз отправляются не более 10 файлов")
         }
@@ -880,17 +880,16 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         )
     }
     if (attach && !departed) GardenAttachmentSheet(
-        recentAttachments, state.contacts.filter { it.id != peerId }, onDismiss = { attach = false },
+        peerId, recentAttachments, state.contacts.filter { it.id != peerId }, onDismiss = { attach = false },
         onGallery = { attach = false; photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+        onGalleryUris = { sendPicked(it, "gallery") },
         onOriginalImage = { attach = false; filePicker.launch(arrayOf("image/*", "video/*")) },
         onFile = { attach = false; filePicker.launch(arrayOf("*/*")) },
         onMusic = { attach = false; musicPicker.launch(arrayOf("audio/*")) },
         onPhone = { attach = false; phonePicker.launch(Intent(Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) },
         onRecent = { selected -> selected.take(10).forEach { sendRecent(it) } }, onContact = { repo.sendContact(peerId, it); attach = false },
         onText = { repo.sendMessage(peerId, it); attach = false },
-        onPoll = { attach = false; dialog = "poll" }, onEvent = { attach = false; dialog = "event" },
-        onVoice = { attach = false; startLockedVoice() },
-        onVideo = { attach = false; startRoundVideo(true) },
+        onEvent = { title, at, place -> repo.sendEvent(peerId, title, at, place); attach = false },
     )
     if (mediaPicker && !departed) GardenMediaSheet(
         recentAttachments.filter { it.mime.equals("image/gif", true) },
