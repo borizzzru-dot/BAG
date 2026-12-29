@@ -149,9 +149,21 @@ test('чат во время звонка: колонка сжимается в�
   await a.ev(`document.querySelectorAll('.ov').forEach(e=>e.remove())`);
   // File chosen during a call is reviewed first and only sent on explicit confirmation.
   await a.ev(`(()=>{const i=document.querySelector('.chat input[type=file]');const dt=new DataTransfer();dt.items.add(new File(['hello'],'в-звонке.txt',{type:'text/plain'}));i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await a.until(`!!document.querySelector('.bag-media-stage [title="Отправить медиа"]')`);
+  // Inspection is asynchronous: existence alone is not a clickable Send.
+  // Also insist on the real hit target rather than firing a DOM click.
+  await a.until(`(()=>{const b=document.querySelector('.bag-media-stage [title="Отправить медиа"]');return b&&!b.disabled})()`);
+  const hit=await a.ev(`(()=>{const b=document.querySelector('.bag-media-stage [title="Отправить медиа"]'),r=b.getBoundingClientRect(),e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2),o=b.closest('.bag-media-overlay'),call=document.querySelector('.call');return {actual:!!e&&b.contains(e),rect:[r.left,r.top,r.right,r.bottom],viewport:[innerWidth,innerHeight],target:e?.className||'',above:Number(getComputedStyle(o).zIndex)>Number(getComputedStyle(call).zIndex)}})()`);
+  assert.ok(hit.actual&&hit.above, 'Send must be a real visible target above the call: '+JSON.stringify(hit));
   await rclick(a,'.bag-media-stage [title="Отправить медиа"]');
-  await a.until(`[...document.querySelectorAll('.chat .msg')].some(e=>e.textContent.includes('в-звонке.txt'))`, 15000);
+  try {
+    await a.until(`!document.querySelector('.bag-media-stage') && __bag.client.state.messages.ui_bob?.some(m=>m.att?.name==='в-звонке.txt') && [...document.querySelectorAll('.chat .msg')].some(e=>e.textContent.includes('в-звонке.txt'))`, 15000);
+    await b.until(`__bag.client.state.messages.ui_alice?.some(m=>m.att?.name==='в-звонке.txt'&&m.att.kind==='file')`,15000);
+  } catch(e) {
+    console.log('Call media stage:',await a.ev(`JSON.stringify({stage:document.querySelector('.bag-stage-status')?.textContent,peer:__bag.openChat,busy:__bag.calls.busy,files:__bag.client.state.messages.ui_bob?.filter(m=>m.att).map(m=>({name:m.att.name,status:m.status,kind:m.att.kind}))})`));
+    throw e;
+  }
+  assert.equal(await a.ev(`!!document.querySelector('.call.with-chat')&&__bag.calls.busy`),true,'Sending a file must not end the call');
+  assert.equal(await b.ev(`!!document.querySelector('.call')&&__bag.calls.busy`),true,'Recipient call must remain active');
   // Esc в поле чата не сворачивает звонок
   await a.ev(`document.querySelector('.chat .composer textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
   assert.equal(await a.ev(`document.querySelector('.call').classList.contains('min')`), false);
@@ -328,7 +340,7 @@ async function restart(a) {
 }
 const okFiles = async (dir) => { const { existsSync } = await import('node:fs'); return existsSync(join(dir, 'secret.bin')) && existsSync(join(dir, 'secret.rec')); };
 
-test('перезапуск программы: аккаунт на месте, входить заново не нужно (секрет лежит в двух видах)', async () => {
+test('перезапуск программы: аккаунт на месте, входить заново не нужно (секрет хранится в двух защищённых копиях)', async () => {
   const a = await newApp(11, 'Вера', 'ui_vera');
   await sleep(1500);
   assert.ok(await okFiles(a.dir), 'secret.bin и secret.rec должны быть записаны сразу после входа');
@@ -339,20 +351,22 @@ test('перезапуск программы: аккаунт на месте, �
   await b.until(`document.querySelector('.conn')?.textContent==='в сети'`, 20000);   // и тот же токен принят сервером
 });
 
-test('основной файл секрета испорчен (ключ Windows потерян): аккаунт берётся из резервной копии и файл чинится', async () => {
+test('основной защищённый файл секрета испорчен: аккаунт берётся из защищённой резервной копии и файл чинится', async () => {
   const { writeFileSync, readFileSync } = await import('node:fs');
   const a = await newApp(12, 'Глеб', 'ui_gleb');
   await sleep(1500);
   const b0 = a; b0.kill(); await sleep(1500);
-  writeFileSync(join(a.dir, 'secret.bin'), Buffer.from('E1\x00испорчено'));
+  writeFileSync(join(a.dir, 'secret.bin'), Buffer.from('E2\x00испорчено'));
   const b = await launch(9400 + Math.floor(Math.random() * 400), a.dir); b.dir = a.dir; apps.push(b);
   await b.until(`!!document.querySelector('.app')`, 20000);
   assert.equal(await b.ev(`__bag.client.state.profile.id`), 'ui_gleb');
   await sleep(500);
   const fixed = readFileSync(join(a.dir, 'secret.bin')).subarray(0, 2).toString();
-  assert.ok(fixed === 'E1' || fixed === 'P1', 'основной файл перезаписан: ' + fixed);
+  assert.equal(fixed, 'E2', 'основная копия должна остаться под защитой ОС');
+  assert.equal(readFileSync(join(a.dir, 'secret.rec')).subarray(0, 2).toString(), 'R2', 'резервная копия тоже защищена ОС');
+  await b.until(`document.querySelector('.conn')?.textContent==='в сети'`, 20000);
   const log = readFileSync(join(a.dir, 'bag-main.log'), 'utf8');
-  assert.match(log, /восстановлено из резервной копии/);
+  assert.match(log, /Защищённые копии ключа проверены и восстановлены/);
 });
 
 test('локальная база сообщений пропала: остаёмся в том же аккаунте и честно говорим, что истории нет', async () => {
@@ -368,22 +382,32 @@ test('локальная база сообщений пропала: остаё�
 });
 
 test('база есть, а ключ прочитать нечем: не предлагаем регистрироваться поверх, показываем причину; «Войти заново» — по подтверждению', async () => {
-  const { rmSync } = await import('node:fs');
+  const { rmSync, readFileSync, existsSync } = await import('node:fs');
   const a = await newApp(14, 'Егор', 'ui_egor');
   await sleep(1500); a.kill(); await sleep(1500);
+  const historyKey = readFileSync(join(a.dir, 'history-key.bin'));
+  const historyBackup = readFileSync(join(a.dir, 'history-key.bak'));
+  const assertPreserved = () => {
+    assert.ok(existsSync(join(a.dir, 'IndexedDB')), 'локальная история не удалена');
+    assert.deepEqual(readFileSync(join(a.dir, 'history-key.bin')), historyKey);
+    assert.deepEqual(readFileSync(join(a.dir, 'history-key.bak')), historyBackup);
+  };
   rmSync(join(a.dir, 'secret.bin'), { force: true }); rmSync(join(a.dir, 'secret.rec'), { force: true });
   const b = await launch(9400 + Math.floor(Math.random() * 400), a.dir); b.dir = a.dir; apps.push(b);
   await b.until(`document.querySelector('.onb .sub')?.textContent==='Не удалось открыть сохранённый аккаунт'`, 20000);
   assert.equal(await b.ev(`document.querySelectorAll('.onb input').length`), 0, 'полей регистрации быть не должно');
-  assert.match(await b.ev(`document.querySelector('.onb .err').textContent`), /ключ устройства/);
+  assert.match(await b.ev(`document.querySelector('.onb .err').textContent`), /Ключ устройства недоступен\. История сохранена\./);
+  assertPreserved();
   // «Повторить» ничего не стирает: экран тот же
   await b.ev(`[...document.querySelectorAll('.onb .btn')].find(x=>x.textContent==='Повторить').click()`);
   await sleep(1500);
   await b.until(`document.querySelector('.onb .sub')?.textContent==='Не удалось открыть сохранённый аккаунт'`, 20000);
+  assertPreserved();
   // «Войти заново» требует подтверждения и только потом открывает обычный вход
   await b.ev(`[...document.querySelectorAll('.onb .btn')].find(x=>x.textContent==='Войти заново').click()`);
   await b.until(`!!document.querySelector('.ov')`);
   assert.equal(await b.ev(`document.querySelectorAll('.onb input').length`), 0);
+  assertPreserved();
   await b.ev(`[...document.querySelectorAll('.ov .btn')].find(x=>x.textContent==='Войти заново').click()`);
   await b.until(`document.querySelectorAll('.onb input').length>=3`, 20000);
 });
