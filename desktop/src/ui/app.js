@@ -7,7 +7,7 @@ import { h, $, clear, avatar, avatarColor, fmtClock, fmtListTime, fmtDay, fmtSiz
 import { ico } from './icons.js';
 import { qrSvg } from './qr.js';
 import { ctx, toast, errText, applyTheme, open as openUrl } from './ctx.js';
-import { loadStateEx, saveState, getBlob, wipe } from './store.js';
+import { loadStateEx, saveState, getBlob, wipe, createAttachmentIO } from './store.js';
 import { openSettings, openInfo, openPollDialog, openEventDialog, openContactPicker, confirmBox, lightbox, cmpVer, modal } from './dialogs.js';
 import { initCallUI } from './callui.js';
 import { initGroupUI, openGroupPicker } from './groupui.js';
@@ -132,7 +132,14 @@ function onboarding(notice = '') {
 function startMain(st) {
   clear(root);
   let saving = Promise.resolve();
-  const client = new BagClient({ state: st, device: 'Windows', onChange: (s) => { saving = saving.then(() => saveState(native, s)).catch((e) => console.error('save', e)); } });
+  const persistState=s=>{
+    const task=saving.then(()=>saveState(native,s)).then(r=>r!==false);
+    saving=task.catch(()=>false);
+    return task.catch(()=>false);
+  };
+  const client = new BagClient({ state: st, device: 'Windows', onChange:persistState,persistState,attachmentIO:createAttachmentIO(native) });
+  client.on('storage-error',()=>toast('Не удалось сохранить данные. Проверьте свободное место и повторите.'));
+  client.on('operation-error',()=>toast('Не удалось отправить изменение сообщения.'));
   client.focused = document.hasFocus();
   ctx.client = client; ctx.openChat = null;
   ctx.processDue = processDue;
@@ -433,20 +440,25 @@ function msgEl(m, peer) {
     m.fromMe && m.status !== 'failed' && m.status !== 'sending' && ['Удалить у всех', () => c.deleteForEveryone(peer, m.id), 'dng']]); } }, body, h('div', { class: 'foot' }, m.edited && h('span', null, 'изм.'), fmtClock(m.time), st));
   return el;
 }
-function forwardMenu(e, m) {
-  const c = ctx.client;
-  const ids = [...new Set([c.me, ...Object.keys(c.state.chats), ...c.state.contacts.map((x) => x.id)])].slice(0, 14);
-  menu(e, ids.map((id) => [id === c.me ? '⭐ Избранное' : c.nameOf(id), async () => {
-    const att = m.att ? { ...m.att } : null;
-    if (att?.has && !att.data) att.data = await getBlob(m.id);
-    if (att) delete att.has;
-    if (att?.kind === 'event') { try { const o = JSON.parse(att.extra); o.rsvp = {}; att.extra = JSON.stringify(o); } catch {} }
-    if (att?.kind === 'poll') { try { const o = JSON.parse(att.extra); o.votes = {}; att.extra = JSON.stringify(o); } catch {} }
-    c.sendMessage(id, m.text, { reply: '↪ Переслано', att });
-    toast('Переслано');
+function forwardMenu(e,m){
+  const c=ctx.client,source=ctx.openChat||chatUi?.peer;
+  const ids=[...new Set([c.me,...Object.keys(c.state.chats),...c.state.contacts.map(x=>x.id)])].slice(0,14);
+  menu(e,ids.map(id=>[id===c.me?'⭐ Избранное':c.nameOf(id),async()=>{
+    const att=m.att?{...m.att}:null;
+    try{
+      if(att&&['photo','file','music','voice','vnote'].includes(att.kind)){
+        const blob=source&&await c.attachmentBlob(source,m.id);
+        if(!blob){toast('Сначала загрузите файл');return;}
+        await c.sendAttachment(id,{kind:att.kind,name:att.name,mime:att.mime,blob},{text:m.text,reply:'↪ Переслано'});
+      }else{
+        if(att?.kind==='event'){try{const o=JSON.parse(att.extra);o.rsvp={};att.extra=JSON.stringify(o);}catch{}}
+        if(att?.kind==='poll'){try{const o=JSON.parse(att.extra);o.votes={};att.extra=JSON.stringify(o);}catch{}}
+        c.sendMessage(id,m.text,{reply:'↪ Переслано',att});
+      }toast('Переслано');
+    }catch{toast('Не удалось подготовить вложение');}
   }]));
 }
-async function retry(peer, m) { if (m.att?.has && !m.att.data) m.att.data = await getBlob(m.id); delete m.att?.has; ctx.client.retry(peer, m.id); }
+async function retry(peer,m){ctx.client.retry(peer,m.id);}
 async function attData(m) { return m.att.data || (await getBlob(m.id)) || ''; }
 async function attBlob(m) {
   const d = await attData(m); if (!d) return null;
