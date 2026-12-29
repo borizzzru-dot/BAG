@@ -86,6 +86,31 @@ async function uiChecks(a,version,dpr,isPortable,label){
  await a.screenshot(label);
  console.log(label,'real renderer ready at Chromium scale',layout.dpr);
 }
+async function installedFullscreenCheck(a,maximized){
+ // Test native window behavior with synthetic active-call eligibility only.
+ // No peer call, camera, microphone, or device capture is created.
+ const before=await a.ev('native.callFocusState()');
+ assert(before&&!before.fullscreen&&!before.engaged,'Unexpected initial fullscreen state');assert.equal(before.maximized,maximized);
+ const denied=await a.ev('native.callFocusSet(true)');assert.equal(denied.engaged,false);assert.equal(denied.fullscreen,false);
+ try{
+  await a.ev('native.callFocusActive(true)');await a.ev('native.callFocusSet(true)');
+  await a.until('native.callFocusState().then(s=>s.engaged&&s.fullscreen&&Math.abs(s.bounds.height-screen.height)<=2&&Math.abs(s.bounds.width-screen.width)<=2)');
+  await a.until('document.documentElement.dataset.captionOverlay==="off"&&document.querySelector("#bag-caption").getBoundingClientRect().height===0&&native.callFocusState().then(s=>s.captionHeight===0&&!s.maximized)');
+  console.log('Raw WCO diagnostic (metadata may be stale)',await a.ev('(()=>{const o=navigator.windowControlsOverlay,r=o.getTitlebarAreaRect();return {visible:o.visible,height:r.height,caption:document.querySelector("#bag-caption").getBoundingClientRect().height};})()'));
+  await a.screenshot('installed-native-fullscreen-'+maximized);
+  await a.ev('native.callFocusSet(false)');
+  await a.until(`native.callFocusState().then(s=>!s.engaged&&!s.fullscreen&&!s.restoring&&s.maximized===${maximized})`);
+  const restored=await a.ev('native.callFocusState()');assert.deepEqual(restored.bounds,before.bounds);assert.deepEqual(restored.normalBounds,before.normalBounds);assert.equal(restored.maximized,before.maximized);assert.equal(restored.captionHeight,36);
+  await a.until('navigator.windowControlsOverlay.visible&&document.documentElement.dataset.captionOverlay==="on"');
+  // Synthetic loss of active-call eligibility must leave fullscreen as well.
+  await a.ev('native.callFocusSet(true)');await a.until('native.callFocusState().then(s=>s.engaged&&s.fullscreen)');
+  await a.ev('native.callFocusActive(false)');await a.until('native.callFocusState().then(s=>!s.fullscreen&&!s.engaged&&!s.restoring)');
+  const after=await a.ev('native.callFocusState()');assert.deepEqual(after.bounds,before.bounds);assert.deepEqual(after.normalBounds,before.normalBounds);assert.equal(after.captionHeight,36);
+  await a.until('navigator.windowControlsOverlay.visible&&document.documentElement.dataset.captionOverlay==="on"');
+  await a.screenshot('installed-fullscreen-restored-'+maximized);
+  console.log('Installed native fullscreen and exact bounds/caption restored with synthetic eligibility and no physical call, initial maximized=',maximized);
+ }finally{await a.ev('native.callFocusActive(false)').catch(()=>{});}
+}
 let a;const failures=[];
 try{
  const exe=await installVersion('0.6.0');
@@ -140,6 +165,13 @@ try{
  await a.stop();a=null;
  await verifyRestart('abrupt-after-ack-restart-100');await a.graceful();a=null;
 }catch(e){failures.push(e);console.log('Upgrade verification failure:',e.message);await a?.stop();a=null;}
+for(const maximized of [false,true])try{
+ const focusProfile=join(root,'fullscreen-profile-'+maximized);mkdirSync(focusProfile,{recursive:true});
+ writeFileSync(join(focusProfile,'shell-prefs.json'),JSON.stringify({maximized,bounds:{x:40,y:40,width:940,height:620}}));
+ a=await launch(join(install,'BAG.exe'),focusProfile,1);
+ await a.until(`!!document.querySelector('.onb')&&native.callFocusState().then(s=>s.maximized===${maximized})`);await uiChecks(a,'0.6.1',1,false,'installed-fullscreen-onboarding-'+maximized);
+ await installedFullscreenCheck(a,maximized);await a.graceful();a=null;
+}catch(e){failures.push(e);console.log('Native fullscreen verification failure:',e.message);await a?.stop();a=null;}
 try{
  a=await launch(assetPath('0.6.1','Portable'),portableProfile,1.25);
  await a.until('!!document.querySelector(".onb")');await uiChecks(a,'0.6.1',1.25,true,'portable-125');await a.stop();a=null;
