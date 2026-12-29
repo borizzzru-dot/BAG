@@ -147,9 +147,9 @@ export function initCallUI() {
     if(e.key==='Escape'&&focusEngaged){e.preventDefault();e.stopPropagation();toggleVideoFocus(false);return;}
     if (e.key === 'Escape' && overlay && !popEl && !moreBox && !openMenu && !document.fullscreenElement && !(chatOn && e.target?.closest?.('.app'))) minimize(true); },{signal:inputSignal});
   // «нажми и говори»: пока удерживается пробел (вне полей ввода)
-  const typing=e=>e.target?.closest?.('input,textarea,select,[contenteditable=true],.app,.dlg')||document.querySelector('.dlg');
+  const typing=e=>e.target?.closest?.('input,textarea,select,[contenteditable=true],.app,.dlg,.bag-media-overlay,[role=dialog]')||document.querySelector('.dlg,dialog[open],.bag-media-overlay,.ov');
   window.addEventListener('keydown',e=>{
-    if(e.code==='Space'&&!e.repeat&&overlay&&!overlay.classList.contains('min')&&calls.s?.phase==='active'&&ctx.prefs.ptt&&document.hasFocus()&&!typing(e)&&!e.target?.closest?.('button,a')){
+    if(e.code==='Space'&&!e.defaultPrevented&&!e.repeat&&overlay&&!overlay.classList.contains('min')&&calls.s?.phase==='active'&&ctx.prefs.ptt&&document.hasFocus()&&!typing(e)&&!e.target?.closest?.('button,a')){
       e.preventDefault();calls.setTalking(true);els.ptt?.classList.add('talk');
     }
   },{signal:inputSignal});

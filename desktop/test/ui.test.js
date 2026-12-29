@@ -334,6 +334,13 @@ test('чат во время звонка: колонка сжимается в�
   // Inspection is asynchronous: existence alone is not a clickable Send.
   // Also insist on the real hit target rather than firing a DOM click.
   await a.until(`(()=>{const b=document.querySelector('.bag-media-stage [title="Отправить медиа"]');return b&&!b.disabled})()`);
+  // Space belongs to the actual media review dialog, not push-to-talk.
+  await a.ev(`native.show();__bag.prefs.ptt=true;__bag.calls.setTalking(false);document.querySelector('.bag-media-stage .bag-media-panel').focus()`);
+  await a.until(`document.hasFocus()&&document.activeElement===document.querySelector('.bag-media-stage .bag-media-panel')&&!__bag.calls.mic.enabled`);
+  await a.cdp('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32,nativeVirtualKeyCode:32});
+  assert.equal(await a.ev(`!__bag.calls.talking&&!__bag.calls.mic.enabled`),true);
+  await a.cdp('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32,nativeVirtualKeyCode:32});
+  await a.ev(`__bag.prefs.ptt=false;__bag.calls.setTalking(false)`);
   const hit=await a.ev(`(()=>{const b=document.querySelector('.bag-media-stage [title="Отправить медиа"]'),r=b.getBoundingClientRect(),e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2),o=b.closest('.bag-media-overlay'),call=document.querySelector('.call');return {actual:!!e&&b.contains(e),rect:[r.left,r.top,r.right,r.bottom],viewport:[innerWidth,innerHeight],target:e?.className||'',above:Number(getComputedStyle(o).zIndex)>Number(getComputedStyle(call).zIndex)}})()`);
   assert.ok(hit.actual&&hit.above, 'Send must be a real visible target above the call: '+JSON.stringify(hit));
   await rclick(a,'.bag-media-stage [title="Отправить медиа"]');
