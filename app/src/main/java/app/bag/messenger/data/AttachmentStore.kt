@@ -12,13 +12,15 @@ import java.io.File
 import java.security.MessageDigest
 import android.util.AtomicFile
 
-/** Вложения хранятся в файлах приложения; по сети уходят base64 внутри сообщения (лимит MAX_BYTES). */
+/** Private local attachment files. Legacy messages use bounded base64; large files stream in chunks. */
 class AttachmentStore(private val ctx: Context) {
     private val dir = File(ctx.filesDir, "att").apply { mkdirs() }
+    init { ctx.cacheDir.listFiles()?.filter { it.name.startsWith("bag-download-") && it.name.endsWith(".part") && System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60_000L }?.forEach { it.delete() } }
 
     companion object {
-        const val MAX_BYTES = 5L * 1024 * 1024
-        const val MAX_INCOMING_BYTES = MAX_BYTES
+        const val LEGACY_BYTES = 5L * 1024 * 1024
+        const val MAX_BYTES = 100L * 1024 * 1024
+        const val MAX_INCOMING_BYTES = LEGACY_BYTES
         const val DEFERRED_THRESHOLD = 512L * 1024
         // Gallery photos remain compressed instead of using the document limit.
         private const val MAX_PHOTO_BYTES = 2_000_000L
@@ -41,6 +43,25 @@ class AttachmentStore(private val ctx: Context) {
         val out = atomic.startWrite()
         try { out.write(bytes); atomic.finishWrite(out) }
         catch (e: Exception) { atomic.failWrite(out); throw e }
+    }
+
+    /** Stream a user-selected file into AtomicFile; publish only after commit. */
+    private fun copyAtomic(file: File, input: java.io.InputStream): Long {
+        val atomic = AtomicFile(file)
+        val out = atomic.startWrite()
+        var total = 0L
+        try {
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                require(total <= MAX_BYTES) { "Attachment too large" }
+                out.write(buf, 0, n)
+            }
+            atomic.finishWrite(out)
+            return total
+        } catch (e: Exception) { atomic.failWrite(out); throw e }
     }
 
     private fun safeFile(path: String?): File? = runCatching {
@@ -94,24 +115,12 @@ class AttachmentStore(private val ctx: Context) {
     fun importFile(msgId: String, uri: Uri, kind: String): Attachment? = runCatching {
         val name = displayName(uri)
         val f = fileFor(msgId, name)
-        val memory = ByteArrayOutputStream()
-        var total = 0L
-        ctx.contentResolver.openInputStream(uri)!!.use { input ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                total += n
-                if (total > MAX_BYTES) return null
-                memory.write(buf, 0, n)
-            }
-        }
-        writeAtomic(f, memory.toByteArray())
+        val total = ctx.contentResolver.openInputStream(uri)!!.use { input -> copyAtomic(f, input) }
         Attachment(kind, cleanName(name), ctx.contentResolver.getType(uri) ?: "application/octet-stream", total, f.path)
     }.getOrNull()
 
     fun base64(a: Attachment): String? =
-        safeFile(a.path)?.takeIf { it.length() <= MAX_BYTES }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
+        fileOf(a)?.takeIf { it.length() <= LEGACY_BYTES }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
 
     fun sha256(a: Attachment): String? = runCatching {
         safeFile(a.path)?.takeIf { it.length() == a.size && it.length() <= MAX_BYTES }?.inputStream()?.use { input ->
@@ -146,17 +155,45 @@ class AttachmentStore(private val ctx: Context) {
     fun adopt(msgId: String, kind: String, src: File, name: String, mime: String): Attachment? = runCatching {
         if (!src.exists() || src.length() > MAX_BYTES) { src.delete(); return null }
         val f = fileFor(msgId, name)
-        writeAtomic(f, src.readBytes())
-        val size = f.length()
+        val size = src.inputStream().use { copyAtomic(f, it) }
         src.delete()
         Attachment(kind, cleanName(name), mime, size, f.path)
+    }.getOrNull()
+
+    /** The staging file is private and never exposed through a FileProvider
+     * until size and SHA-256 have been verified and it has been atomically copied. */
+    internal fun downloadTemp(): File = File.createTempFile("bag-download-", ".part", ctx.cacheDir)
+
+    internal fun commitChunkDownload(id: String, att: Attachment, temp: File): Attachment? = runCatching {
+        require(temp.canonicalFile.parentFile == ctx.cacheDir.canonicalFile && temp.isFile)
+        require(att.size in (LEGACY_BYTES + 1)..MAX_BYTES && temp.length() == att.size)
+        val expected = requireNotNull(att.remoteSha256)
+        val digest = MessageDigest.getInstance("SHA-256")
+        temp.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf); if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        require(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == expected)
+        require(att.kind != "photo") { "Gallery photo exceeds photo size limit" }
+        val file = fileFor(id, att.name)
+        val total = temp.inputStream().use { copyAtomic(file, it) }
+        require(total == att.size)
+        val saved = att.copy(path = file.path)
+        if (sha256(saved) != expected) {
+            file.delete()
+            error("Saved file integrity check failed")
+        }
+        saved
     }.getOrNull()
 
     fun sizeBytes(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
 
     fun clear() { dir.listFiles()?.forEach { it.delete() } }
 
-    fun fileOf(a: Attachment): File? = safeFile(a.path)
+    fun fileOf(a: Attachment): File? = safeFile(a.path)?.takeIf { a.size <= 0 || it.length() == a.size }
 
     /** Only remove unreferenced files after state has been successfully persisted. */
     fun pruneUnused(used: Set<String>) {

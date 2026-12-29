@@ -55,6 +55,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.roundToInt
@@ -67,7 +69,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -122,11 +123,6 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
         else -> "Соединение…"
     }
 
-    val hostView = LocalView.current
-    DisposableEffect(Unit) {
-        hostView.keepScreenOn = true // экран не гаснет во время звонка
-        onDispose { hostView.keepScreenOn = false }
-    }
     val pip by app.bag.messenger.PipState.active.collectAsStateWithLifecycle()
     val videoShown = s.video && remote != null
     if (pip) {
@@ -142,8 +138,10 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
     var shareDialog by remember { mutableStateOf(false) }
     var remoteAspect by remember { mutableFloatStateOf(0f) }
     var drag by remember { mutableStateOf(Offset.Zero) }
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var previewArea by remember { mutableStateOf(IntSize.Zero) }
     var previewSize by remember { mutableStateOf(IntSize.Zero) }
+    var headerHeightPx by remember { mutableStateOf(0) }
+    val headerHeight = with(LocalDensity.current) { headerHeightPx.toDp() }.coerceAtLeast(64.dp)
     val localShown = s.video && local != null && s.camOn
     val display = callDisplayPolicy(
         activeVideo = s.video && s.phase == Phase.ACTIVE, remoteAvailable = videoShown,
@@ -166,13 +164,13 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
     BackHandler {
         if (immersive) controls = true else onMinimize()
     }
-    LaunchedEffect(boxSize, previewSize) {
-        if (boxSize.width > 0 && previewSize.width > 0) {
-            drag = Offset(drag.x.coerceIn(-(boxSize.width - previewSize.width).coerceAtLeast(0).toFloat(), 0f),
-                drag.y.coerceIn(0f, (boxSize.height - previewSize.height).coerceAtLeast(0).toFloat()))
+    LaunchedEffect(previewArea, previewSize) {
+        if (previewArea.width > 0 && previewSize.width > 0) {
+            drag = Offset(drag.x.coerceIn(-(previewArea.width - previewSize.width).coerceAtLeast(0).toFloat(), 0f),
+                drag.y.coerceIn(0f, (previewArea.height - previewSize.height).coerceAtLeast(0).toFloat()))
         }
     }
-    Box(Modifier.fillMaxSize().onSizeChanged { boxSize = it }.background(if (immersive) Brush.verticalGradient(listOf(Color.Black, Color.Black)) else Brush.verticalGradient(listOf(Color(0xFF3A1A86), Color(0xFF1B0B3A), Color(0xFF12032E)))).pointerInput(Unit) { detectTapGestures { toggleChrome() } }) {
+    Box(Modifier.fillMaxSize().background(if (immersive) Brush.verticalGradient(listOf(Color.Black, Color.Black)) else Brush.verticalGradient(listOf(Color(0xFF3A1A86), Color(0xFF1B0B3A), Color(0xFF12032E)))).pointerInput(Unit) { detectTapGestures { toggleChrome() } }) {
         // слой с аватаром виден всегда: пока нет первого кадра видео, экран не «чёрный»
         if (display.showChrome) Column(Modifier.fillMaxSize().statusBarsPadding().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(name, s.peerId, 144.dp)
@@ -246,23 +244,24 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     VideoView(bigTrack, calls.eglBase, mirror = bigMirror, Modifier.fillMaxSize()) { w, h -> if (!swap) remoteAspect = w / h.toFloat() }
                 }
             }
-            if (display.showChrome) Column(Modifier.statusBarsPadding().padding(start = 112.dp, top = 12.dp)) {
-                Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
-                Text(status, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
-            }
         }
         if (shareDialog) ShareDialog(onStart = { shareDialog = false; actions.shareScreen() }, onDismiss = { shareDialog = false })
         if (s.sharing && display.showChrome) Text(
-            if (s.shareAudio) "● Вы показываете экран со звуком" else "● Вы показываете экран", Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 16.dp, top = 64.dp).widthIn(max = 210.dp)
+            if (s.shareAudio) "● Вы показываете экран со звуком" else "● Вы показываете экран",
+            Modifier.align(Alignment.TopStart).statusBarsPadding().displayCutoutPadding()
+                .padding(start = 16.dp, top = headerHeight + 4.dp, end = if (display.showSelf) (if (landscape) 168.dp else 123.dp) else 16.dp).widthIn(max = 210.dp)
                 .background(Color(0xFFE5484D), RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 4.dp),
             color = Color.White, style = MaterialTheme.typography.labelMedium,
         )
         // маленькое окно: своё видео (или собеседник, если окна поменяли местами)
         if (display.showSelf) {
-            Box(
+            // Drag only inside the area below the real measured toolbar and system insets.
+            Box(Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding().navigationBarsPadding()
+                .padding(top = if (display.showChrome) headerHeight else 0.dp)
+                .padding(12.dp).onSizeChanged { previewArea = it }) {
+              Box(
                 Modifier.align(Alignment.TopEnd)
                     .offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
-                    .statusBarsPadding().displayCutoutPadding().padding(12.dp)
                     .width(if (landscape) 144.dp else 99.dp).aspectRatio(if (landscape) 1.6f else 0.62f)
                     .onSizeChanged { previewSize = it }
                     .clip(RoundedCornerShape(16.dp))
@@ -270,13 +269,14 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     .pointerInput(landscape) {
                         detectDragGestures { change, amount ->
                             change.consume()
-                            val maxX = (boxSize.width - previewSize.width).coerceAtLeast(0).toFloat()
-                            val maxY = (boxSize.height - previewSize.height).coerceAtLeast(0).toFloat()
+                            val maxX = (previewArea.width - previewSize.width).coerceAtLeast(0).toFloat()
+                            val maxY = (previewArea.height - previewSize.height).coerceAtLeast(0).toFloat()
                             drag = Offset((drag.x + amount.x).coerceIn(-maxX, 0f), (drag.y + amount.y).coerceIn(0f, maxY))
                         }
                     },
             ) {
                 key(swap, epoch) { VideoView(if (swap) remote else local, calls.eglBase, mirror = if (swap) remoteMirror else selfMirror, Modifier.fillMaxSize()) }
+              }
             }
         }
         androidx.compose.animation.AnimatedVisibility(
@@ -284,10 +284,13 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
             enter = androidx.compose.animation.slideInVertically { -it } + androidx.compose.animation.fadeIn(),
             exit = androidx.compose.animation.slideOutVertically { -it } + androidx.compose.animation.fadeOut(),
         ) {
-        Row(Modifier.statusBarsPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding()
+            .onSizeChanged { headerHeightPx = it.height }
+            .then(if (videoShown || (swap && localShown)) Modifier.background(Color.Black.copy(alpha = 0.32f)) else Modifier)
+            .padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onMinimize) { Icon(Icons.Default.KeyboardArrowDown, "Свернуть", tint = Color.White) }
             if (s.video && !ringingIn) Box {
-                IconButton({ gear = true }, Modifier.size(36.dp)) { Icon(Icons.Default.Settings, "Параметры видео", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                IconButton({ gear = true }) { Icon(Icons.Default.Settings, "Параметры видео", tint = Color.White, modifier = Modifier.size(20.dp)) }
                 androidx.compose.material3.DropdownMenu(gear, { gear = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     @Composable fun check(label: String, on: Boolean, click: () -> Unit) = androidx.compose.material3.DropdownMenuItem(
                         { Text(label) }, { click() },
@@ -302,6 +305,14 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                         leadingIcon = { Icon(if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare, null) },
                     )
                 }
+            }
+            // Contact text and signal quality share a measured row: text is flexible,
+            // controls reserve their own width, and the status/cutout insets are consumed.
+            if (videoShown || (swap && localShown)) Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                Text(name, color = Color.White, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(status, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (s.phase == Phase.ACTIVE) {
                 val q by calls.quality.collectAsStateWithLifecycle()

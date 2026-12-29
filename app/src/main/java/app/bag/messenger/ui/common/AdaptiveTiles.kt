@@ -34,6 +34,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.bag.messenger.ui.theme.LocalGlass
 import app.bag.messenger.ui.theme.glassPanel
+import app.bag.messenger.ui.theme.glassShape
+import app.bag.messenger.ui.theme.glassWindowHeight
+import app.bag.messenger.ui.theme.glassSpacing
 
 /** A common shape and spacing language for the main destinations, not just a palette change. */
 @Composable
@@ -50,9 +53,10 @@ fun Modifier.bagTile(
     return if (glass) {
         // Visible destination cards opt into a bounded lens. Nested glyphs
         // and icon buttons use only a shape finish, not another GPU source.
-        glassPanel(shape, liveBackdrop = hero, tint = if (selected) colors.primary else null,
-            touchGlow = touch, opticalBackdrop = optical).then(
-            if (selected) Modifier.border(1.dp, colors.primary.copy(alpha = .40f), shape) else Modifier
+        val resolved = glassShape(shape)
+        glassPanel(resolved, liveBackdrop = hero, tint = if (selected) colors.primary else null,
+            touchGlow = touch, opticalBackdrop = optical, shapeAdjusted = true).then(
+            if (selected) Modifier.border(1.dp, colors.primary.copy(alpha = .40f), resolved) else Modifier
         )
     } else clip(shape).background(surface).border(1.dp, colors.outlineVariant.copy(alpha = 0.55f), shape)
 }
@@ -107,7 +111,7 @@ fun ActionTile(
 ) {
     Row(
         modifier.fillMaxWidth().bagTile().clickable(onClick = onClick)
-            .defaultMinSize(minHeight = 68.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+            .defaultMinSize(minHeight = glassWindowHeight(68.dp)).padding(horizontal = 14.dp, vertical = glassSpacing(12.dp)),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -125,7 +129,7 @@ fun ActionTile(
 @Composable
 fun CompactEmptyTile(title: String, subtitle: String, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
     Column(
-        modifier.fillMaxWidth().bagTile(touch = false).padding(horizontal = 22.dp, vertical = 28.dp),
+        modifier.fillMaxWidth().bagTile(touch = false).padding(horizontal = 22.dp, vertical = glassSpacing(28.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

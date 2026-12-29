@@ -365,6 +365,9 @@ def main():
         ]
         fake["messages"]["smoke_media"].append({"id": "media_pending", "me": False, "text": "", "t": now+len(media), "st": "DELIVERED",
             "att": {"k": "file", "n": "large.bin", "m": "application/octet-stream", "s": 1048576, "rh": "a"*64}})
+        fake["messages"]["smoke_media"].insert(0, {
+            "id": "media_big", "me": False, "text": "", "t": now-10000, "st": "DELIVERED",
+            "att": {"k": "file", "n": "over-20mb.bin", "m": "application/octet-stream", "s": 21*1024*1024, "rh": "b"*64}})
     if phase == "social":
         # Synthetic, public landmark, not a real account's location. No tile
         # provider traffic: the offline card must remain useful without consent.
@@ -397,6 +400,10 @@ def main():
             find("Smoke incoming", timeout=30)
         find("Smoke outgoing")
         if phase == "social":
+            for action in ("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"):
+                for mime in ("image/jpeg", "video/mp4"):
+                    eligible = shell("cmd", "package", "query-activities", "--brief", "-a", action, "-t", mime)
+                    assert PACKAGE in eligible, f"BAG absent from sharesheet: {action}/{mime}"
             # Both call actions are visible and aligned in the header.
             audio = bounds("Звонок")
             video = bounds("Видеозвонок")
@@ -531,10 +538,12 @@ def main():
             find("large.bin")
             find("Загрузить")
             capture("deferred-placeholder")
-            tap("Загрузить")
+            tap("large.bin")
             find("Нет связи с сервером", timeout=15)
             find("Повторить")
             capture("deferred-offline")
+            tap("Закрыть просмотр")
+            find("Прикрепить")
             scroll_find("smoke-archive.bin", forward=False)
             tap("smoke-archive.bin")
             find("Просмотр файла")
@@ -559,7 +568,22 @@ def main():
             tap("Фото")
             find("Просмотр изображения")
             capture("viewer-photo")
+            tap("Сохранить в галерею")
+            find("Открыть сохранённый файл", timeout=25)
+            capture("viewer-saved-to-gallery")
+            exported = shell("content","query","--uri","content://media/external/images/media","--projection","_display_name")
+            assert "smoke-photo" in exported, "Photo was not published to the device gallery"
             back()
+            find("Прикрепить")
+            scroll_find("over-20mb.bin", forward=False)
+            tap("over-20mb.bin")
+            find("Файл больше 20 МБ. Загрузить для просмотра?")
+            capture("large-download-confirmation")
+            tap("Загрузить")
+            find("Нет связи с сервером", timeout=15)
+            find("Повторить")
+            capture("large-download-offline")
+            tap("Закрыть просмотр")
             find("Прикрепить")
         if phase in ("all", "garden"):
             capture("chat")
@@ -684,6 +708,35 @@ def main():
             assert sum(d>12 for d in mode_deltas)>=4, f"Glass modes visually indistinguishable: {mode_deltas}"
             tap("Реалистичный")
             find("Реалистичный")
+            scroll_find("Цвет стекла")
+            tap("Мята")
+            def glass_settings():
+                return json.loads(adb("exec-out","run-as",PACKAGE,"cat","files/bag_state.json"))["settings"].get("gc",{})
+            deadline=time.monotonic()+8
+            while time.monotonic()<deadline:
+                if glass_settings().get("color")=="#30BDA7": break
+                time.sleep(.3)
+            else: raise AssertionError("Glass tint was not persisted")
+            capture("glass-custom-color")
+            scroll_find("Размер окошек")
+            slider = next((n for n in nodes() if n.get("content-desc")=="Размер окошек"), None)
+            assert slider is not None, "Glass panel-size slider missing"
+            x1,y1,x2,y2=map(int,re.findall(r"\d+",slider.attrib["bounds"]))
+            shell("input","tap",str(x1+(x2-x1)*4//5),str((y1+y2)//2))
+            deadline=time.monotonic()+8
+            while time.monotonic()<deadline:
+                if glass_settings().get("scale",100)!=100: break
+                time.sleep(.3)
+            else: raise AssertionError("Glass panel size was not persisted")
+            capture("glass-custom-geometry")
+            scroll_find("Сбросить настройки стекла")
+            tap("Сбросить настройки стекла")
+            deadline=time.monotonic()+8
+            while time.monotonic()<deadline:
+                if glass_settings().get("scale")==100 and glass_settings().get("color")=="theme": break
+                time.sleep(.3)
+            else: raise AssertionError("Glass customization reset did not persist")
+            capture("glass-custom-reset")
             back()
             settings_title = top_title_geometry("Настройки")
             capture("glass-settings")
@@ -775,11 +828,33 @@ def main():
             assert imported == clip.read_bytes(), "Gallery video bytes changed or were corrupted"
             tap("BAG-smoke-video.mp4")
             find("Просмотр файла")
-            find("Видео готово", timeout=20)
+            # A two-second fixture can have reached its end by the first
+            # accessibility dump. Both playing and replay controls are valid.
+            find("Просмотр видео", timeout=20)
             capture("viewer-video")
+            if any("Пауза" in (n.get("text", ""), n.get("content-desc", "")) for n in nodes()):
+                tap("Пауза")
             tap("Воспроизвести")
             tap("Закрыть просмотр")
             find("Прикрепить")
+            # External gallery -> BAG chooser with a real MediaStore content URI.
+            rows = shell("content","query","--uri","content://media/external/video/media","--projection","_id:_display_name")
+            candidate = next((line for line in rows.splitlines() if "BAG-smoke-video.mp4" in line), "")
+            match = re.search(r"_id=(\d+)",candidate)
+            assert match, "Cannot locate synthetic MediaStore video id"
+            share_uri = "content://media/external/video/media/" + match.group(1)
+            shell("am","start","-W","-n",f"{PACKAGE}/.ShareMediaActivity","-a","android.intent.action.SEND",
+                  "-t","video/mp4","--eu","android.intent.extra.STREAM",share_uri,"--grant-read-uri-permission")
+            find("Поделиться через BAG")
+            find("Кому отправить?")
+            capture("external-share-chooser")
+            tap("Smoke Peer")
+            find("Отправить")
+            capture("external-share-confirm")
+            tap("Отправить")
+            find("Прикрепить",timeout=35)
+            capture("external-share-complete")
+            assert "BAG-smoke-video.mp4" in shell("run-as",PACKAGE,"cat","files/bag_state.json"), "Shared video missing from local queue/state"
     except Exception:
         capture("failure")
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))

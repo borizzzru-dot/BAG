@@ -9,9 +9,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.Looper
-import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -216,13 +214,16 @@ class GroupCallManager(
     private var shareFps = 15
 
     private var ringtone: Ringtone? = null
-    private var focusRequest: AudioFocusRequest? = null
-    private var focused = true
+    private var incomingSilenced = false
+    private var audioPrepared = false
+    private var focused = false
+    private var playoutVolume = 0.0
     private var deviceCb: android.media.AudioDeviceCallback? = null
     private var communicationListener: AudioManager.OnCommunicationDeviceChangedListener? = null
     private var cameraRestart: Job? = null
     private var captureEpoch = 0L
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val callAudioFocus = CallAudioFocus(audioManager, ::onFocusChanged) { notice("Звуковой канал временно занят другим приложением") }
 
     init {
         scope.launch { repo.callSignals.collect { runCatching { onSignal(it) } } }
@@ -373,6 +374,7 @@ class GroupCallManager(
         val cur = g ?: return
         cur.micOn = !cur.micOn
         audioTrack?.setEnabled(cur.micOn && focused)
+        if (cur.micOn) callAudioFocus.foreground()
         publish()
     }
 
@@ -428,6 +430,8 @@ class GroupCallManager(
         val request = pendingShare
         scope.launch { delay(3000); if (pendingShare === request) onShareServiceFailed() }
     }
+
+    fun onCallServiceReady() { callAudioFocus.serviceReady() }
 
     fun onForegroundServiceFailed() {
         val cur = g ?: return
@@ -493,12 +497,16 @@ class GroupCallManager(
     fun toggleSpeaker() {
         val cur = g ?: return
         cur.speakerWanted = !cur.speakerOn
+        callAudioFocus.foreground()
         applyRoute()
         publish()
     }
 
     /** Приложение вернулось на передний план: камеру могла отобрать система — оживляем захват. */
-    fun onForeground() { if (g != null && videoTrack != null) restartCapture() }
+    fun onForeground() {
+        if (g != null) callAudioFocus.foreground()
+        if (g != null && videoTrack != null) restartCapture()
+    }
 
     // ------------------------------------------------------------------ локальные медиа
     private fun openLocalMedia(video: Boolean): Boolean {
@@ -506,7 +514,7 @@ class GroupCallManager(
         val constraints = voiceConstraints(repo.state.value.settings)
         return runCatching {
             audioSource = f.createAudioSource(constraints)
-            audioTrack = f.createAudioTrack("bag-ga0", audioSource)
+            audioTrack = f.createAudioTrack("bag-ga0", audioSource).also { it.setEnabled(false) }
             if (video) startCamera()
             true
         }.getOrDefault(false)
@@ -643,7 +651,7 @@ class GroupCallManager(
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) { scope.launch { onIce(peer, id, state) } }
             override fun onTrack(t: RtpTransceiver) {
                 val tr = t.receiver.track()
-                if (tr is AudioTrack) scope.launch { if (g === cur && legs[peer]?.id == id) tr.setEnabled(focused) }
+                if (tr is AudioTrack) scope.launch { if (g === cur && legs[peer]?.id == id) configureRemoteAudio(tr) }
                 if (tr is VideoTrack) scope.launch { legs[peer]?.takeIf { it.id == id }?.let { it.remoteVideo = tr; publish() } }
             }
             override fun onRenegotiationNeeded() { scope.launch { legs[peer]?.takeIf { it.id == id }?.let { negotiate(it) } } }
@@ -975,7 +983,19 @@ class GroupCallManager(
 
     // ------------------------------------------------------------------ звук
     private fun startRingtone() {
+        incomingSilenced = false
         runCatching { ringtone = RingtoneManager.getRingtone(app, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))?.also { it.play() } }
+    }
+
+    fun silenceIncomingRingtone(): Boolean {
+        val cur = g ?: return false
+        if (!cur.incoming || cur.phase != GPhase.RINGING) return false
+        stopRingtone()
+        if (!incomingSilenced && repo.state.value.settings.notifyCalls) {
+            incomingSilenced = true
+            Notifier.silenceIncomingCall(app, titleFor(cur.members) + " · " + repo.nameOf(cur.from), cur.video, group = true)
+        }
+        return true
     }
 
     private fun stopRingtone() { runCatching { ringtone?.stop() }; ringtone = null }
@@ -983,22 +1003,9 @@ class GroupCallManager(
     @Suppress("DEPRECATION")
     private fun prepareAudio() {
         val cur = g ?: return
-        focused = true
-        runCatching {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setOnAudioFocusChangeListener({ change ->
-                    if (g === cur) onFocusChanged(change == AudioManager.AUDIOFOCUS_GAIN)
-                }, Handler(Looper.getMainLooper())).build()
-            focusRequest = req
-            if (audioManager.requestAudioFocus(req) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                onFocusChanged(false)
-                notice("Звуковой канал занят другим приложением")
-            }
-        }
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        audioPrepared = true
+        callAudioFocus.prepare()
         cur.speakerWanted = null
-        applyRoute()
         val cb = object : android.media.AudioDeviceCallback() {
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { if (g === cur) { applyRoute(); publish() } }
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { if (g === cur) { applyRoute(); publish() } }
@@ -1014,17 +1021,29 @@ class GroupCallManager(
         }
     }
 
-    private fun onFocusChanged(gain: Boolean) {
-        focused = gain
+    private fun onFocusChanged(state: CallAudioState) {
+        focused = state.enabled
+        playoutVolume = state.playoutVolume
         val cur = g ?: return
-        audioTrack?.setEnabled(cur.micOn && gain)
-        for (leg in legs.values) leg.pc.receivers.forEach { (it.track() as? AudioTrack)?.setEnabled(gain) }
+        if (focused) {
+            runCatching { audioManager.mode = AudioManager.MODE_IN_COMMUNICATION }
+            applyRoute()
+            publish()
+        }
+        runCatching { audioTrack?.setEnabled(cur.micOn && focused) }
+        for (leg in legs.values) leg.pc.receivers.forEach { (it.track() as? AudioTrack)?.let(::configureRemoteAudio) }
+    }
+
+    private fun configureRemoteAudio(track: AudioTrack) {
+        runCatching { track.setVolume(playoutVolume) }
+        runCatching { track.setEnabled(focused) }
     }
 
     /** Гарнитура (Bluetooth или проводная) важнее; иначе громкая связь или разговорный динамик. */
     @Suppress("DEPRECATION")
     private fun applyRoute() {
         val cur = g ?: return
+        if (!focused) return
         runCatching {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 val list = audioManager.availableCommunicationDevices
@@ -1055,13 +1074,15 @@ class GroupCallManager(
 
     @Suppress("DEPRECATION")
     private fun restoreAudio() {
-        runCatching { focusRequest?.let { audioManager.abandonAudioFocusRequest(it) } }
-        focusRequest = null
+        if (!audioPrepared) return
+        audioPrepared = false
+        callAudioFocus.stop()
         runCatching { deviceCb?.let { audioManager.unregisterAudioDeviceCallback(it) } }
         deviceCb = null
         if (android.os.Build.VERSION.SDK_INT >= 31) runCatching { communicationListener?.let { audioManager.removeOnCommunicationDeviceChangedListener(it) } }
         communicationListener = null
-        focused = true
+        focused = false
+        playoutVolume = 0.0
         runCatching { if (android.os.Build.VERSION.SDK_INT >= 31) audioManager.clearCommunicationDevice() }
         audioManager.isSpeakerphoneOn = false
         audioManager.mode = AudioManager.MODE_NORMAL

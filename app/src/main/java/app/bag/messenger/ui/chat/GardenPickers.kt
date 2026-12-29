@@ -352,7 +352,7 @@ internal fun GardenAttachmentSheet(
                             PickerRow(if (music) Icons.Outlined.MusicNote else Icons.Outlined.Folder,
                                 if (music) "Выбрать музыку" else "Внутреннее хранилище",
                                 "Файлы на устройстве и в подключённых хранилищах", if (music) onMusic else onFile)
-                            if (!music) PickerRow(Icons.Outlined.Image, "Галерея", "Оригинальные фото и видео без сжатия · до 5 МБ", onOriginalImage)
+                            if (!music) PickerRow(Icons.Outlined.Image, "Галерея", "Оригинальные фото и видео без сжатия · до 100 МБ при совместимых версиях", onOriginalImage)
                             PickerSection(if (music) "Недавние аудиофайлы BAG" else "Недавние файлы")
                             if (visible.isEmpty()) Text("Нет подходящих недавних файлов.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
                             visible.forEach { a ->
@@ -653,7 +653,7 @@ internal fun GardenMediaSheet(
                         Text("Удерживайте элемент, чтобы добавить в избранное.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (tab == "gif") item(span = { GridItemSpan(maxLineSpan) }) {
-                        PickerRow(Icons.Outlined.Gif, "Выбрать GIF на устройстве", "Анимированное изображение до 5 МБ", onGifFile)
+                        PickerRow(Icons.Outlined.Gif, "Выбрать GIF на устройстве", "Анимированное изображение до 100 МБ при совместимых версиях", onGifFile)
                     }
                     if (shown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                         Text("Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)

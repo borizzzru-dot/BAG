@@ -148,4 +148,62 @@ class GlassProfileTest {
             }
         }
     }
+
+    @Test fun allCustomizationExtremesKeepContrastAndFallbacks() {
+        for (key in listOf("realistic", "natural", "soft")) {
+            for (sdk in listOf(26, 32, 35)) {
+                for (transparency in listOf(0, 20, 50, 80, 100)) {
+                    for (highlight in listOf(0, 50, 100)) {
+                        val custom = app.bag.messenger.data.GlassCustomization(
+                            color = "#FFFFFF", transparency = transparency, highlight = highlight, blur = 100, depth = 100,
+                        )
+                        val p = resolveGlassProfile(key, sdk, true, false, false, custom)
+                        for (dark in listOf(true, false)) {
+                            for (surface in GlassSurface.entries) {
+                                val bg = adverseGlass(p, dark, surface)
+                                for (fg in listOf(rgb(if (dark) GlassDarkText else GlassLightText),
+                                    rgb(if (dark) GlassDarkMuted else GlassLightMuted))) {
+                                    assertTrue("$key sdk=$sdk t=$transparency $surface dark=$dark ratio=${contrast(fg,bg)}",
+                                        contrast(fg, bg) >= 4.5)
+                                }
+                            }
+                            val base = adverseGlass(p, dark, GlassSurface.CHROME)
+                            val selected = blend(base, rgb(if (dark) 0xFFFFFFL else 0L), if (dark) .07 else .12)
+                            assertTrue(contrast(rgb(if (dark) GlassDarkText else GlassLightText), selected) >= 4.5)
+                        }
+                        if (sdk < 31 || key == "soft") {
+                            assertEquals(GlassRenderMode.FROSTED, p.mode)
+                            assertEquals(0f, p.blurDp, 0f)
+                            assertEquals(0f, p.lensAmountDp, 0f)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun customizationHasMeaningfulMonotonicControlsAndSafeReset() {
+        fun p(t: Int, b: Int, d: Int, h: Int) =
+            resolveGlassProfile("realistic", 35, true, false, false,
+                app.bag.messenger.data.GlassCustomization(transparency = t, blur = b, depth = d, highlight = h))
+        val opaque = p(0, 0, 0, 0)
+        val normal = p(50, 50, 50, 100)
+        val clear = p(100, 100, 100, 100)
+        assertEquals(profile("realistic"), normal)
+        assertTrue(opaque.darkAlpha > normal.darkAlpha && normal.darkAlpha > clear.darkAlpha)
+        assertTrue(opaque.lightCardAlpha > normal.lightCardAlpha && normal.lightCardAlpha > clear.lightCardAlpha)
+        assertTrue(opaque.blurDp < normal.blurDp && normal.blurDp < clear.blurDp)
+        assertTrue(opaque.lensAmountDp < normal.lensAmountDp && normal.lensAmountDp < clear.lensAmountDp)
+        assertTrue(opaque.highlightScale < normal.highlightScale)
+        val a = resolveGlassProfile("realistic", 35, true, false, false,
+            app.bag.messenger.data.GlassCustomization(readable = true))
+        val b = resolveGlassProfile("realistic", 35, true, false, false, systemHighContrast = true)
+        assertEquals(a, b)
+        assertEquals(GlassRenderMode.FROSTED, a.mode)
+        assertTrue(a.darkAlpha >= .95f && a.lightAlpha >= .95f)
+        assertTrue(a.blurDp == 0f && a.lensAmountDp == 0f)
+        assertEquals(48f, scaledGlassHeight(48f, 85), 0f)
+        assertEquals(51f, scaledGlassHeight(60f, 85), 0f)
+        assertEquals(72f, scaledGlassHeight(60f, 120), 0f)
+    }
 }

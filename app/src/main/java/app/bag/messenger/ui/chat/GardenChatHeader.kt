@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.bag.messenger.ui.theme.LocalGlass
 import app.bag.messenger.ui.theme.glassPanel
+import app.bag.messenger.ui.theme.glassShape
+import app.bag.messenger.ui.theme.glassWindowHeight
 
 /** Flexible, three independent floating capsules across palettes and screen widths. */
 @Composable
@@ -22,23 +24,23 @@ internal fun GardenChatHeader(
     actions: @Composable RowScope.() -> Unit,
 ) {
     val glass = LocalGlass.current != null
-    val shape = RoundedCornerShape(32.dp)
+    val shape = glassShape(RoundedCornerShape(32.dp))
     val fill = when {
         glass -> Color.Transparent
         garden -> MaterialTheme.colorScheme.surface.copy(alpha = .98f)
         else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .98f)
     }
     @Composable
-    fun chrome(modifier: Modifier): Modifier = if (glass) modifier.glassPanel(shape) else modifier
+    fun chrome(modifier: Modifier): Modifier = if (glass) modifier.glassPanel(shape, shapeAdjusted = true) else modifier
     Row(
         Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(modifier = chrome(Modifier), shape = shape, color = fill, shadowElevation = if (glass) 0.dp else 4.dp) {
-            Box(Modifier.size(54.dp), contentAlignment = Alignment.Center) { navigationIcon() }
+            Box(Modifier.width(54.dp).heightIn(min = glassWindowHeight(54.dp)), contentAlignment = Alignment.Center) { navigationIcon() }
         }
         Surface(modifier = chrome(Modifier.weight(1f)), shape = shape, color = fill, shadowElevation = if (glass) 0.dp else 4.dp) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 9.dp, vertical = 5.dp), contentAlignment = Alignment.CenterStart) { title() }
+            Box(Modifier.fillMaxWidth().heightIn(min = glassWindowHeight(54.dp)).padding(horizontal = 9.dp, vertical = 5.dp), contentAlignment = Alignment.CenterStart) { title() }
         }
         if (actionsVisible) Surface(modifier = chrome(Modifier), shape = shape, color = fill, shadowElevation = if (glass) 0.dp else 4.dp) {
             Row(Modifier.heightIn(min = 54.dp).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically, content = actions)

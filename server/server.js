@@ -51,6 +51,7 @@ const RELAY_TYPES = new Set([
   'call-offer', 'call-sdp', 'call-answer', 'ice', 'call-end', 'call-reject', 'call-taken',
 ]);
 const MAX_DEVICES = 5;
+const { LargeFiles, CHUNK: LARGE_CHUNK, MIN: LARGE_MIN, MAX: LARGE_MAX } = require('./large-files');
 const STORY_IMG_MAX = 160000;
 const fcm = require('./fcm').create(process.env.FCM_KEY_FILE || '/var/lib/bag/fcm-key.json');
 if (fcm) console.log('FCM включён, проект', fcm.project);
@@ -231,6 +232,11 @@ function putDeferred(from, to, id, enc, manifest) {
   }
 }
 
+// Separate from legacy .files; preserve both directories on backups/rollback.
+let largeFiles = null;
+try { if (MAX_FRAME >= 512 * 1024) largeFiles = new LargeFiles(USERS_FILE + '.large'); }
+catch (e) { console.error('large attachment store:', e.code || e.name); }
+
 let storageFault = false;
 function saveUsers() {
   try { writeAtomic(USERS_FILE, users); }
@@ -379,6 +385,7 @@ function flushPending(ws) {
     if (it.bytes + 512 > ws.rxFrameBytes) continue;
     const waitForAck = ws.durableAck && QUEUE_TYPES.has(it.out.type);
     let restored = it.out;
+    if (it.out.largeFile && !ws.chunkedFiles) continue; // no eager giant-frame fallback
     if (it.out.fileDeferred && !ws.deferredFiles) {
       // Downgrade after queuing: restore the original envelope only if the
       // older client can receive it; otherwise it waits safely for upgrade.
@@ -570,7 +577,7 @@ wss.on('connection', (ws, req) => {
     try { m = JSON.parse(raw.toString()); } catch (_) { return; }
     if (!object(m) || !str(m.type, 40)) return;
     // ACK поступают пачкой после восстановления соединения, лимит отправки применяется отдельно.
-    if (m.type !== 'delivery-ack' && ++ws.cnt > 150) { send(ws, { type: 'error', code: 'rate-limit' }); ws.close(1013, 'rate limit'); return; }
+    if (!['delivery-ack','large-put','large-get'].includes(m.type) && ++ws.cnt > 150) { send(ws, { type: 'error', code: 'rate-limit' }); ws.close(1013, 'rate limit'); return; }
     try {
     if (storageFault) { send(ws, { type: 'error', code: 'storage-unavailable' }); ws.close(1013, 'storage unavailable'); return; }
     if (m.type === 'hello') {
@@ -597,6 +604,7 @@ wss.on('connection', (ws, req) => {
       const rxFrameBytes = deviceFrameLimit(m.rxFrameBytes);
       rec.devices.find(d => d.h === h).rxFrameBytes = rxFrameBytes;
       rec.devices.find(d => d.h === h).deferredFiles = m.deferredFiles === true && m.durableAck === true;
+      rec.devices.find(d => d.h === h).chunkedFiles = m.chunkedFiles === true && m.durableAck === true && m.deferredFiles === true;
       const audience = updateAudience(id, m, true);
       saveUsers();
       fanoutAudience(id, audience);
@@ -611,7 +619,8 @@ wss.on('connection', (ws, req) => {
       ws.rxFrameBytes = rxFrameBytes;
       ws.durableAck = m.durableAck === true;
       ws.deferredFiles = m.deferredFiles === true && ws.durableAck;
-      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null, durableAck: ws.durableAck, maxFrameBytes: MAX_FRAME, deferredFiles: fileStorageAvailable && ws.deferredFiles, storyAudience: rec.storyAudience || 'public', storyContacts: rec.storyContacts || [] });
+      ws.chunkedFiles = !!largeFiles && m.chunkedFiles === true && ws.deferredFiles;
+      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null, durableAck: ws.durableAck, maxFrameBytes: MAX_FRAME, deferredFiles: fileStorageAvailable && ws.deferredFiles, chunkedFiles: ws.chunkedFiles, maxAttachmentBytes: ws.chunkedFiles ? LARGE_MAX : 5 * 1024 * 1024, storyAudience: rec.storyAudience || 'public', storyContacts: rec.storyContacts || [] });
       flushPending(ws);
       if (rec.stories) sendStorySnapshot(ws, id); // свои статусы и статистика на всех устройствах
       updatePresence(id);
@@ -664,6 +673,47 @@ wss.on('connection', (ws, req) => {
     if (online.get(ws.id)?.get(ws.dev) !== ws || !users[ws.id]?.devices.some((d) => d.h === ws.dev)) { ws.close(4001, 'revoked'); return; }
 
     switch (m.type) {
+      case 'large-begin':
+      case 'large-put':
+      case 'large-finish':
+      case 'large-get': {
+        // Chunk messages use a separate bounded rate and frame cap; the
+        // ordinary signaling budget and the legacy file-get path stay intact.
+        if (!largeFiles || !ws.chunkedFiles || !str(m.id,128) || !FIELD_ID_RE.test(m.id) ||
+            !str(m.rid,128) || !FIELD_ID_RE.test(m.rid) || raw.length > 384 * 1024) return;
+        const downloading = m.type === 'large-get';
+        const peer = idOf(downloading ? m.from : m.to);
+        if (!peer) return;
+        const out = { type:'large-result', request:m.type, rid:m.rid, id:m.id, peer };
+        const answer = result => send(ws, {...out,...(result.error ? {reason:result.error} : result)});
+        if (overRate(accountRate, 'large:'+ws.id, now, 200, 10000) ||
+            overRate(accountRate, 'large-device:'+ws.id+':'+ws.dev, now, 100, 10000) ||
+            ws.bufferedAmount > 1024*1024) { answer({error:'busy'}); return; }
+        try {
+          if (!downloading) {
+            const rec = users[peer];
+            if (!rec) { answer({error:'unknown-account'}); return; }
+            const targets = rec.devices.filter(d=>peer!==ws.id||d.h!==ws.dev);
+            if (m.type === 'large-begin' && peer===ws.id && !targets.length) { answer({skip:true}); return; }
+            if (targets.some(d=>d.chunkedFiles!==true)) { answer({error:'recipient-update-required'}); return; }
+            if (m.type === 'large-begin') answer(largeFiles.begin(ws.id,peer,m.id,m.size,m.manifest));
+            else if (m.type === 'large-put') answer(largeFiles.put(ws.id,peer,m.id,m.index,m.enc));
+            else answer(largeFiles.finish(ws.id,peer,m.id));
+            return;
+          }
+          // Recipient is authenticated by the session; from/id are merely a
+          // selector. Never accept a recipient supplied by another user.
+          if (ws.fileGetActive || fileDownloadsActive >= FILE_DOWNLOAD_CONCURRENCY) { answer({error:'busy'}); return; }
+          const result = largeFiles.get(peer,ws.id,m.id,m.index);
+          if (result.error) { answer(result); return; }
+          ws.fileGetActive=true; fileDownloadsActive++;
+          let released=false;
+          const release=()=>{if(released)return;released=true;ws.fileGetActive=false;fileDownloadsActive--;ws.removeListener('close',release);};
+          ws.once('close',release);
+          if(!send(ws,{...out,...result},release)) release();
+        } catch(e) { console.error('large attachment:', e.code||e.name); answer({error:'storage'}); }
+        return;
+      }
       case 'file-get': {
         const from = idOf(m.from);
         if (!ws.deferredFiles || !from || !str(m.id, 128) || !FIELD_ID_RE.test(m.id) ||
@@ -932,7 +982,7 @@ wss.on('connection', (ws, req) => {
         const out = { ...m, from: ws.id, fromDevice: shortId(ws.dev), to };
         delete out.token; delete out.deliveryId; delete out.ts; delete out.__proto__; delete out.constructor; delete out.prototype;
         // These fields are negotiated/internal, not sender-selectable routing.
-        delete out.deferredEnc; delete out.fileDeferred;
+        delete out.deferredEnc; delete out.fileDeferred; delete out.largeFile;
         if (QUEUE_TYPES.has(m.type)) out.ts = Date.now();
         const rec = users[to];
         if (!rec) { undelivered(ws, m, to, 'unknown-account'); return; }
@@ -940,9 +990,21 @@ wss.on('connection', (ws, req) => {
         const targets = rec.devices.filter((d) => (!self || d.h !== ws.dev) && (!m.toDevice || shortId(d.h) === m.toDevice));
         const isCall = m.type === 'call-offer';
         if (QUEUE_TYPES.has(m.type)) {
+          // Only the authenticated sender can bind a complete stored transfer
+          // to its message ID, and the original encrypted manifest wins.
+          if (m.largeFile === true) {
+            if (!largeFiles || !ws.chunkedFiles || !['msg','sync'].includes(m.type) ||
+                (m.type==='sync'&&!self) || targets.some(d=>d.chunkedFiles!==true)) {
+              undelivered(ws,m,to,'recipient-update-required'); return;
+            }
+            const manifest=largeFiles.manifest(ws.id,to,m.id);
+            if(!manifest){undelivered(ws,m,to,'file-incomplete');return;}
+            for(const k of Object.keys(out)) if(!['type','from','fromDevice','to','id','ts'].includes(k)) delete out[k];
+            out.enc=manifest; out.largeFile=true;
+          }
           // Keep legacy eager delivery if any linked recipient device cannot
           // read the manifest. Persist encrypted body BEFORE accepting/queuing it.
-          if (m.type === 'msg' && !self && ws.deferredFiles && fileStorageAvailable &&
+          if (!out.largeFile && m.type === 'msg' && !self && ws.deferredFiles && fileStorageAvailable &&
               m.deferredEnc && targets.length && targets.every(d => d.deferredFiles === true)) {
             const result = putDeferred(ws.id, to, m.id, m.enc, m.deferredEnc);
             if (result.error) { undelivered(ws, m, to, result.error); return; }
@@ -1031,6 +1093,7 @@ const hb = setInterval(() => {
   try {
     prunePending();
     pruneFiles(now);
+    try { largeFiles?.prune(); } catch (e) { console.error("large file maintenance:",e.code||e.name); }
     let changed = false;
     for (const rec of Object.values(users)) if (rec.stories) {
       const fresh = rec.stories.filter((st) => st.time >= storyDay());
