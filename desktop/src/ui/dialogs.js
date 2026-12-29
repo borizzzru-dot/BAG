@@ -1,3 +1,4 @@
+import { uiDocument,onUiDocumentClose } from './detached-chat.js';
 import { h, clear, avatar, fmtLastSeen, fmtSize } from './util.js';
 import { renderProfile, renderStoryPrivacy } from './social-ui.js';
 import { ico } from './icons.js';
@@ -11,15 +12,15 @@ import { updatePanel } from './update-ui.js';
 
 let modalCounter=0;
 export function modal(title, body, { cls = '', buttons = [], onClose } = {}) {
-  const prior=document.activeElement,heading='bag-dialog-'+(++modalCounter);let closed=false;
-  const top=()=>[...document.querySelectorAll('.ov')].at(-1)===ov;
-  const focusables=()=>[...ov.querySelectorAll('button:not(:disabled),input:not(:disabled):not([type=hidden]):not([type=file]),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex]:not([tabindex="-1"])')].filter(x=>x.getClientRects().length&&getComputedStyle(x).visibility!=='hidden');
-  const close = () => { if(closed)return;closed=true;const wasTop=top();ov.remove();document.removeEventListener('keydown', esc, true);onClose?.();if(wasTop&&prior?.isConnected)prior.focus({preventScroll:true}); };
-  const esc = (e) => { if(!top()||document.querySelector('.social-dialog[open]'))return;if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();}else if(e.key==='Tab'){const a=focusables();const first=a[0],last=a.at(-1);if(!first){e.preventDefault();return;}if(e.shiftKey&&(document.activeElement===first||!ov.contains(document.activeElement))){e.preventDefault();last.focus();}else if(!e.shiftKey&&(document.activeElement===last||!ov.contains(document.activeElement))){e.preventDefault();first.focus();}} };
+  const doc=uiDocument(),prior=doc.activeElement,heading='bag-dialog-'+(++modalCounter);let closed=false,off=()=>{};
+  const top=()=>[...doc.querySelectorAll('.ov')].at(-1)===ov;
+  const focusables=()=>[...ov.querySelectorAll('button:not(:disabled),input:not(:disabled):not([type=hidden]):not([type=file]),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex]:not([tabindex="-1"])')].filter(x=>x.getClientRects().length&&doc.defaultView.getComputedStyle(x).visibility!=='hidden');
+  const close = () => { if(closed)return;closed=true;off();const wasTop=top();ov.remove();doc.removeEventListener('keydown', esc, true);onClose?.();if(wasTop&&prior?.isConnected)prior.focus({preventScroll:true}); };
+  const esc = (e) => { if(!top()||doc.querySelector('.social-dialog[open]'))return;if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();}else if(e.key==='Tab'){const a=focusables();const first=a[0],last=a.at(-1);if(!first){e.preventDefault();return;}if(e.shiftKey&&(doc.activeElement===first||!ov.contains(doc.activeElement))){e.preventDefault();last.focus();}else if(!e.shiftKey&&(doc.activeElement===last||!ov.contains(doc.activeElement))){e.preventDefault();first.focus();}} };
   const f = buttons.length ? h('div', { class: 'dlg-f' }, buttons.map((b) => h('button', { class: 'btn ' + (b.cls || ''), onclick: async () => { if ((await b.onclick?.(close)) !== false && !b.keep) close(); } }, b.label))) : null;
   const ov = h('div', { class: 'ov', onmousedown: (e) => { if (e.target === ov) close(); } },
     h('div', { class: 'dlg ' + cls, role:'dialog', 'aria-modal':'true','aria-labelledby':heading }, h('div', { class: 'dlg-h' }, h('h2', {id:heading}, title), h('button', { class: 'ibtn', onclick: close, title: 'Закрыть' }, ico('x'))), h('div', { class: 'dlg-b' }, body), f));
-  document.body.append(ov);document.addEventListener('keydown', esc, true);queueMicrotask(()=>{if(top()&&!ov.contains(document.activeElement))focusables()[0]?.focus({preventScroll:true});});
+  off=onUiDocumentClose(doc,close);doc.body.append(ov);doc.addEventListener('keydown', esc, true);queueMicrotask(()=>{if(top()&&!ov.contains(doc.activeElement))focusables()[0]?.focus({preventScroll:true});});
   return { close, el: ov };
 }
 export const confirmBox = (title, text, okLabel = 'Да', danger = false) => new Promise((res) => {
@@ -337,4 +338,4 @@ export async function pickScreen() {
     draw();
   });
 }
-export function lightbox(url) { const l = h('div', { class: 'lightbox', onclick: () => l.remove() }, h('img', { src: url })); document.body.append(l); }
+export function lightbox(url) { const l = h('div', { class: 'lightbox', onclick: () => l.remove() }, h('img', { src: url })); uiDocument().body.append(l); }

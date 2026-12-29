@@ -1,3 +1,4 @@
+import { uiDocument,uiDocuments,onUiDocumentClose } from './detached-chat.js';
 import { h, clear, fmtSize } from './util.js';
 import { ctx, toast } from './ctx.js';
 import { inspectMediaBlob, declaredMediaKind, localGallery, safeMediaName, MEDIA_LIMIT } from '../core/media-policy.js';
@@ -20,26 +21,26 @@ export function closeActiveMedia(reason='navigate') {
 }
 export function suspendDesktopMedia(){
   stopInlinePreview();
-  document.querySelectorAll('.bag-media-viewer video,.bag-media-stage video').forEach(v=>v.pause());
+  uiDocuments().flatMap(doc=>[...doc.querySelectorAll('.bag-media-viewer video,.bag-media-stage video')]).forEach(v=>v.pause());
   if(active?.kind==='camera')active.close('hidden');
 }
 export function yieldDesktopMedia() {
   stopInlinePreview();
-  document.querySelectorAll('.bag-media-viewer video,.bag-media-stage video').forEach(v=>{v.muted=true;v.pause();});
+  uiDocuments().flatMap(doc=>[...doc.querySelectorAll('.bag-media-viewer video,.bag-media-stage video')]).forEach(v=>{v.muted=true;v.pause();});
   if(active?.kind==='camera'||(active?.kind==='viewer'&&ctx.calls?.busy&&!ctx.callChat)) active.close('call');
 }
 export function openMediaOverlay(kind, title, body, {canClose=()=>true,onClose=()=>{},onKey=()=>{},className=''}={}) {
   if(active&&!active.close('replace')) return null;
-  const before=document.activeElement;
+  const doc=uiDocument(),before=doc.activeElement;
   const panel=h('section',{class:'bag-media-panel '+className,role:'dialog','aria-modal':'true','aria-label':title,tabIndex:-1},body);
   const overlay=h('div',{class:'bag-media-overlay bag-media-'+kind},panel);
-  let closed=false;
+  let closed=false,off=()=>{};
   const close=(reason='close')=>{
     if(closed) return true;
-    if(!canClose(reason)) return false;
-    closed=true;
-    document.removeEventListener('keydown',key,true);
-    if(document.fullscreenElement===overlay) document.exitFullscreen().catch(()=>{});
+    if(reason!=='window-close'&&!canClose(reason)) return false;
+    closed=true;off();
+    doc.removeEventListener('keydown',key,true);
+    if(doc.fullscreenElement===overlay) doc.exitFullscreen().catch(()=>{});
     try{onClose(reason);}finally{overlay.remove();if(active?.overlay===overlay) active=null;if(before?.isConnected)before.focus();}
     return true;
   };
@@ -48,7 +49,7 @@ export function openMediaOverlay(kind, title, body, {canClose=()=>true,onClose=(
     if(e.key==='Tab'){
       const focusable=[...panel.querySelectorAll('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex="0"]')].filter(el=>el.getClientRects().length);
       if(!focusable.length){e.preventDefault();panel.focus();return;}
-      const i=focusable.indexOf(document.activeElement);
+      const i=focusable.indexOf(doc.activeElement);
       if(e.shiftKey&&i<=0){e.preventDefault();focusable.at(-1).focus();}
       else if(!e.shiftKey&&(i<0||i===focusable.length-1)){e.preventDefault();focusable[0].focus();}
       return;
@@ -56,8 +57,8 @@ export function openMediaOverlay(kind, title, body, {canClose=()=>true,onClose=(
     onKey(e);
   };
   overlay.addEventListener('mousedown',e=>{if(e.target===overlay)close('outside');});
-  document.body.append(overlay);
-  document.addEventListener('keydown',key,true);
+  off=onUiDocumentClose(doc,()=>close('window-close'));doc.body.append(overlay);
+  doc.addEventListener('keydown',key,true);
   panel.focus();
   active={kind,overlay,panel,close};
   return active;
@@ -198,7 +199,7 @@ export function openMediaViewer(peer,selectedId) {
     }
   }
   function toggleFullscreen(){
-    if(document.fullscreenElement===overlay.overlay)document.exitFullscreen().catch(()=>{});
+    const doc=overlay.overlay.ownerDocument;if(doc.fullscreenElement===overlay.overlay)doc.exitFullscreen().catch(()=>{});
     else overlay.overlay.requestFullscreen?.().catch(()=>toast('Полноэкранный режим недоступен'));
   }
   function toggleChrome(){content.classList.toggle('bag-view-chrome-hidden');}
@@ -329,8 +330,8 @@ export function renderMediaBubble(peer,m) {
         // Load a frame without running sound. Mouse hover preview is limited
         // to 8 seconds and 12 MiB; never start on background or during calls.
         thumb.addEventListener('mouseenter',()=>{
-          if(disposed||!v||ctx.calls?.busy||document.hidden||blob.size>12*1024*1024||!Number.isFinite(v.duration)||v.duration>120)return;
-          const rect=thumb.getBoundingClientRect(), visible=Math.max(0,Math.min(rect.bottom,innerHeight)-Math.max(0,rect.top));
+          if(disposed||!v||ctx.calls?.busy||thumb.ownerDocument.hidden||blob.size>12*1024*1024||!Number.isFinite(v.duration)||v.duration>120)return;
+          const rect=thumb.getBoundingClientRect(), visible=Math.max(0,Math.min(rect.bottom,thumb.ownerDocument.defaultView?.innerHeight||0)-Math.max(0,rect.top));
           if(visible<rect.height*.75)return;
           stopInlinePreview();v.muted=true;hoverPreview=v;v.play().catch(()=>{});clearTimeout(timer);timer=setTimeout(()=>{if(hoverPreview===v)stopInlinePreview();},8000);
         });

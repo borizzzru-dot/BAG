@@ -1,3 +1,4 @@
+import { uiDocument,onUiDocumentClose } from './detached-chat.js';
 import { h, clear, avatar, fmtListTime, fmtDur } from './util.js';
 import { ctx, toast } from './ctx.js';
 import { validJpeg, jpegDimensions, STORY_IMAGE_LIMIT, AVATAR_IMAGE_LIMIT, storyKey, storyColor } from '../core/social.js';
@@ -6,12 +7,13 @@ const errors={offline:'Нет связи с сервером',timeout:'Серв�
 const report=r=>{if(!r?.ok)toast(errors[r?.reason]||'Операция не подтверждена сервером.');return !!r?.ok;};
 function socialDialog(title,body,onClose=()=>{}) {
   // Native modal dialog: keyboard trap, Escape and inert background are provided by Chromium.
-  const previous=document.activeElement, heading=h('h2',{id:'social-title-'+crypto.randomUUID()},title);
+  const doc=uiDocument(),previous=doc.activeElement, heading=h('h2',{id:'social-title-'+crypto.randomUUID()},title);
   const el=h('dialog',{class:'social-dialog','aria-labelledby':heading.id});
   const close=()=>{if(el.open)el.close();};
   el.append(h('div',{class:'social-title'},heading,btn('Закрыть',close)),body);
-  el.addEventListener('close',()=>{onClose();el.remove();if(previous?.isConnected)previous.focus();},{once:true});
-  document.body.append(el);el.showModal();return {el,close};
+  const off=onUiDocumentClose(doc,close);
+  el.addEventListener('close',()=>{off();onClose();el.remove();if(previous?.isConnected)previous.focus();},{once:true});
+  doc.body.append(el);el.showModal();return {el,close};
 }
 function ask(title,message){return new Promise(resolve=>{let chosen=false;const body=h('div',{class:'social-body'},h('p',null,message));const dlg=socialDialog(title,body,()=>resolve(chosen));body.append(h('div',{class:'story-controls'},btn('Отмена',dlg.close),btn('Подтвердить',()=>{chosen=true;dlg.close();},'primary')));});}
 function localImageSize(bytes){
