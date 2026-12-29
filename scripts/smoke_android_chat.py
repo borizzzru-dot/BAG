@@ -1237,13 +1237,18 @@ def main():
             find("Просмотр файла")
             find("Просмотр видео", timeout=20)
             def playback_sample(expected):
-                snapshot = nodes()
-                assert any(n.get("content-desc") == expected for n in snapshot), "Playback unexpectedly changed state: " + expected
+                # nodes() returns a single-pass XML iterator. Materialize one coherent
+                # accessibility snapshot: the elapsed timer precedes the play/pause
+                # button, and repeated scans must not consume either element.
+                snapshot = list(nodes())
+                controls = [n for n in snapshot if n.get("content-desc") == expected]
+                assert len(controls) == 1, "Playback unexpectedly changed state: " + expected
                 elapsed = [n.get("content-desc","").split(": ",1)[1] for n in snapshot
                            if n.get("content-desc","").startswith("Позиция воспроизведения: ")]
-                assert len(elapsed) == 1, f"Expected one playback timer, got {elapsed}"
+                assert len(elapsed) == 1, (f"Expected one playback timer, got {elapsed}; "
+                                           f"labels: {[(n.get('text'), n.get('content-desc')) for n in snapshot]}")
                 mins, secs = map(int, elapsed[0].split(":"))
-                return mins * 60 + secs, next(n for n in snapshot if n.get("content-desc") == expected)
+                return mins * 60 + secs, controls[0]
             def press_control(node):
                 x1,y1,x2,y2=map(int,re.findall(r"\d+",node.attrib["bounds"]))
                 shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
