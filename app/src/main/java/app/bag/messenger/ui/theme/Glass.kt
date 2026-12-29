@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -43,10 +44,15 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import app.bag.messenger.data.GlassCustomization
+import app.bag.messenger.ui.common.MAIN_GLASS_TOP_INSET_DP
+import app.bag.messenger.ui.common.MAIN_TOP_BAR_HEIGHT_DP
 import com.kyant.backdrop.Backdrop
 
 /**
@@ -249,7 +255,7 @@ fun Modifier.glassBubble(shape: Shape, tint: Color, mine: Boolean, fallback: Col
  * Measured floating app bar; content is never drawn underneath the title or
  * actions. A compact bar can grow with accessibility/font settings.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun GlassTopAppBar(
     title: @Composable () -> Unit,
@@ -280,15 +286,18 @@ fun GlassTopAppBar(
         return
     }
     if (LocalGlass.current == null) {
-        TopAppBar(title = title, navigationIcon = navigationIcon, actions = actions)
+        TopAppBar(title = title, navigationIcon = navigationIcon, actions = actions,
+            expandedHeight = MAIN_TOP_BAR_HEIGHT_DP.dp,
+            modifier = Modifier.testTag("bag-main-top-bar").semantics { testTagsAsResourceId = true })
         return
     }
-    Box(Modifier.statusBarsPadding().padding(horizontal = 10.dp, vertical = 4.dp)
+    Box(Modifier.statusBarsPadding().padding(horizontal = MAIN_GLASS_TOP_INSET_DP.dp, vertical = 4.dp)
+        .testTag("bag-main-top-bar").semantics { testTagsAsResourceId = true }
         .glassPanel(RoundedCornerShape(28.dp))) {
         TopAppBar(
             title = title, navigationIcon = navigationIcon, actions = actions,
             windowInsets = WindowInsets(0, 0, 0, 0),
-            expandedHeight = glassWindowHeight(64.dp),
+            expandedHeight = glassWindowHeight(MAIN_TOP_BAR_HEIGHT_DP.dp),
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent,
                 navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
