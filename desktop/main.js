@@ -121,14 +121,14 @@ function setupSession() {
   // показ экрана: источник выбрал пользователь в нашем диалоге; звук системы — через loopback (WASAPI).
   // Окно просит getDisplayMedia с restrictOwnAudio:true — Electron 43.4+ тогда подставляет «loopback без звука приложения»,
   // и голос собеседника из самого звонка не попадает в показ (на Windows 11+); проверка — в core/shareaudio.js
-  ses.setDisplayMediaRequestHandler(async (_req, callback) => {
+  ses.setDisplayMediaRequestHandler(async (req, callback) => {
     try {
       const want = pendingShare; pendingShare = null;
-      if (!want) { callback({}); return; }
+      if (!want || Date.now() > want.until || !win || req.frame !== win.webContents.mainFrame || !req.videoRequested) { callback({}); return; }
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
       const src = sources.find((s) => s.id === want.id);
       if (!src) { callback({}); return; }
-      callback(want.audio ? { video: src, audio: 'loopback' } : { video: src });
+      callback(want.audio && req.audioRequested ? { video: src, audio: 'loopback' } : { video: src });
     } catch (e) { console.error('display-media', e); callback({}); }
   }, { useSystemPicker: false });
 }
@@ -198,7 +198,14 @@ function setupIpc() {
     const list = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true });
     return list.map((s) => ({ id: s.id, name: s.name, screen: s.id.startsWith('screen:'), thumb: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(), icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '' }));
   });
-  ipcMain.handle('screens:choose', (_e, id, audio) => { pendingShare = { id: String(id), audio: !!audio }; return true; });
+  ipcMain.handle('screens:choose', (e, id, audio) => {
+    trusted(e);
+    const build = Number(require('os').release().split('.')[2]);
+    const [major, minor] = process.versions.electron.split('.').map(Number);
+    const excluded = process.platform === 'win32' && build >= 20348 && (major > 43 || major === 43 && minor >= 4);
+    pendingShare = { id: String(id), audio: !!audio && excluded, until: Date.now() + 15000 };
+    return { audioAllowed: pendingShare.audio, excluded: pendingShare.audio };
+  });
 
   ipcMain.on('notify', (_e, o) => {
     if (!Notification.isSupported()) return;
