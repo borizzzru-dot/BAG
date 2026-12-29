@@ -272,7 +272,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     fun sendAsync(job: () -> Boolean) {
         scope.launch {
             val ok = withContext(Dispatchers.IO) { job() }
-            if (!ok) actions.toast("Не удалось отправить: файл больше 2 МБ или недоступен")
+            if (!ok) actions.toast("Не удалось отправить: файл больше 5 МБ или недоступен")
         }
     }
     // ---- запись голоса и видеокружков (по удержанию кнопки) ----
@@ -443,11 +443,18 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { mediaPicker = false; sendAsync { repo.sendFile(peerId, uri, "file") } }
     }
-    val recentAttachments by androidx.compose.runtime.produceState<List<Attachment>>(emptyList(), state.messages) {
+    val recentAttachments by androidx.compose.runtime.produceState<List<Attachment>>(emptyList(), state.messages, attach) {
         value = withContext(Dispatchers.IO) {
-            state.messages.values.asSequence().flatMap { list -> list.asReversed().asSequence().filter { it.att?.path != null }.take(30) }
-                .sortedByDescending { it.time }.take(100).mapNotNull { it.att }.distinctBy { it.path }
-                .filter { it.path?.let { path -> java.io.File(path).isFile } == true }.toList()
+            val opened = AttachmentHistory.snapshot(ctx)
+            state.messages.values.asSequence().flatMap { list ->
+                val newest = list.asReversed().asSequence().filter { it.att?.path != null }.take(30)
+                val explicit = if (opened.isEmpty()) emptySequence() else list.asSequence().filter { msg ->
+                    msg.att?.path?.let { it in opened } == true
+                }
+                newest + explicit
+            }.sortedByDescending { msg -> maxOf(msg.time, msg.att?.path?.let { opened[it] } ?: 0L) }
+                .mapNotNull { it.att }.distinctBy { it.path }
+                .filter { it.path?.let { path -> java.io.File(path).isFile } == true }.take(100).toList()
         }
     }
     fun sendRecent(a: Attachment) {
@@ -1040,6 +1047,7 @@ private fun openAttachment(ctx: android.content.Context, a: Attachment, toast: (
         val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, a.mime.ifBlank { "*/*" }).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         ctx.startActivity(Intent.createChooser(i, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        AttachmentHistory.markOpened(ctx, a.path)
     }.onFailure { toast("Нет приложения для открытия файла") }
 }
 
