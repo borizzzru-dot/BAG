@@ -1,4 +1,5 @@
 // Звонки BAG на WebRTC Chromium. Совместимо с Android (CallManager.kt): те же сигналы, SDP Unified Plan, trickle ICE.
+import { LiveAudioRoute } from './audio-route.js';
 import { Emitter } from './client.js';
 import { callIceServers, browserNetworkBudget, videoBudget, availableOutgoing, tuneRtpSender, CallScope, scopedCallId, scopedDevice } from './call-policy.js';
 import * as X from './xenc.js';
@@ -27,6 +28,9 @@ export class CallManager extends Emitter {
     this.pc = null; this.mic = null; this.cam = null; this.screen = null; this.sysAudio = null; this.mix = null;
     this.pendingOffer = null; this.pendingIce = []; this.remoteSet = false;
     this.completedCalls=new Map(); this.timers = {}; this.sysSender = null; this.restartAttempts = 0; this.remote = new MediaStream(); this.remoteAudioRoles = new Map(); this.cameraTx = null; this.shareTx = null; this.remoteScreenMid = null; this.roleStreams = {}; this.ringtone = null;
+    this.audioRoute=new LiveAudioRoute({mediaDevices:env.mediaDevices,getPrefs,getTrack:()=>this.mic,
+      replaceMic:(id,valid)=>this.#replaceMic(id,valid),onRoute:r=>this.emit('audio-route',r),
+      onError:()=>this.emit('notice','Не удалось переключить микрофон; проверьте аудиоустройство')});
     client.on('call-signal', (m) => this.#onSignal(m).catch((e) => console.error('call signal', e)));
     client.on('call-undelivered', (m) => {
       const s = this.s; if (s && !s.incoming && s.phase === 'ringing' && m.to === s.peer && (!m.cid || m.cid===this.callScope?.cid)) this.#finish('Абонент не в сети', 'missed');
@@ -98,15 +102,15 @@ export class CallManager extends Emitter {
   ringOff() { this.#ringStop(); }
 
   // ---------- медиа ----------
-  #audioConstraints() {
+  #audioConstraints(deviceId=this.getPrefs().mic) {
     const p = this.getPrefs();
-    return { deviceId: p.mic ? { exact: p.mic } : undefined, echoCancellation: p.aec, noiseSuppression: p.ns, autoGainControl: p.agc, channelCount: 1, sampleRate: 48000 };
+    return { deviceId: deviceId ? { exact: deviceId } : undefined, echoCancellation: p.aec, noiseSuppression: p.ns, autoGainControl: p.agc, channelCount: 1, sampleRate: 48000 };
   }
   async #getMic() {
     try { return (await this.env.mediaDevices.getUserMedia({ audio: this.#audioConstraints() })).getAudioTracks()[0]; }
     catch (e) {
-      if (e?.name === 'OverconstrainedError') { // выбранное устройство пропало — берём по умолчанию
-        try { return (await this.env.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })).getAudioTracks()[0]; } catch {}
+      if (['OverconstrainedError','NotFoundError'].includes(e?.name)) { // выбранное устройство пропало — берём по умолчанию
+        try { return (await this.env.mediaDevices.getUserMedia({ audio: this.#audioConstraints('') })).getAudioTracks()[0]; } catch {}
       }
       console.error('getUserMedia(audio)', e); throw new Error('Микрофон недоступен (' + (e?.name || 'ошибка') + '). Проверьте разрешения Windows: Параметры → Конфиденциальность → Микрофон');
     }
@@ -243,7 +247,7 @@ export class CallManager extends Emitter {
     this.emit('session', this.s); this.#ringback(true);
     try {
       if ((this.getPrefs().xenc || 'auto') !== 'off') { this.xkRaw = X.newKeyBytes(); await this.#xPrepare(this.xkRaw); }
-      this.mic = await this.#getMic();
+      this.mic = await this.#getMic(); this.#applyMic();
       if (video) { this.cam = await this.#getCam(); if (!this.cam) { this.#set({ video: false, camOn: false }); this.emit('notice', 'Камера недоступна — звонок без видео'); } }
       if (!this.s) { this.#stopLocal(); return; }
       const pc = this.#createPc();
@@ -256,7 +260,7 @@ export class CallManager extends Emitter {
       this.emit('local', this.localStream());
       const ok = await this.#sendSignal({ type: 'call-offer', to: peer, sdp: offer.sdp, video: !!this.s?.video, ...(this.xkRaw ? { xk: toB64(this.xkRaw) } : {}) });
       if (!ok) return this.#finish('Нет соединения с сервером', 'failed');
-      this.sigReady = true; this.#flushIce();
+      this.sigReady = true; this.#flushIce(); void this.audioRoute.start();
       this.timers.ring = setTimeout(() => { if (this.s?.phase === 'ringing') this.hangUp('Нет ответа', 'missed'); }, RING_MS);
     } catch (e) { this.#finish(e.message || 'Не удалось начать звонок', 'failed'); }
   }
@@ -270,7 +274,7 @@ export class CallManager extends Emitter {
     this.timers.conn = setTimeout(() => { if (this.s && !this.s.startedAt) this.#finish('Не удалось установить соединение. Проверьте интернет у обоих', 'failed'); }, CONNECT_MS);
     try {
       if (this.peerXk && (this.getPrefs().xenc || 'auto') !== 'off') await this.#xPrepare(this.peerXk);
-      this.mic = await this.#getMic();
+      this.mic = await this.#getMic(); this.#applyMic();
       if (s.video && withCam) { this.cam = await this.#getCam(); if (!this.cam) { this.#set({ camOn: false }); this.emit('notice', 'Камера недоступна — вы видите собеседника, он вас нет'); } }
       if (!this.s) { this.#stopLocal(); return; }
       const pc = this.#createPc();
@@ -290,7 +294,7 @@ export class CallManager extends Emitter {
       this.emit('local', this.localStream());
       await this.#sendSignal({ type: 'call-answer', to: s.peer, sdp: ans.sdp, ...(this.xst ? { xa: 1 } : {}) });
       if (this.xst) this.#xOn();
-      this.sigReady = true; this.#flushIce();
+      this.sigReady = true; this.#flushIce(); void this.audioRoute.start();
     } catch (e) { this.#finish(e.message || 'Ошибка соединения', 'failed'); }
   }
 
@@ -493,14 +497,14 @@ export class CallManager extends Emitter {
     const ctx = new AC({ sampleRate: 48000 }), dest = ctx.createMediaStreamDestination();
     const micGain = ctx.createGain(); micGain.gain.value = this.s.micOn ? 1 : 0;
     const sysGain = ctx.createGain(); sysGain.gain.value = 0.9;
-    ctx.createMediaStreamSource(new MediaStream([this.mic])).connect(micGain).connect(dest);
+    const micNode=ctx.createMediaStreamSource(new MediaStream([this.mic]));micNode.connect(micGain).connect(dest);
     ctx.createMediaStreamSource(new MediaStream([sysTrack])).connect(sysGain).connect(dest);
     const out = dest.stream.getAudioTracks()[0];
     const sender = this.pc.getSenders().find((x) => x.track?.kind === 'audio');
     sender?.replaceTrack(out);
     // музыке нужен битрейт выше речевого
     if (sender) { const pr = sender.getParameters(); if (pr.encodings?.[0]) { pr.encodings[0].maxBitrate = 128000; sender.setParameters(pr).catch(() => {}); } }
-    this.mix = { ctx, micGain, sysGain, out, sysTrack };
+    this.mix = { ctx, micGain, micNode, sysGain, out, sysTrack };
     this.#applyMic();
   }
   #unmix() {
@@ -540,13 +544,41 @@ export class CallManager extends Emitter {
     } catch {} finally { if(this.tuning===pc) this.tuning=null; }
   }
 
-  async switchMic(deviceId) { // смена микрофона во время звонка
-    if (!this.s || !this.pc) return;
-    const old = this.mic; this.getPrefs().mic = deviceId;
-    const t = await this.#getMic(); t.enabled = this.s.micOn; this.mic = t;
-    if (this.mix) { const { ctx, micGain } = this.mix; const n = ctx.createMediaStreamSource(new MediaStream([t])); n.connect(micGain); }
-    else await this.pc.getSenders().find((x) => x !== this.sysSender && x.track === old)?.replaceTrack(t);
-    old?.stop();
+  get audioSink(){return this.audioRoute.sink;}
+  refreshAudioRoute(){return this.audioRoute.refresh();}
+  async switchMic(deviceId){
+    this.getPrefs().mic=deviceId;
+    if(!this.s||!this.pc||!this.mic)return false;
+    return this.audioRoute.active?this.audioRoute.refresh():this.audioRoute.start();
+  }
+  async #replaceMic(deviceId,valid){
+    const pc=this.pc,old=this.mic,scope=this.callScope;
+    if(!this.s||!pc||!old||!valid())return false;
+    let t;
+    try{
+      t=(await this.env.mediaDevices.getUserMedia({audio:this.#audioConstraints(deviceId)})).getAudioTracks()[0];
+      if(!t)throw Error('no-mic');
+      t.enabled=false;
+      const current=()=>valid()&&this.pc===pc&&this.mic===old&&this.callScope===scope&&!!this.s;
+      if(!current())return false;
+      const mix=this.mix;
+      if(mix){
+        const n=mix.ctx.createMediaStreamSource(new MediaStream([t]));
+        n.connect(mix.micGain);
+        if(!current()||this.mix!==mix){n.disconnect();return false;}
+        mix.micNode?.disconnect();mix.micNode=n;this.mic=t;t.enabled=true;
+      }else{
+        const sender=pc.getSenders().find(x=>x!==this.sysSender&&x.track===old);
+        if(!sender)throw Error('no-mic-sender');
+        await sender.replaceTrack(t);
+        if(!current()){
+          if(this.pc===pc&&this.mic===old&&sender.track===t)await sender.replaceTrack(old).catch(()=>{});
+          return false;
+        }
+        this.mic=t;
+      }
+      this.#applyMic();old.stop();this.emit('local',this.localStream());return true;
+    }finally{if(t&&this.mic!==t)t.stop();}
   }
   async switchCam(deviceId) {
     if (!this.s || !this.cam) return;
@@ -658,6 +690,7 @@ export class CallManager extends Emitter {
 
   // ---------- завершение ----------
   #stopLocal() {
+    this.audioRoute.stop();
     this.sharePreparing=null;
     [this.mic, this.cam].forEach((t) => t?.stop()); this.mic = this.cam = null;
     this.screen?.getTracks().forEach((t) => { t.onended = null; t.stop(); }); this.screen = null;
@@ -666,7 +699,7 @@ export class CallManager extends Emitter {
     this.ls = null;
   }
   #closePc() { const pc = this.pc; this.pc = null; this.sysSender = null;this.cameraTx=null;this.shareTx=null;this.remoteScreenMid=null;this.roleStreams={}; if (pc) { pc.onicecandidate = pc.ontrack = pc.oniceconnectionstatechange = pc.onnegotiationneeded = pc.onsignalingstatechange = null; try { pc.close(); } catch {} } }
-  #reset() { for (const k of Object.keys(this.timers)) clearTimeout(this.timers[k]); this.timers = {}; this.pendingIce = []; this.iceQueue = []; this.callScope=null; this.tuning=null; this.making = false; this.renegPending = false; this.xst = null; this.xkRaw = null; this.peerXk = null; }
+  #reset() { this.audioRoute.stop();this.talking=false;for (const k of Object.keys(this.timers)) clearTimeout(this.timers[k]); this.timers = {}; this.pendingIce = []; this.iceQueue = []; this.callScope=null; this.tuning=null; this.making = false; this.renegPending = false; this.xst = null; this.xkRaw = null; this.peerXk = null; }
   #finish(note, result) {
     const s = this.s; if (!s) return;
     const dur = s.startedAt ? Date.now() - s.startedAt : 0;

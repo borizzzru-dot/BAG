@@ -31,15 +31,14 @@ const setrow = (title, sub, control) => h('div', { class: 'setrow' }, h('div', n
 
 async function deviceLists() {
   let list = await navigator.mediaDevices.enumerateDevices();
-  if (list.some((d) => d.kind !== 'videoinput' && !d.label)) { // без разрешения Chromium не отдаёт названия
-    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop()); list = await navigator.mediaDevices.enumerateDevices(); } catch {}
-  }
+  // Device names may be hidden until permission; don't open a microphone
+  // solely to fill a settings list. The user can explicitly test it below.
   const by = (k) => list.filter((d) => d.kind === k && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
   return { mic: by('audioinput'), cam: by('videoinput'), spk: by('audiooutput') };
 }
 function devSelect(label, items, key, onchange) {
   const sel = h('select', { class: 'inp', onchange: (e) => { ctx.prefs[key] = e.target.value; savePrefs(); onchange?.(e.target.value); } },
-    h('option', { value: '' }, 'По умолчанию (системное)'), items.map((d, i) => h('option', { value: d.deviceId, selected: ctx.prefs[key] === d.deviceId }, d.label || `${label} ${i + 1}`)));
+    h('option', { value: '' }, key==='cam'?'По умолчанию (системное)':'Автоматически (гарнитура)'), key!=='cam'?h('option',{value:'default',selected:ctx.prefs[key]==='default'},'Системное по умолчанию'):null, items.map((d, i) => h('option', { value: d.deviceId, selected: ctx.prefs[key] === d.deviceId }, d.label || `${label} ${i + 1}`)));
   return h('label', { class: 'field' }, h('span', null, label), sel);
 }
 
@@ -87,14 +86,14 @@ export async function openSettings(tab = 'profile') {
       audio: [
         slider('Громкость собеседника', () => ctx.prefs.vol ?? 100, (v) => { ctx.prefs.vol = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); }, 0, 100, 5, (v) => v + '%'),
         slider('Громкость звука экрана собеседника', () => ctx.prefs.volSys ?? 100, (v) => { ctx.prefs.volSys = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); }, 0, 100, 5, (v) => v + '%'),
-      devSelect('Микрофон', dev.mic, 'mic', (v) => ctx.calls?.s && ctx.calls.switchMic(v).catch(() => toast('Не удалось переключить микрофон'))),
+      devSelect('Микрофон', dev.mic, 'mic', (v) => {const call=ctx.group?.active?ctx.group:ctx.calls;void call?.switchMic(v).catch(()=>toast('Не удалось переключить микрофон'));}),
         devSelect('Динамики / наушники', dev.spk, 'spk', () => window.dispatchEvent(new Event('bag-sink'))),
         h('div', { class: 'row' }, testBtn, spkTest), h('div', { class: 'meter', style: { margin: '10px 0 4px' } }, meter),
         h('h3', null, 'Обработка голоса'),
         setrow('Подавление эха', 'Встроенное в Chromium (WebRTC AEC3). Не даёт собеседнику слышать самого себя', sw(ctx.prefs.aec, live('aec'))),
         setrow('Шумоподавление', 'WebRTC Noise Suppression: клавиатура, вентилятор, фон', sw(ctx.prefs.ns, live('ns'))),
         setrow('Автоусиление микрофона', 'Выравнивает громкость голоса', sw(ctx.prefs.agc, live('agc'))),
-        h('p', { class: 'hint' }, 'Изменения применяются к следующему звонку. Лучшее качество без эха — в наушниках.'),
+        h('p', { class: 'hint' }, 'В режиме «Автоматически» BAG переключает микрофон и звук на подключённую гарнитуру и возвращает системные устройства при отключении. Ручной выбор сохраняется. Если список устройств пуст, проверьте микрофон и откройте настройки снова. Обработка голоса применяется к следующему звонку.'),
         (() => {
           const nameEl = h('small', null, ctx.prefs.ringName ? 'Файл: ' + ctx.prefs.ringName : 'Стандартная мелодия');
           const inp = h('input', { type: 'file', accept: 'audio/*', style: 'display:none', onchange: async (e) => {

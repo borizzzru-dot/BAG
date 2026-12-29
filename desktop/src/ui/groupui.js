@@ -4,6 +4,7 @@ import { ico } from './icons.js';
 import { ctx, toast } from './ctx.js';
 import { modal, pickScreen } from './dialogs.js';
 import { GROUP_MAX } from '../core/group.js';
+import {playOnSink} from '../core/audio-route.js';
 import { dlog } from './diag.js';
 
 let ov = null, tiles = new Map(), timerT = null, grid = null, head = null, btn = {};
@@ -32,6 +33,8 @@ export function openGroupPicker(pre = []) {
 
 export function initGroupUI() {
   const g = ctx.group, c = ctx.client;
+  g.on('audio-route',()=>tiles.forEach((t,id)=>{if(id!==c.me)void playOnSink(t.v,g.audioSink);}));
+  window.addEventListener('bag-sink',()=>{void g.refreshAudioRoute();});
   g.on('log', (t) => dlog('группа', t));
   g.on('notice', (t) => { dlog('группа', t); toast(t, 4500); });
   g.on('taken', () => toast('Звонок принят на другом устройстве'));
@@ -110,7 +113,7 @@ function render(s) {
   for (const p of s.peers) {
     seen.add(p.id); const t = tile(p.id, ctx.client.nameOf(p.id));
     t.lab.textContent = ctx.client.nameOf(p.id) + (p.enc ? ' 🔒' : '') + (p.sharing ? ' · экран' : '') + (p.state === 'weak' ? ' · слабая связь' : p.state === 'connecting' ? ' · соединение…' : '');
-    if (t.stream !== p.stream) { t.v.srcObject = p.stream; t.stream = p.stream; t.v.volume = (ctx.prefs.vol ?? 100) / 100; if (ctx.prefs.spk && t.v.setSinkId) t.v.setSinkId(ctx.prefs.spk).catch(() => {}); t.v.play().catch(() => {}); }
+    if (t.stream !== p.stream) { t.v.muted=true;t.v.srcObject = p.stream; t.stream = p.stream; t.v.volume = (ctx.prefs.vol ?? 100) / 100; void playOnSink(t.v,ctx.group.audioSink).finally(()=>{if(tiles.get(p.id)===t&&t.stream===p.stream){t.v.muted=false;t.v.play().catch(()=>{});}}); }
     const hasV = p.stream.getVideoTracks().some((x) => x.readyState === 'live' && !x.muted);
     t.av.style.display = hasV ? 'none' : ''; t.v.style.visibility = hasV ? '' : 'hidden';
   }
