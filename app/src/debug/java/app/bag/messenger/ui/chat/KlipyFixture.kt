@@ -29,8 +29,8 @@ internal object KlipyFixture {
         val frames = listOf(Color.RED, Color.BLUE, Color.GREEN).map { color -> IntArray(w * h) { color } }
         return LocalGifEncoder.encode(w, h, frames, 20)
     }
-    private fun png(): ByteArray {
-        val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888)
+    private fun png(large: Boolean = false): ByteArray {
+        val bitmap = Bitmap.createBitmap(if (large) 1200 else 64, if (large) 800 else 48, Bitmap.Config.ARGB_8888)
         try {
             bitmap.eraseColor(0xff087e82.toInt())
             return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
@@ -57,6 +57,7 @@ internal object KlipyFixture {
             }
             val payload: ByteArray
             val contentType: String
+            var status = 200
             when {
                 req.url.host == "static.klipy.com" && path.startsWith("/ii/bag-test/fixture-") && path.endsWith(".gif") -> {
                     val name = path.substringAfterLast("fixture-").removeSuffix(".gif")
@@ -64,12 +65,26 @@ internal object KlipyFixture {
                     payload = gif(name); contentType = "image/gif"
                 }
                 req.url.host == "api.klipy.com" && path.startsWith("/assets/images/category/") -> {
-                    payload = png(); contentType = "image/png"
+                    // A valid provider cover may be a PNG behind a URL ending
+                    // in .jpg and exceed the old generic thumbnail dimensions.
+                    // A missing cover must NOT disable the category itself.
+                    when (path.substringAfterLast('/')) {
+                        "hello.jpg" -> { payload = png(large = true); contentType = "image/png" }
+                        "lol.png" -> { status = 404; payload = "{}".toByteArray(); contentType = "application/json" }
+                        else -> { payload = png(); contentType = "image/png" }
+                    }
                 }
                 req.url.host == "api.klipy.com" && path.endsWith("/gifs/categories") -> {
                     val categories = listOf("Hello", "Lol", "Love", "Happy birthday").map { title ->
                         JSONObject().put("category", title).put("query", title.lowercase(java.util.Locale.ROOT))
-                            .put("preview_url", "https://api.klipy.com/assets/images/category/hello.png")
+                            .apply {
+                                when (title) {
+                                    "Hello" -> put("preview_url", "https://api.klipy.com/assets/images/category/hello.jpg")
+                                    "Lol" -> put("preview_url", "https://api.klipy.com/assets/images/category/lol.png")
+                                    "Love" -> Unit // no cover supplied: category remains usable
+                                    else -> put("preview_url", "https://api.klipy.com/assets/images/category/birthday.png")
+                                }
+                            }
                     }
                     payload = JSONObject().put("result", true).put("data", JSONObject().put("categories", JSONArray(categories)))
                         .toString().toByteArray(Charsets.UTF_8)
@@ -87,7 +102,7 @@ internal object KlipyFixture {
                 }
                 else -> throw IOException("Fixture blocked all other requests")
             }
-            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("Fixture")
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("Fixture")
                 .body(payload.toResponseBody(contentType.toMediaType())).build()
         }.build())
     }

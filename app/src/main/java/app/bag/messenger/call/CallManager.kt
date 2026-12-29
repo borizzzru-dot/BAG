@@ -61,7 +61,6 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 
 private const val MAX_VIDEO_BPS = 2_500_000
-private const val MIN_VIDEO_BPS = 250_000
 
 enum class Phase { RINGING, CONNECTING, ACTIVE }
 
@@ -196,6 +195,10 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private var communicationListener: AudioManager.OnCommunicationDeviceChangedListener? = null
     private var proximityLock: PowerManager.WakeLock? = null
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val routeLease = CallAudioRouteLease(audioManager)
+    private var requestedFocus = CallAudioState.IDLE
+    private var audioRouteRetry: Job? = null
+    private var modeListener: AudioManager.OnModeChangedListener? = null
     private val callAudioFocus = CallAudioFocus(audioManager, ::onFocusChanged) {
         _lastEnded.value = "Звуковой канал временно занят другим приложением"
     }
@@ -466,6 +469,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     }
 
     private fun maxVideoBps() = repo.state.value.settings.vidMaxKbps.coerceIn(300, 8000) * 1000
+    private fun initialVideoBudget(top: Int) = callVideoTarget(top, repo.state.value.settings.vidAdaptive, readCallNetworkBudget(app), null)
 
     private fun degradation() = when (repo.state.value.settings.vidDegrade) {
         "res" -> RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
@@ -600,7 +604,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             videoSender?.let { snd ->
                 val params = snd.parameters
                 params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-                params.encodings.forEach { it.maxBitrateBps = screenBps; it.maxFramerate = fps; it.networkPriority = 3 }
+                params.encodings.forEach { it.maxBitrateBps = initialVideoBudget(screenBps); it.minBitrateBps = null; it.maxFramerate = fps; it.networkPriority = 1; it.bitratePriority = 1.0 }
                 snd.parameters = params
             }
             startTuning()
@@ -670,7 +674,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             videoSender?.let { snd ->
                 val params = snd.parameters
                 params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
-                params.encodings.forEach { it.maxBitrateBps = maxVideoBps(); it.maxFramerate = camFps }
+                params.encodings.forEach { it.maxBitrateBps = initialVideoBudget(maxVideoBps()); it.minBitrateBps = null; it.maxFramerate = camFps; it.networkPriority = 1; it.bitratePriority = 1.0 }
                 snd.parameters = params
             }
         }
@@ -945,6 +949,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             it.setEnabled(focused)
             audioSender = peer.addTrack(it, listOf("bag-s0"))
         }
+        configureVoicePriority(audioSender)
         crypt?.attachSender(audioSender)
         if (video) startCamera(f, peer)
     }
@@ -967,9 +972,9 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             val params = sender.parameters
             params.degradationPreference = degradation()
             params.encodings.forEach {
-                it.maxBitrateBps = maxVideoBps(); it.minBitrateBps = MIN_VIDEO_BPS; it.maxFramerate = vf
-                it.networkPriority = 3  // высокий
-                it.bitratePriority = 4.0
+                it.maxBitrateBps = initialVideoBudget(maxVideoBps()); it.minBitrateBps = null; it.maxFramerate = vf
+                it.networkPriority = 1
+                it.bitratePriority = 1.0
             }
             sender.parameters = params
         }
@@ -1041,19 +1046,16 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val sender = videoSender ?: return
         p.getStats { report: RTCStatsReport ->
             if (pc !== p || videoSender !== sender) return@getStats
-            val pair = report.statsMap.values.firstOrNull {
-                it.type == "candidate-pair" && it.members["state"] == "succeeded" && it.members["nominated"] == true
-            }
-            val avail = (pair?.members?.get("availableOutgoingBitrate") as? Number)?.toLong()
-            val top = (if (screenTrack != null) screenBps else maxVideoBps()).toLong()
-            val target = if (repo.state.value.settings.vidAdaptive && avail != null && avail > 0) (avail * 0.85).toLong().coerceIn(MIN_VIDEO_BPS.toLong(), top) else top
+            val avail = availableRtpBudget(report)
+            val top = if (screenTrack != null) screenBps else maxVideoBps()
+            val target = callVideoTarget(top, repo.state.value.settings.vidAdaptive, readCallNetworkBudget(app), avail)
             runCatching {
                 val params = sender.parameters
                 var changed = false
                 params.encodings.forEach {
                     val cur = it.maxBitrateBps?.toLong()
                     // не дёргаем кодек из-за мелких колебаний
-                    if (cur == null || kotlin.math.abs(cur - target) > target / 10) { it.maxBitrateBps = target.toInt(); changed = true }
+                    if (cur == null || kotlin.math.abs(cur - target.toLong()) > target / 10) { it.maxBitrateBps = target; changed = true }
                 }
                 if (changed) sender.parameters = params
             }
@@ -1257,20 +1259,40 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 if (isCurrent(epoch)) refreshActualRoute()
             }
             communicationListener = listener
+            val mode = AudioManager.OnModeChangedListener { if (isCurrent(epoch) && requestedFocus.enabled) applyFocusRoute() }
+            modeListener = mode
+            audioManager.addOnModeChangedListener(app.mainExecutor, mode)
             audioManager.addOnCommunicationDeviceChangedListener(java.util.concurrent.Executor { Handler(Looper.getMainLooper()).post(it) }, listener)
         }
     }
 
     private fun onFocusChanged(state: CallAudioState) {
-        focused = state.enabled
-        playoutVolume = state.playoutVolume
-        val s = _session.value ?: return
-        if (focused) {
-            runCatching { audioManager.mode = AudioManager.MODE_IN_COMMUNICATION }
-            applyRoute()
-        }
-        runCatching { audioTrack?.setEnabled(focused && (s.micOn || mixer != null)) }
+        requestedFocus = state
+        audioRouteRetry?.cancel(); audioRouteRetry = null
+        applyFocusRoute()
+    }
+
+    private fun applyFocusRoute() {
+        val s = _session.value
+        val mayUse = s != null && requestedFocus.enabled && routeLease.claimMode()
+        focused = mayUse
+        playoutVolume = if (mayUse) requestedFocus.playoutVolume else 0.0
+        if (mayUse) applyRoute()
+        runCatching { audioTrack?.setEnabled(mayUse && (s?.micOn == true || mixer != null)) }
         pc?.receivers?.forEach { receiver -> (receiver.track() as? AudioTrack)?.let(::configureRemoteAudio) }
+        if (!mayUse) routeLease.release()
+        if (s != null && requestedFocus.enabled && (!mayUse || Build.VERSION.SDK_INT < 31) && audioRouteRetry?.isActive != true) {
+            // GAIN can be delivered slightly before Phone relinquishes its mode.
+            // Never claim the radio's audio mode; retry only while focus is ours.
+            val epoch = generation
+            audioRouteRetry = scope.launch {
+                while (isCurrent(epoch) && requestedFocus.enabled && (!focused || Build.VERSION.SDK_INT < 31)) {
+                    delay(500)
+                    val safe = runCatching { callCanClaimCommunicationMode(audioManager.mode) }.getOrDefault(false)
+                    if (isCurrent(epoch) && requestedFocus.enabled && (!focused || !safe)) applyFocusRoute()
+                }
+            }
+        }
     }
 
     private fun configureRemoteAudio(track: AudioTrack) {
@@ -1314,26 +1336,20 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             var speaker = false
             if (useBt) {
                 if (Build.VERSION.SDK_INT >= 31) {
-                    audioManager.setCommunicationDevice(bt!!)
+                    routeLease.selectModern { audioManager.setCommunicationDevice(bt!!) }
                 } else {
-                    audioManager.isSpeakerphoneOn = false
-                    if (!audioManager.isBluetoothScoOn) { audioManager.startBluetoothSco() }
-                    audioManager.isBluetoothScoOn = true
+                    routeLease.selectLegacyBluetooth()
                 }
             } else {
-                if (Build.VERSION.SDK_INT < 31 && audioManager.isBluetoothScoOn) {
-                    audioManager.isBluetoothScoOn = false
-                    audioManager.stopBluetoothSco()
-                }
                 speaker = speakerWanted ?: (s0.video && !wiredPresent())
                 if (Build.VERSION.SDK_INT >= 31) {
                     val list = audioManager.availableCommunicationDevices
                     val target = if (speaker) list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     else list.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
                         ?: list.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-                    if (target != null) audioManager.setCommunicationDevice(target) else audioManager.clearCommunicationDevice()
+                    routeLease.selectModern(target?.let { device -> { audioManager.setCommunicationDevice(device) } })
                 } else {
-                    audioManager.isSpeakerphoneOn = speaker
+                    routeLease.selectLegacySpeaker(speaker)
                 }
             }
         }
@@ -1358,18 +1374,17 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         if (!audioPrepared) return
         audioPrepared = false
         callAudioFocus.stop()
+        requestedFocus = CallAudioState.IDLE
+        audioRouteRetry?.cancel(); audioRouteRetry = null
+        if (Build.VERSION.SDK_INT >= 31) runCatching { modeListener?.let { audioManager.removeOnModeChangedListener(it) } }
+        modeListener = null
         runCatching { deviceCb?.let { audioManager.unregisterAudioDeviceCallback(it) } }
         deviceCb = null
         if (Build.VERSION.SDK_INT >= 31) runCatching { communicationListener?.let { audioManager.removeOnCommunicationDeviceChangedListener(it) } }
         communicationListener = null
         focused = false
         playoutVolume = 0.0
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 31) audioManager.clearCommunicationDevice()
-            else if (audioManager.isBluetoothScoOn) { audioManager.isBluetoothScoOn = false; audioManager.stopBluetoothSco() }
-        }
-        audioManager.isSpeakerphoneOn = false
-        audioManager.mode = AudioManager.MODE_NORMAL
+        routeLease.release()
     }
 
     private fun startRingtone() {

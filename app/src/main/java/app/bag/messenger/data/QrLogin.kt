@@ -18,9 +18,6 @@ fun parseQrLogin(raw: String?): QrLoginTarget? {
     return if (code.length == 20 && server.isNotEmpty()) QrLoginTarget(code, server) else null
 }
 
-/** Тот же ли это сервер (регистр, «https://» и косая черта в конце не важны). */
-fun sameServer(a: String, b: String) = normalizeServerUrl(a).let { it.isNotEmpty() && it == normalizeServerUrl(b) }
-
 /** Что ответил сервер на просмотр QR: какое устройство просит вход. */
 data class QrPeek(val found: Boolean, val device: String, val ip: String)
 
