@@ -1,0 +1,53 @@
+name: Exact candidate Windows installation verification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/verify-candidate-windows.yml'
+      - '.github/scripts/verify-candidate-windows.mjs'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate-install:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      BAG_CANDIDATE_DIR: ${{ runner.temp }}/bag-candidate-artifact
+      CANDIDATE_SHA: 065dfd8a0816d2e12c0cea85fbde74c901c97fb2
+      CANDIDATE_RUN: '52570454452'
+      CANDIDATE_ARTIFACT: '18166757155'
+      CANDIDATE_DIGEST: 42aabbc4ff09a442edb5dc111247278406a722879d6a46915fde0dd5760bf58a
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify successful candidate workflow and exact artifact archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/borizzzru-dot/BAG/actions/runs/$CANDIDATE_RUN" > "$RUNNER_TEMP/bag-candidate-run.json"
+          gh api "repos/borizzzru-dot/BAG/actions/artifacts/$CANDIDATE_ARTIFACT" > "$RUNNER_TEMP/bag-candidate-meta.json"
+          node -e 'const fs=require("fs"),assert=require("assert/strict"),p=process.env;const r=JSON.parse(fs.readFileSync(p.RUNNER_TEMP+"/bag-candidate-run.json")),a=JSON.parse(fs.readFileSync(p.RUNNER_TEMP+"/bag-candidate-meta.json"));assert.equal(r.head_sha,p.CANDIDATE_SHA);assert.equal(r.conclusion,"success");assert.equal(r.name,"Desktop (Windows)");assert.equal(r.id,Number(p.CANDIDATE_RUN));assert.equal(a.id,Number(p.CANDIDATE_ARTIFACT));assert.equal(a.workflow_run.id,r.id);assert.equal(a.workflow_run.head_sha,r.head_sha);assert.equal(a.name,"BAG-Windows");assert.equal(a.expired,false);assert.equal(a.digest,"sha256:"+p.CANDIDATE_DIGEST);console.log("Exact successful CI workflow and artifact metadata verified");'
+          gh api "repos/borizzzru-dot/BAG/actions/artifacts/$CANDIDATE_ARTIFACT/zip" > "$RUNNER_TEMP/bag-candidate.zip"
+          node -e 'const fs=require("fs"),h=require("crypto").createHash("sha256"),p=process.env;const s=fs.createReadStream(p.RUNNER_TEMP+"/bag-candidate.zip");s.on("data",x=>h.update(x));s.on("end",()=>{const actual=h.digest("hex");require("assert/strict").equal(actual,p.CANDIDATE_DIGEST);console.log("Verified exact CI artifact ZIP SHA-256",actual);});'
+      - name: Extract only verified candidate executables
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath (Join-Path $env:RUNNER_TEMP 'bag-candidate.zip') -DestinationPath $env:BAG_CANDIDATE_DIR
+          Get-ChildItem -LiteralPath $env:BAG_CANDIDATE_DIR | Select-Object Name,Length
+          foreach ($f in @('BAG-Setup-0.6.1.exe','BAG-Portable-0.6.1.exe')) {
+            if (!(Test-Path -LiteralPath (Join-Path $env:BAG_CANDIDATE_DIR $f) -PathType Leaf)) { throw "Expected candidate artifact missing: $f" }
+          }
+      - name: Install published 0.6.0 and upgrade exact candidate, restart, launch Portable
+        run: node .github/scripts/verify-candidate-windows.mjs
+      - name: Synthetic-only UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-install-verification-screenshots
+          path: ${{ runner.temp }}/bag-candidate-install-fixture/*.png
+          if-no-files-found: ignore
+          retention-days: 5
