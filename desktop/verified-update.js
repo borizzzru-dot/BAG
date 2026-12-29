@@ -42,6 +42,49 @@ function redirectAllowed(raw){
   try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&hosts.has(u.hostname)&&!u.hash;}
   catch(_){return false;}
 }
+// Electron net.fetch({redirect:'manual'}) does not surface 302 responses:
+ // its underlying ClientRequest requires a synchronous redirect handler.
+ // Capture exactly one hop and abort it, so the caller can validate the
+ // destination BEFORE opening a new request. Never forward cookies/tokens.
+function electronAssetFetch(net,url,{signal,redirect='manual',headers={}}={}){
+  if(redirect!=='manual')throw Error('manual redirects required');
+  const {Readable}=require('node:stream');
+  return new Promise((resolve,reject)=>{
+    if(signal?.aborted){reject(signal.reason||Error('update cancelled'));return;}
+    let req,response,settled=false;
+    const finish=(err,result)=>{if(settled)return;settled=true;err?reject(err):resolve(result);};
+    const clean=()=>signal?.removeEventListener('abort',abort);
+    const abort=()=>{
+      const error=signal?.reason||Error('update cancelled');
+      finish(error);response?.destroy(error);req?.abort();clean();
+    };
+    try{
+      req=net.request({url,method:'GET',redirect:'manual',credentials:'omit',useSessionCookies:false,cache:'no-store'});
+      // Only this fixed non-secret header is necessary for public assets.
+      req.setHeader('User-Agent',String(headers['User-Agent']||'BAG-Desktop'));
+      req.on('redirect',(status,_method,destination)=>{
+        // No followRedirect(): this request is terminated synchronously.
+        // downloadVerified performs the HTTPS CDN allowlist + hop-limit check.
+        finish(null,{status,ok:false,headers:new Headers({location:destination}),body:null});
+        req.abort();clean();
+      });
+      req.on('response',r=>{
+        response=r;
+        r.once('end',clean);r.once('close',clean);
+        const h=new Headers();
+        for(const [name,value] of Object.entries(r.headers)){
+          for(const v of Array.isArray(value)?value:[value])if(typeof v==='string')h.append(name,v);
+        }
+        const status=r.statusCode;
+        finish(null,{status,ok:status>=200&&status<300,headers:h,body:Readable.toWeb(r)});
+      });
+      req.on('error',error=>{finish(error);response?.destroy(error);clean();});
+      req.once('abort',clean);
+      signal?.addEventListener('abort',abort,{once:true});
+      req.end();
+    }catch(error){finish(error);req?.abort();clean();}
+  });
+}
 async function downloadVerified({fetch,asset,dest,onProgress=()=>{},signal,markInternet=false}){
   // Caller passes freshly selected trusted GitHub metadata, never a renderer URL/hash.
   const name='BAG-'+(/Portable/.test(asset.name)?'Portable':'Setup')+'-'+asset.version+'.exe';
@@ -57,9 +100,9 @@ async function downloadVerified({fetch,asset,dest,onProgress=()=>{},signal,markI
     }
     break;
   }
-  if(!r?.ok||!r.body)throw Error('update download unavailable');
+  if(!r?.ok||!r.body){try{await r?.body?.cancel();}catch(_){}throw Error('update download unavailable');}
   const declared=r.headers.get('content-length');
-  if(declared!==null&&Number(declared)!==asset.size)throw Error('update size mismatch');
+  if(declared!==null&&Number(declared)!==asset.size){try{await r.body.cancel();}catch(_){}throw Error('update size mismatch');}
   const temp=path.join(path.dirname(dest),'.bag-update-'+crypto.randomUUID()+'.part');
   let fh;
   try{
@@ -127,4 +170,4 @@ async function verifyLocal(file,asset,{markInternet=true,directory=null}={}){
   }finally{await fh.close();}
   return true;
 }
-module.exports={selectRelease,releases,downloadVerified,cmp,redirectAllowed,MAX_ASSET,verifyLocal,pinUpdateDirectory,writeInternetMark,hasInternetMark};
+module.exports={electronAssetFetch,selectRelease,releases,downloadVerified,cmp,redirectAllowed,MAX_ASSET,verifyLocal,pinUpdateDirectory,writeInternetMark,hasInternetMark};

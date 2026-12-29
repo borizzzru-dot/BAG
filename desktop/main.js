@@ -22,7 +22,7 @@ function savePrefs() { try { fs.writeFileSync(prefsFile(), JSON.stringify(prefs)
 // ---------- секреты (закрытый ключ и токен устройства): защита Windows + резервная копия, см. vault.js ----------
 const { createVault, createMainLog } = require('./vault.js');
 const { createDataVault, createHashSessions, protectedStorage } = require('./data-vault.js');
-const { selectRelease, releases, downloadVerified, verifyLocal, pinUpdateDirectory, cmp } = require('./verified-update.js');
+const { electronAssetFetch, selectRelease, releases, downloadVerified, verifyLocal, pinUpdateDirectory, cmp } = require('./verified-update.js');
 let vault = null, dataVault = null, hashSessions = null, mlog = null;
 const mainLog = (t) => { try { mlog?.write(t); } catch {} };
 function initVault() {
@@ -563,7 +563,7 @@ function setupIpc() {
       }
       dir=await fs.promises.mkdtemp(path.join(await fs.promises.realpath(app.getPath('downloads')),'BAG-update-'));
       const directory=await pinUpdateDirectory(dir);const file=path.join(directory.canonical,found.name);
-      await downloadVerified({fetch:fetcher,asset:found,dest:file,signal:AbortSignal.any([updateAbort.signal,AbortSignal.timeout(30*60*1000)]),markInternet:true,onProgress:({received,total})=>progress('downloading',received,total)});
+      await downloadVerified({fetch:(url,opts)=>electronAssetFetch(net,url,opts),asset:found,dest:file,signal:AbortSignal.any([updateAbort.signal,AbortSignal.timeout(30*60*1000)]),markInternet:true,onProgress:({received,total})=>progress('downloading',received,total)});
       progress('verifying',found.size,found.size);
       await verifyLocal(file,found,{directory});updateAbort.signal.throwIfAborted();
       stagedUpdate={asset:found,file,directory};dir=null;
