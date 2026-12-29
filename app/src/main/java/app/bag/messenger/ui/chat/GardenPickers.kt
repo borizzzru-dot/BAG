@@ -18,6 +18,14 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.ExperimentalComposeUiApi
+import app.bag.messenger.ui.common.MAIN_CHROME_PADDING_DP
+import app.bag.messenger.ui.common.mainNavigationBarHeight
+import app.bag.messenger.ui.theme.LocalGlass
+import app.bag.messenger.ui.theme.glassSpacing
+import app.bag.messenger.ui.theme.mainNavigationChromeHeight
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
@@ -96,18 +104,23 @@ private val mediaTabs = listOf(
 )
 
 /** Bottom dock: independent floating capsule; its height is reserved, never overlaid on the list. */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun PickerTabs(tabs: List<PickerTab>, selected: String, compactMedia: Boolean = false, select: (String) -> Unit) {
     BoxWithConstraints(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = if (compactMedia) 5.dp else 9.dp),
+        Modifier.fillMaxWidth().padding(horizontal = if (compactMedia) 0.dp else 10.dp,
+            vertical = if (compactMedia) 5.dp else 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         val density = LocalDensity.current
         val compact = tabs.size > 3
-        val media = if (compactMedia) mediaDockMetrics(maxWidth.value, density.fontScale) else null
+        val edge = glassSpacing(MAIN_CHROME_PADDING_DP.dp)
+        val navHeight = mainNavigationBarHeight(mainNavigationChromeHeight().value).dp
+        val media = if (compactMedia) mediaDockMetrics(maxWidth.value, density.fontScale, LocalGlass.current != null,
+            navHeight.value, edge.value) else null
         val itemWidth = media?.itemWidthDp?.dp
             ?: if (compact) maxOf(76.dp, (maxWidth - 14.dp) / tabs.size) else (maxWidth - 18.dp) / tabs.size
-        val rowPadding = if (compactMedia) MEDIA_DOCK_INNER_PADDING_DP.dp else 5.dp
+        val rowPadding = if (compactMedia) edge else 5.dp
         val gap = if (compactMedia) MEDIA_DOCK_GAP_DP.dp else 3.dp
         val dockWidth = media?.widthDp?.dp ?: maxWidth
         val scrollable = compact || media?.requiresScroll == true
@@ -128,31 +141,34 @@ private fun PickerTabs(tabs: List<PickerTab>, selected: String, compactMedia: Bo
             }
         }
         Surface(
-            if (compactMedia) Modifier.width(dockWidth) else Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(if (compactMedia) 25.dp else 32.dp),
+            if (compactMedia) Modifier.width(dockWidth).testTag("bag-media-dock")
+                .semantics { testTagsAsResourceId = true; contentDescription = "Панель медиа" } else Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(if (compactMedia) 30.dp else 32.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shadowElevation = if (compactMedia) 3.dp else 5.dp,
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f)),
         ) {
             Row(
-                Modifier.fillMaxWidth().then(if (scrollable) Modifier.horizontalScroll(dockScroll) else Modifier).padding(rowPadding),
+                Modifier.fillMaxWidth()
+                    .then(if (media != null) Modifier.heightIn(min = media.heightDp.dp) else Modifier)
+                    .then(if (scrollable) Modifier.horizontalScroll(dockScroll) else Modifier).padding(rowPadding),
                 horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically,
             ) {
                 tabs.forEach { tab ->
                     val active = selected == tab.key
                     Column(
-                        Modifier.width(itemWidth).heightIn(min = if (compactMedia) MEDIA_DOCK_MIN_TOUCH_DP.dp else 60.dp)
-                            .clip(RoundedCornerShape(if (compactMedia) 20.dp else 26.dp))
+                        Modifier.width(itemWidth).heightIn(min = media?.itemHeightDp?.dp ?: 60.dp)
+                            .clip(RoundedCornerShape(if (compactMedia) 24.dp else 26.dp))
                             .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
                             .semantics { this.selected = active; contentDescription = tab.label }
                             .clickable(role = Role.Tab) { select(tab.key) }
-                            .padding(horizontal = 3.dp, vertical = if (compactMedia) 5.dp else 8.dp),
+                            .padding(horizontal = 3.dp, vertical = if (compactMedia) 4.dp else 8.dp),
                         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(tab.icon, null, Modifier.size(if (compactMedia) 18.dp else 23.dp),
+                        Icon(tab.icon, null, Modifier.size(if (compactMedia) 20.dp else 23.dp),
                             tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                         Spacer(Modifier.height(if (compactMedia) 2.dp else 3.dp))
-                        val labelStyle = if (compactMedia) MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp)
+                        val labelStyle = if (compactMedia) MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp)
                             else MaterialTheme.typography.labelSmall
                         Text(tab.label, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                             maxLines = if (compactMedia) 1 else 2, softWrap = !compactMedia,
@@ -804,10 +820,12 @@ internal fun GardenMediaSheet(
 }
 
 /** Same draft as the chat composer; no private draft or separate send path in the tray. */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun MediaDraftBar(
     draft: String, onDraftChange: (String) -> Unit, onSendDraft: () -> Unit, draftContext: String?,
 ) {
+    val navHeight = mainNavigationBarHeight(mainNavigationChromeHeight().value).dp
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         draftContext?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
@@ -815,14 +833,16 @@ private fun MediaDraftBar(
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
-                value = draft, onValueChange = onDraftChange, modifier = Modifier.weight(1f),
+                value = draft, onValueChange = onDraftChange, modifier = Modifier.weight(1f).heightIn(min = navHeight)
+                    .testTag("bag-media-draft-input").semantics { testTagsAsResourceId = true },
                 placeholder = { Text("Сообщение") }, maxLines = 3, shape = RoundedCornerShape(28.dp),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                     capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences,
                 ),
             )
             FilledIconButton(
-                onClick = onSendDraft, enabled = draft.isNotBlank(), modifier = Modifier.size(52.dp),
+                onClick = onSendDraft, enabled = draft.isNotBlank(), modifier = Modifier.size(navHeight)
+                    .testTag("bag-media-draft-send").semantics { testTagsAsResourceId = true },
             ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить") }
         }
     }

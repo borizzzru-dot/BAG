@@ -404,6 +404,41 @@ def assert_main_nav_geometry():
     density=int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
     assert all(b[2]-b[0] >= 48*density-1 and b[3]-b[1] >= 48*density-1 for b in tabs), (density,tabs)
 
+def assert_chat_panel_geometry(main_nav):
+    expected = main_nav[3] - main_nav[1]
+    panel = bounds_for_tag("bag-chat-input-panel")
+    action = bounds_for_tag("bag-chat-round-action")
+    print(f"Chat composer: main={main_nav}, input={panel}, action={action}", flush=True)
+    assert abs(panel[3]-panel[1]-expected) <= 3, (main_nav,panel)
+    assert abs(action[3]-action[1]-expected) <= 3, (main_nav,action)
+    assert abs((action[2]-action[0])-(action[3]-action[1])) <= 2, action
+    assert panel[2] <= action[0] and abs(panel[3]-action[3]) <= 3, (panel,action)
+    density = int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
+    emoji = bounds("Эмодзи")
+    attach = bounds("Прикрепить")
+    assert panel[0] <= emoji[0] < emoji[2] <= attach[0] < attach[2] <= panel[2], (panel,emoji,attach)
+    assert all(b[2]-b[0] >= 48*density-1 and b[3]-b[1] >= 48*density-1 for b in (emoji,attach,action)), (density,emoji,attach,action)
+    assert attach[0]-emoji[2] >= 40*density-1, (emoji,attach)
+
+def assert_media_dock_geometry(main_nav, draft=False):
+    dock = bounds_for_tag("bag-media-dock")
+    expected_w, expected_h = main_nav[2]-main_nav[0], main_nav[3]-main_nav[1]
+    print(f"Media dock: main={main_nav}, media={dock}", flush=True)
+    assert abs(dock[2]-dock[0]-expected_w) <= 3, (main_nav,dock)
+    assert abs(dock[3]-dock[1]-expected_h) <= 3, (main_nav,dock)
+    assert abs((dock[0]+dock[2])-(main_nav[0]+main_nav[2])) <= 4, (main_nav,dock)
+    density=int(re.findall(r"\d+", shell("wm","density"))[-1])/160.0
+    tabs=[tuple(map(int,re.findall(r"\d+",find_tab(label).attrib["bounds"]))) for label in ("Эмодзи","GIF","Стикеры")]
+    assert all(dock[0]<=b[0]<b[2]<=dock[2] and dock[1]<=b[1]<b[3]<=dock[3] for b in tabs), (dock,tabs)
+    assert all(b[2]-b[0]>=48*density-1 and b[3]-b[1]>=48*density-1 for b in tabs), (density,tabs)
+    assert all(tabs[i][2]<=tabs[i+1][0] for i in range(2)), tabs
+    if draft:
+        field=bounds_for_tag("bag-media-draft-input")
+        send=bounds_for_tag("bag-media-draft-send")
+        assert abs(field[3]-field[1]-expected_h) <= 3, (main_nav,field)
+        assert abs(send[3]-send[1]-expected_h) <= 3, (main_nav,send)
+        assert field[2] <= send[0] and field[3] <= dock[1] and send[3] <= dock[1], (field,send,dock)
+
 def assert_story_editor_opaque():
     # Fullscreen editor must cover the chat, keeping controls and footer readable.
     control_bounds = [bounds(label) for label in ("Текст","Галерея","Камера","Текст истории")]
@@ -685,6 +720,12 @@ def main():
             tap("Smoke Peer")
             find("Smoke outgoing")
         if phase == "social":
+            # Real baseline from the shared navigation in the current Garden theme.
+            back()
+            social_main=bounds_for_tag("bag-main-bottom-bar")
+            tap("Smoke Peer")
+            find("Smoke outgoing")
+            assert_chat_panel_geometry(social_main)
             for action in ("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"):
                 for mime in ("image/jpeg", "video/mp4"):
                     eligible = shell("cmd", "package", "query-activities", "--brief", "-a", action, "-t", mime)
@@ -756,20 +797,7 @@ def main():
             send = bounds("Отправить")
             tabs = bounds("Стикеры")
             assert send[3] <= tabs[1] and tuple(map(int,re.findall(r"\d+",draft.get("bounds",""))))[3] <= tabs[1]
-            # Compact media dock: centered and clearly narrower than the
-            # screen, with every visible tab retaining at least a 48dp target.
-            density = int(re.findall(r"\d+", shell("wm", "density"))[-1]) / 160.0
-            media_rects = [
-                tuple(map(int, re.findall(r"\d+", find_tab(label).get("bounds", ""))))
-                for label in ("Эмодзи", "GIF", "Стикеры")
-            ]
-            for x1, y1, x2, y2 in media_rects:
-                assert x2 - x1 >= 47 * density and y2 - y1 >= 47 * density, media_rects
-                assert y2 - y1 <= 60 * density, media_rects
-            left, right = min(b[0] for b in media_rects), max(b[2] for b in media_rects)
-            screen_w = int(re.findall(r"(\d+)x\d+", shell("wm", "size"))[-1])
-            assert right - left <= 250 * density, media_rects
-            assert abs((left + right) / 2 - screen_w / 2) <= 8 * density, media_rects
+            assert_media_dock_geometry(social_main, draft=True)
             capture("emoji-draft")
             tap("Отправить")
             find("Прикрепить")
@@ -781,6 +809,7 @@ def main():
             find("Search KLIPY")
             find("Каталог KLIPY не подключён")
             find("Ключ API KLIPY")
+            assert_media_dock_geometry(social_main)
             capture("klipy-opt-in")
             tap("На устройстве")
             find("Выбрать GIF на устройстве")
@@ -791,6 +820,7 @@ def main():
             tap("Эмодзи")
             tap_media_tab("Стикеры")
             find("С улыбкой")
+            assert_media_dock_geometry(social_main)
             capture("sticker-collection")
             tap("Эмодзи")
             tap("Создать эмодзи")
@@ -1156,8 +1186,18 @@ def main():
             shell("am","force-stop",PACKAGE)
             shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
             tap("Настройки")
-            # Verify thickness ratio with the persisted non-default glass scale.
+            # Verify all three lower panels use the persisted non-default glass scale.
             assert_main_nav_geometry()
+            scaled_main=bounds_for_tag("bag-main-bottom-bar")
+            tap("Чаты")
+            tap("Smoke Peer")
+            assert_chat_panel_geometry(scaled_main)
+            tap("Эмодзи")
+            assert_media_dock_geometry(scaled_main)
+            back()
+            find("Прикрепить")
+            back()
+            tap("Настройки")
             tap("Визуальная текстура")
             texture_scroll_find("#30BDA7")
             texture_scroll_find("Размер окошек")
@@ -1185,7 +1225,13 @@ def main():
             time.sleep(.35)
             glass_list=raw_frame()
             capture("glass-list-before-chat")
+            glass_main=bounds_for_tag("bag-main-bottom-bar")
             tap("Smoke Peer")
+            assert_chat_panel_geometry(glass_main)
+            tap("Эмодзи")
+            assert_media_dock_geometry(glass_main)
+            back()
+            find("Прикрепить")
             # Header, message and composer must all own non-overlapping viewport regions.
             _, _, _, header_bottom = bounds("Smoke Peer")
             _, msg_top, _, msg_bottom = bounds("Smoke outgoing")
