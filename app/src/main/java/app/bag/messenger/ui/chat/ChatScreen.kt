@@ -984,7 +984,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             mediaPicker = false
             sendAsync {
                 val id = java.util.UUID.randomUUID().toString()
-                val file = stageBagArt(ctx, key) ?: return@sendAsync false
+                val file = stageBagArt(ctx, key, repo.myId.orEmpty()) ?: return@sendAsync false
                 val a = repo.attachments.adopt(id, "file", file, "bag-$key", if (gif) "image/gif" else "image/png") ?: return@sendAsync false
                 repo.sendMessage(peerId, "", att = a, id = id); true
             }
@@ -1211,7 +1211,7 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
     if (local != null && !presented.active && a.kind in setOf("photo", "file") &&
         presented.kind in setOf(AttachmentPreviewKind.IMAGE, AttachmentPreviewKind.VIDEO)) {
         val image = presented.kind == AttachmentPreviewKind.IMAGE
-        if (image && (presented.mime == "image/gif" || (presented.mime == "image/png" && a.name.startsWith("bag-sticker_")))) {
+        if (image && (presented.mime == "image/gif" || (presented.mime == "image/png" && (a.name.startsWith("bag-sticker_") || a.name.startsWith("bag-emoji_"))))) {
             InlineBagMedia(a.copy(path = local.path, mime = presented.mime), onOpen)
             return
         }
