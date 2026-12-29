@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Star
@@ -43,8 +45,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -69,6 +74,7 @@ import app.bag.messenger.ui.common.profileActionLayout
 fun ContactProfileScreen(peerId: String, onBack: () -> Unit, onOpenChat: (String) -> Unit) {
     val repo = LocalRepo.current
     val actions = LocalActions.current
+    val clipboard = LocalClipboardManager.current
     val state by repo.state.collectAsStateWithLifecycle()
     val online by repo.online.collectAsStateWithLifecycle()
     val contact = state.contacts.find { it.id == peerId }
@@ -81,7 +87,23 @@ fun ContactProfileScreen(peerId: String, onBack: () -> Unit, onOpenChat: (String
             Spacer(Modifier.height(16.dp))
             Avatar(name, peerId, 112.dp, online = peerId in online)
             Text(name, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 12.dp))
-            Text("@$peerId", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Copy exactly the ID shown to the user, including @. The
+            // developer allowlist accepts either @id or id.
+            val bagId = "@$peerId"
+            Row(
+                Modifier.clip(RoundedCornerShape(20.dp))
+                    .clickable(role = Role.Button, onClickLabel = "Скопировать BAG ID") {
+                        runCatching { clipboard.setText(AnnotatedString(bagId)) }
+                            .onSuccess { actions.toast("BAG ID скопирован") }
+                            .onFailure { actions.toast("Не удалось скопировать BAG ID") }
+                    }
+                    .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(bagId, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Default.ContentCopy, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
+            }
             Text(if (peerId in online) "в сети" else "не в сети", color = if (peerId in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(16.dp))
             ContactQuickActions(
