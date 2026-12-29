@@ -120,7 +120,7 @@ class AttachmentStore(private val ctx: Context) {
     }.getOrNull()
 
     fun base64(a: Attachment): String? =
-        safeFile(a.path)?.takeIf { it.length() <= LEGACY_BYTES }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
+        fileOf(a)?.takeIf { it.length() <= LEGACY_BYTES }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
 
     fun sha256(a: Attachment): String? = runCatching {
         safeFile(a.path)?.takeIf { it.length() == a.size && it.length() <= MAX_BYTES }?.inputStream()?.use { input ->
@@ -181,14 +181,19 @@ class AttachmentStore(private val ctx: Context) {
         val file = fileFor(id, att.name)
         val total = temp.inputStream().use { copyAtomic(file, it) }
         require(total == att.size)
-        att.copy(path = file.path)
+        val saved = att.copy(path = file.path)
+        if (sha256(saved) != expected) {
+            file.delete()
+            error("Saved file integrity check failed")
+        }
+        saved
     }.getOrNull()
 
     fun sizeBytes(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
 
     fun clear() { dir.listFiles()?.forEach { it.delete() } }
 
-    fun fileOf(a: Attachment): File? = safeFile(a.path)
+    fun fileOf(a: Attachment): File? = safeFile(a.path)?.takeIf { a.size <= 0 || it.length() == a.size }
 
     /** Only remove unreferenced files after state has been successfully persisted. */
     fun pruneUnused(used: Set<String>) {
