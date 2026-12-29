@@ -1,0 +1,17 @@
+name: Disposable Windows live updater regression
+on:
+  push:
+    branches: [test/windows-v062-live-updater]
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    defaults: { run: { working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - run: npm ci
+      - run: node --test test/updater-electron-win.test.cjs test/verified-update.test.js
