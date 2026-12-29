@@ -319,6 +319,12 @@ def main():
                      "theme": "LIGHT", "ka": False, "au": False, "nm": False, "nc": False},
         "accountServer": "wss://127.0.0.1:1",
     }
+    if phase == "features":
+        # A few older synthetic rows give us a real anchor near the top and
+        # retain the two known recent messages adjacent to the composer.
+        older = [{"id": f"context_top_{i}", "me": False, "text": f"Context anchor {i:02d}",
+                  "t": now-100000+i*1000, "st": "DELIVERED"} for i in range(10)]
+        fake["messages"]["smoke_peer"] = older + fake["messages"]["smoke_peer"]
     if phase == "media":
         # Only synthetic in-app files, never real user data. The server URL is
         # loopback and inaccessible. Private paths deliberately match AttachmentStore.
@@ -468,10 +474,35 @@ def main():
             back()
             find("Прикрепить")
         if phase == "features":
-            # Long-press on the bubble padding instead of on the text.
+            # Top-row tap opens a contextual menu below the bubble. Its
+            # content remains between actual header and composer on screen.
+            header=bounds("Smoke Peer")
+            composer=bounds("Прикрепить")
+            choices=[]
+            for n in nodes():
+                label = re.search(r"Context anchor \d+", (n.get("text","")+" "+n.get("content-desc","")))
+                if label:
+                    bs=tuple(map(int,re.findall(r"\d+",n.attrib["bounds"])))
+                    if bs[1] >= header[3]+8 and bs[3] <= composer[1]-8:
+                        choices.append((bs[1],label.group(),bs))
+            assert choices, "No visible older context anchor"
+            _,label,top_anchor=min(choices)
+            tap(label)
+            reply=bounds("Ответить")
+            assert reply[1]>=top_anchor[3] and reply[3]<=composer[1], (top_anchor,reply,composer)
+            capture("context-menu-below")
+            # A tap on the toolbar is outside the menu, so it only dismisses.
+            shell("input","tap",str((header[0]+header[2])//2),str((header[1]+header[3])//2))
+            find("Прикрепить")
+            # Long-press on the bubble padding instead of on the text. The
+            # bottom anchor must place the contextual menu above the bubble.
             x1,y1,x2,y2=bounds("Smoke incoming")
             x=max(1,x1-10); y=(y1+y2)//2
             shell("input","swipe",str(x),str(y),str(x),str(y),"700")
+            choose=bounds("Выбрать")
+            assert choose[3] <= y1 and choose[1] >= header[3], (choose,(x1,y1,x2,y2),header)
+            capture("context-menu-above")
+            tap("Выбрать")
             find("Выбрано: 1")
             tap("Сообщение: Smoke outgoing")
             find("Выбрано: 2")
@@ -494,6 +525,10 @@ def main():
             find("Прикрепить", timeout=12)
             find("Smoke incoming")
             find("Smoke outgoing")
+            tap("Smoke outgoing")
+            find("Изменить")
+            back()
+            find("Прикрепить")
             tap("Эмодзи")
             tap("Живые эмодзи")
             capture("animated-emoji-picker")

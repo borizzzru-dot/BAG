@@ -162,6 +162,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
@@ -200,6 +203,9 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val name = repo.nameOf(peerId)
     val msgs = state.messages[peerId].orEmpty()
     var selectedIds by remember(peerId) { mutableStateOf<Set<String>>(emptySet()) }
+    var contextMenu by remember(peerId) { mutableStateOf<OpenMessageMenu?>(null) }
+    var chatHostBounds by remember { mutableStateOf(Rect.Zero) }
+    var messageViewportBounds by remember { mutableStateOf(Rect.Zero) }
     val selectionItems = selectedMessages(msgs, selectedIds)
     val selectionMode = selectionItems.isNotEmpty()
     var deleteSelection by remember(peerId) { mutableStateOf<DeleteSelection?>(null) }
@@ -419,7 +425,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     }
     androidx.activity.compose.BackHandler(enabled = selectionMode) { clearSelection() }
     LaunchedEffect(activeCall != null, activeGroupCall != null) {
-        if (activeCall != null || activeGroupCall != null) openedAttachmentId = null
+        if (activeCall != null || activeGroupCall != null) { openedAttachmentId = null; contextMenu = null }
         if (recMode != null && (activeCall != null || activeGroupCall != null)) {
             if (vctl != null) cancelRoundVideo() else finishVoice(true)
             actions.toast("Запись отменена: начался звонок")
@@ -514,7 +520,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val shown = if (searching && (query.isNotBlank() || kind != "all")) listBase.filter { kindOk(it) && (query.isBlank() || (it.preview() + " " + it.text).contains(query.trim(), ignoreCase = true)) } else listBase
     val rev = shown.asReversed()
     val listState = rememberLazyListState()
-    LaunchedEffect(msgs.size) { if (!searching && !selectionMode) listState.animateScrollToItem(0) }
+    LaunchedEffect(msgs.size) { if (!searching && !selectionMode && contextMenu == null) listState.animateScrollToItem(0) }
+    LaunchedEffect(contextMenu?.id, shown, selectionMode, recMode) {
+        val id = contextMenu?.id
+        if (id != null && (shown.none { it.id == id } || selectionMode || recMode != null)) contextMenu = null
+    }
 
     fun openMessageAttachment(m: Message, explicitDownload: Boolean = false) {
         if (selectionMode || recMode != null || activeCall != null || activeGroupCall != null) return
@@ -526,7 +536,9 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         if (action == AttachmentOpenAction.FETCH) repo.downloadAttachment(m.chatId, m.id)
     }
 
+    Box(Modifier.fillMaxSize().onGloballyPositioned { chatHostBounds = it.boundsInRoot() }) {
     Scaffold(
+        modifier = if (contextMenu != null) Modifier.clearAndSetSemantics {} else Modifier,
         containerColor = if (garden) Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = {
             if (selectionMode) MessageSelectionBar(
@@ -877,7 +889,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                   )
               }
           }
-          Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+          Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()
+              .onGloballyPositioned { messageViewportBounds = it.boundsInRoot() }) {
             if (state.settings.wall == "custom") androidx.compose.runtime.key(wallRev) { app.bag.messenger.ui.theme.ChatWallpaper(state.settings.wall) }
             if (msgs.isEmpty()) EmptyState("Напишите первое сообщение", if (self) "Сохраняйте здесь заметки и ссылки" else "Здесь появится ваша переписка с $name")
             else if (self && favList && !searching) SavedList(
@@ -886,7 +899,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             else LazyColumn(
                 Modifier.fillMaxSize(), state = listState, reverseLayout = true,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                userScrollEnabled = vctl == null,
+                userScrollEnabled = vctl == null && contextMenu == null,
             ) {
                 itemsIndexed(rev, key = { _, m -> m.id }) { i, m ->
                     val older = rev.getOrNull(i + 1)
@@ -900,17 +913,20 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                             }
                         }
                         Spacer(Modifier.height(if (older != null && older.fromMe != m.fromMe) 9.dp else 3.dp))
-                        Bubble(m, scale, state.contacts.any { it.id == peerId || it.id == contactIdOf(m) }, onReply = { reply = m }, onRetry = { repo.retry(m) }, onDelete = { deleteSelection = DeleteSelection(setOf(m.id)) },
-                            myId = repo.myId.orEmpty(), onReact = { e -> repo.react(peerId, m.id, e) },
-                            onEdit = { editing = m; reply = null; text = m.text }, onDeleteAll = { deleteSelection = DeleteSelection(setOf(m.id), preferEveryone = true) },
-                            pinned = chat?.pinMsg == m.id, onPin = { repo.pinMessage(peerId, m.id, chat?.pinMsg != m.id) }, onForward = { forwarding = listOf(m) }, onRemind = { remindMsg = m; dialog = "remind" },
+                        Bubble(m, scale, state.contacts.any { it.id == peerId || it.id == contactIdOf(m) }, onReply = { if (!departed) reply = m },
+                            myId = repo.myId.orEmpty(), onReact = { e -> if (!departed) repo.react(peerId, m.id, e) },
                             onVote = { opt -> repo.vote(peerId, m.id, opt) }, onRsvp = { a -> repo.rsvp(peerId, m.id, a) }, tag = chat?.tags?.get(m.from).orEmpty(), onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") },
                             selectionEnabled = recMode == null, selectionMode = selectionMode, selectedMessage = m.id in selectedIds,
-                            onSelect = {
-                                if (recMode == null) {
+                            onOpenMenu = { bounds ->
+                                if (recMode == null && !selectionMode &&
+                                    bounds.width > 0f && bounds.height > 0f) {
                                     keyboard?.hide(); focusManager.clearFocus(); menu = false
-                                    selectedIds = selectedIds + m.id
+                                    contextMenu = OpenMessageMenu(m.id, bounds)
                                 }
+                            },
+                            onAnchorChanged = { bounds ->
+                                val open = contextMenu
+                                if (open?.id == m.id && open.anchor != bounds) contextMenu = open.copy(anchor = bounds)
                             },
                             onToggleSelection = { selectedIds = toggleSelectedMessage(selectedIds, m.id) },
                             onOpenAttachment = { openMessageAttachment(m) },
@@ -938,6 +954,46 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
           }
         }
       }
+    }
+    contextMenu?.let { opened ->
+        val item = msgs.firstOrNull { it.id == opened.id }
+        if (item != null && chatHostBounds.width > 0f && chatHostBounds.height > 0f &&
+            messageViewportBounds.width > 0f && messageViewportBounds.height > 0f) {
+            val localAvailable = item.att?.let { it.remoteSha256 == null || repo.attachments.fileOf(it) != null } ?: true
+            AnchoredMessageMenu(
+                anchor = opened.anchor, viewport = messageViewportBounds, host = chatHostBounds,
+                mine = item.fromMe,
+                actions = messageMenuActions(item, departed, chat?.pinMsg, localAvailable),
+                reactions = messageMenuCanReact(item, departed),
+                onDismiss = { contextMenu = null },
+                onReact = { emoji -> contextMenu = null; if (messageMenuCanReact(item, departed)) repo.react(peerId, item.id, emoji) },
+                onAction = { action ->
+                    contextMenu = null
+                    val live = repo.state.value.messages[peerId].orEmpty().firstOrNull { it.id == opened.id }
+                    if (live != null) {
+                        val liveDeparted = peerId in repo.state.value.departedGroups
+                        val livePinned = repo.state.value.chats.find { it.id == peerId }?.pinMsg
+                        val available = live.att?.let { it.remoteSha256 == null || repo.attachments.fileOf(it) != null } ?: true
+                        if (action in messageMenuActions(live, liveDeparted, livePinned, available)) when (action) {
+                            MessageMenuAction.REPLY -> reply = live
+                            MessageMenuAction.COPY -> {
+                                selectionClipboard.setText(AnnotatedString(live.text.ifBlank { live.preview() }))
+                                actions.toast("Скопировано")
+                            }
+                            MessageMenuAction.FORWARD -> forwarding = listOf(live)
+                            MessageMenuAction.PIN -> repo.pinMessage(peerId, live.id, true)
+                            MessageMenuAction.UNPIN -> repo.pinMessage(peerId, live.id, false)
+                            MessageMenuAction.EDIT -> { editing = live; reply = null; text = live.text }
+                            MessageMenuAction.REMIND -> { remindMsg = live; dialog = "remind" }
+                            MessageMenuAction.RETRY -> repo.retry(live)
+                            MessageMenuAction.SELECT -> selectedIds = setOf(live.id)
+                            MessageMenuAction.DELETE -> deleteSelection = DeleteSelection(setOf(live.id))
+                        }
+                    }
+                },
+            )
+        }
+    }
     }
 
     forwarding?.let { fm ->
@@ -1356,22 +1412,21 @@ private fun MetaChip(m: Message) {
 @Composable
 private fun Bubble(
     m: Message, scale: Float, inContacts: Boolean,
-    onReply: () -> Unit, onRetry: () -> Unit, onDelete: () -> Unit,
+    onReply: () -> Unit,
     onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit = {}, tag: String = "",
-    myId: String = "", onReact: (String) -> Unit = {}, onEdit: () -> Unit = {}, onDeleteAll: () -> Unit = {},
-    pinned: Boolean = false, onPin: () -> Unit = {}, onForward: () -> Unit = {}, onRemind: () -> Unit = {},
+    myId: String = "", onReact: (String) -> Unit = {},
     selectionEnabled: Boolean = true, selectionMode: Boolean = false, selectedMessage: Boolean = false,
-    onSelect: () -> Unit = {}, onToggleSelection: () -> Unit = {}, onOpenAttachment: () -> Unit = {}, onDownloadAttachment: () -> Unit = {},
+    onOpenMenu: (Rect) -> Unit = {}, onAnchorChanged: (Rect) -> Unit = {},
+    onToggleSelection: () -> Unit = {}, onOpenAttachment: () -> Unit = {}, onDownloadAttachment: () -> Unit = {},
 ) {
-    val clip = LocalClipboardManager.current
     val density = LocalDensity.current
-    var menu by remember { mutableStateOf(false) }
+    var bounds by remember(m.id) { mutableStateOf(Rect.Zero) }
     var dx by remember { mutableFloatStateOf(0f) }
     val threshold = with(density) { 72.dp.toPx() }
     val mine = m.fromMe
-    val canEdit = canEditSelectedMessage(m)
     val location = remember(m.text) { parseBagLocation(m.text) }
-    LaunchedEffect(selectionMode) { if (selectionMode) { menu = false; dx = 0f } }
+    fun showContext() { if (selectionEnabled && !selectionMode && bounds.width > 0f && bounds.height > 0f) onOpenMenu(bounds) }
+    LaunchedEffect(selectionMode) { if (selectionMode) dx = 0f }
     val cc = app.bag.messenger.ui.theme.LocalChatColors.current
     val bg = cc?.let { if (mine) it.outBubble else it.inBubble } ?: if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
     val glassOn = app.bag.messenger.ui.theme.LocalGlass.current != null
@@ -1393,8 +1448,12 @@ private fun Bubble(
     val cap = minOf((maxWidth - 10.dp).coerceAtLeast(0.dp) * (if (bare) .80f else .84f), if (bare) 320.dp else 430.dp)
     Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), horizontalArrangement = if (mine) androidx.compose.foundation.layout.Arrangement.End else androidx.compose.foundation.layout.Arrangement.Start) {
         Box(
-            Modifier.padding(bottom = if (m.reacts.isNotEmpty()) 14.dp else 0.dp).offset { IntOffset(dx.roundToInt(), 0) }
-                .messageLongPress(selectionEnabled && !selectionMode, onSelect)
+            Modifier.onGloballyPositioned {
+                    val measured = it.boundsInRoot()
+                    bounds = measured
+                    onAnchorChanged(measured)
+                }.padding(bottom = if (m.reacts.isNotEmpty()) 14.dp else 0.dp).offset { IntOffset(dx.roundToInt(), 0) }
+                .messageLongPress(selectionEnabled && !selectionMode, ::showContext)
                 .then(if (selectionMode) Modifier else Modifier.pointerInput(m.id) {
                     detectHorizontalDragGestures(
                         onDragEnd = { if (dx > threshold) onReply(); dx = 0f },
@@ -1423,13 +1482,15 @@ private fun Bubble(
                 )
                     .combinedClickable(
                         onClick = {
-                            // нажатие на своё текстовое сообщение — сразу правка; на неотправленное — меню повтора
+                            // Ordinary text opens the adjacent menu. File/photo/video
+                            // keeps its normal viewer on short tap; nested poll/link/
+                            // audio controls still consume their own clicks.
                             if (!selectionMode && selectionEnabled) {
-                                if (m.status == MsgStatus.FAILED) menu = true
-                                else if (canEdit) onEdit()
+                                if (m.status != MsgStatus.FAILED && m.att?.kind?.let { it in setOf("photo", "file", "music") } == true) onOpenAttachment()
+                                else showContext()
                             }
                         },
-                        onLongClick = { if (selectionEnabled) onSelect() },
+                        onLongClick = ::showContext,
                     )
                     .then(if (bare) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
             ) {
@@ -1448,7 +1509,7 @@ private fun Bubble(
                         Text(locationDisplayText(it), Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onOpen = onOpenAttachment, onDownload = onDownloadAttachment, onLong = { if (selectionEnabled) onSelect() }) }
+                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onOpen = onOpenAttachment, onDownload = onDownloadAttachment, onLong = ::showContext) }
                 if (location != null) {
                     Text("Геопозиция", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     if (m.att == null) LocationMapPreview(location, Modifier.width(240.dp), enabled = !selectionMode)
@@ -1491,27 +1552,6 @@ private fun Bubble(
                         Icon(icon, deliveryLabel(m.status), Modifier.size(14.dp), tint = tint)
                     }
                 }
-            }
-            DropdownMenu(menu && !selectionMode, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                if (m.status != MsgStatus.FAILED) Row(Modifier.padding(horizontal = 8.dp)) {
-                    listOf("👍", "❤️", "😂", "😮", "😢", "🙏").forEach { e ->
-                        Text(
-                            e, Modifier.clickable { menu = false; onReact(e) }.padding(horizontal = 6.dp, vertical = 6.dp),
-                            fontSize = 22.sp,
-                        )
-                    }
-                }
-                if (m.status == MsgStatus.FAILED) DropdownMenuItem({ Text("Повторить отправку") }, { menu = false; onRetry() })
-                else DropdownMenuItem({ Text("Ответить") }, { menu = false; onReply() })
-                if (m.status != MsgStatus.FAILED) DropdownMenuItem({ Text("Переслать") }, { menu = false; onForward() })
-                if (m.status != MsgStatus.FAILED && m.status != MsgStatus.SENDING) DropdownMenuItem({ Text(if (pinned) "Открепить" else "Закрепить") }, { menu = false; onPin() })
-                if (m.status != MsgStatus.FAILED) DropdownMenuItem({ Text("Напомнить") }, { menu = false; onRemind() })
-                DropdownMenuItem({ Text("Копировать") }, { menu = false; clip.setText(AnnotatedString(m.text.ifBlank { m.preview() })) })
-                if (canEdit)
-                    DropdownMenuItem({ Text("Изменить") }, { menu = false; onEdit() })
-                DropdownMenuItem({ Text("Удалить у меня", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
-                if (mine && m.status != MsgStatus.FAILED && m.status != MsgStatus.SENDING)
-                    DropdownMenuItem({ Text("Удалить у всех", color = MaterialTheme.colorScheme.error) }, { menu = false; onDeleteAll() })
             }
             if (m.reacts.isNotEmpty()) {
                 // реакции сгруппированы по эмодзи: «👍 2»

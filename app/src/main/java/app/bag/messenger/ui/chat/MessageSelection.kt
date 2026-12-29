@@ -68,7 +68,7 @@ internal fun canEditSelectedMessage(m: Message): Boolean =
 /**
  * Observe the Initial pass at the entire bubble, before nested photo, file,
  * poll and playback buttons. A short tap or scroll is not consumed; a stationary
- * long press starts selection and consumes the remainder, preventing the
+ * long press opens the contextual menu and consumes the remainder, preventing the
  * child from launching its ordinary click action when the finger is lifted.
  */
 @Composable
