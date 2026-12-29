@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js && node test-fcm.js && node test-hardening.js && node test-pending-wake.js && node test-presence-capacity.js && node test-deferred-files.js && node test-deferred-concurrency.js && node test-large-files-store.js && node test-large-files-transport.js"
+    "test": "node test.js && node test-fcm.js && node test-hardening.js && node test-pending-wake.js && node test-presence-capacity.js && node test-deferred-files.js && node test-deferred-concurrency.js && node test-large-files-store.js && node test-large-files-transport.js && node test-klipy-provision.js"
   },
   "engines": {
     "node": ">=18"

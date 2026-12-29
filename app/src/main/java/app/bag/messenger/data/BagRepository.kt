@@ -548,6 +548,44 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         } finally { asks.remove(entry) }
     }
 
+    /** First-party provisioning only, over the already-authenticated BAG WSS session.
+     * The provider credential is never persisted in state, sent in chat or put in the APK. */
+    val supportsManagedKlipy: Boolean get() {
+        val s = _state.value
+        return s.profile != null && sameServer(s.settings.serverUrl, BuildConfig.DEFAULT_SERVER) &&
+            sameServer(s.accountServer.ifBlank { s.settings.serverUrl }, BuildConfig.DEFAULT_SERVER)
+    }
+
+    private suspend fun klipyRequest(type: String, resultType: String, fields: JSONObject = JSONObject()): JSONObject? {
+        val s = _state.value
+        val p = s.profile ?: return null
+        if (!supportsManagedKlipy || signaling.state.value != ConnState.ONLINE) return null
+        val rid = UUID.randomUUID().toString()
+        val answer = ask(fields.put("type", type).put("rid", rid)) {
+            it.optString("type") == resultType && it.optString("rid") == rid
+        } ?: return null
+        if (_state.value.profile?.token != p.token || _state.value.profile?.id != p.id ||
+            !supportsManagedKlipy || signaling.state.value != ConnState.ONLINE) return null
+        return answer
+    }
+
+    suspend fun managedKlipyKey(): String? =
+        klipyRequest("klipy-key-get", "klipy-key-result")?.optString("key")
+            ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{8,200}")) }
+
+    suspend fun openKlipyDeveloper(password: String): KlipyDeveloperSession? {
+        if (password.length !in 1..128) return null
+        return KlipyDeveloperSession.parse(klipyRequest("klipy-admin-auth", "klipy-admin-result",
+            JSONObject().put("password",password)))
+    }
+
+    suspend fun updateKlipyDeveloperAccounts(session: String, accounts: List<String>): KlipyDeveloperSession? {
+        if (!session.matches(Regex("[a-f0-9]{64}")) || accounts.size !in 1..10 ||
+            accounts.distinct().size != accounts.size || accounts.any { !validAccountId(it) }) return null
+        return KlipyDeveloperSession.parse(klipyRequest("klipy-admin-update", "klipy-admin-result",
+            JSONObject().put("session",session).put("accounts",JSONArray(accounts))))
+    }
+
     /** Какое устройство показывает этот QR-код входа (null — сервер не ответил). */
     suspend fun qrPeek(code: String): QrPeek? {
         val lk = Crypto.linkKeys(code)

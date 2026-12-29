@@ -39,6 +39,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.bag.messenger.ui.common.LocalRepo
+import app.bag.messenger.net.ConnState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -64,10 +67,16 @@ else "KLIPY временно недоступен или вернул непод
 @Composable
 internal fun KlipyGifPicker(onDismiss:()->Unit,onSend:(KlipyReference)->Unit) {
     val context=LocalContext.current
+    val repo=LocalRepo.current
+    val state by repo.state.collectAsStateWithLifecycle()
+    val connection by repo.connection.collectAsStateWithLifecycle()
+    val account = state.profile?.token
     val store=remember { KlipyKeyStore(context) }
     val api=remember { KlipyClient() }
     val scope=rememberCoroutineScope()
-    var key by remember { mutableStateOf(store.read()) }
+    var key by remember(account) { mutableStateOf(store.read()) }
+    var managed by remember(account) { mutableStateOf(false) }
+    var checking by remember(account) { mutableStateOf(false) }
     var keyInput by remember { mutableStateOf("") }
     var consent by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -80,6 +89,26 @@ internal fun KlipyGifPicker(onDismiss:()->Unit,onSend:(KlipyReference)->Unit) {
     var selected by remember { mutableStateOf<KlipyResult?>(null) }
     var report by remember { mutableStateOf(false) }
     var lastRequest by remember { mutableLongStateOf(-10_000L) }
+
+    // A provisioned key is deliberately retained only in this open picker.
+    // The allowlist is rechecked each time; manual keys remain optional.
+    LaunchedEffect(account, state.accountServer, connection) {
+        if (repo.supportsManagedKlipy && connection == ConnState.ONLINE && key == null) {
+            checking = true
+            try {
+                val issued = repo.managedKlipyKey()
+                if (issued != null && repo.state.value.profile?.token == account) {
+                    key = issued
+                    managed = true
+                }
+            } finally { checking = false }
+        } else if (managed && connection != ConnState.ONLINE) {
+            key = null; managed = false; consent = false; results = emptyList(); selected = null
+        }
+    }
+    LaunchedEffect(account) {
+        consent = false; results = emptyList(); selected = null; page = 0; next = false
+    }
 
     fun load(q:String,p:Int) {
         val auth=key ?:return
@@ -110,10 +139,14 @@ internal fun KlipyGifPicker(onDismiss:()->Unit,onSend:(KlipyReference)->Unit) {
                     TextButton(onDismiss){Text("Закрыть")}
                 }
                 Text("Powered by KLIPY · Независимое приложение BAG",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                if(key==null) {
+                if(checking && key==null) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Проверяем автоматический доступ KLIPY…")
+                    Spacer(Modifier.weight(1f))
+                } else if(key==null) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         Text("Каталог KLIPY не подключён",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
-                        Text("Для подключения нужен разрешённый разработчиком ключ API KLIPY. До его ввода запросов в интернет не будет.")
+                        Text("Если владелец BAG разрешил вашему аккаунту доступ, ключ будет получен автоматически. Можно также ввести собственный ключ. До согласия запросов к KLIPY не будет.")
                         OutlinedTextField(keyInput,{keyInput=it.take(200)},Modifier.fillMaxWidth(),
                             label={Text("Ключ API KLIPY")},singleLine=true,
                             visualTransformation=PasswordVisualTransformation(),
@@ -139,7 +172,8 @@ internal fun KlipyGifPicker(onDismiss:()->Unit,onSend:(KlipyReference)->Unit) {
                         Text(PRIVACY)
                         Button(onClick={consent=true;load("",1)},enabled=!loading,modifier=Modifier.fillMaxWidth()){Text("Разрешить и открыть популярные GIF")}
                         TextButton(onDismiss){Text("Остаться без интернета")}
-                        TextButton(onClick={
+                        if (managed) Text("Доступ выдан аккаунту BAG. Ключ не сохраняется на устройстве.",style=MaterialTheme.typography.bodySmall)
+                        if (!managed) TextButton(onClick={
                             loading=true
                             scope.launch {
                                 if(withContext(Dispatchers.IO){store.clear()}){key=null;keyInput="";error=null}
@@ -177,7 +211,7 @@ internal fun KlipyGifPicker(onDismiss:()->Unit,onSend:(KlipyReference)->Unit) {
                         Text(if(loading)"Подтверждение…" else "Отправить GIF")
                     }
                     TextButton({report=true},enabled=!loading){Text("Пожаловаться на GIF")}
-                    if(report)KlipyReportDialog(store,api,item.slug,onDismiss={report=false},onResult={error=it})
+                    if(report)KlipyReportDialog(store,api,item.slug,onDismiss={report=false},onResult={error=it},keyForReport={key})
                 } else {
                     OutlinedTextField(query,{query=it.take(120)},modifier=Modifier.fillMaxWidth(),
                         placeholder={Text("Search KLIPY")},singleLine=true,
@@ -225,6 +259,7 @@ internal fun KlipyGifPicker(onDismiss:()->Unit,onSend:(KlipyReference)->Unit) {
 @Composable
 internal fun KlipyChatCard(ref:KlipyReference,enabled:Boolean=true) {
     val ctx=LocalContext.current
+    val repo=LocalRepo.current
     val client=remember { KlipyClient() }
     val store=remember { KlipyKeyStore(ctx) }
     var allowed by remember(ref.mediaUrl){mutableStateOf(false)}
@@ -251,15 +286,15 @@ internal fun KlipyChatCard(ref:KlipyReference,enabled:Boolean=true) {
             Button({allowed=true},enabled=enabled){Text("Загрузить и воспроизвести")}
         }
         Text("Powered by KLIPY",style=MaterialTheme.typography.labelSmall)
-        if(enabled && hasReportKey)TextButton({report=true}){Text("Пожаловаться")}
+        if(enabled && (hasReportKey || repo.supportsManagedKlipy))TextButton({report=true}){Text("Пожаловаться")}
         else if(enabled)Text("Для жалоб из BAG подключите KLIPY в панели GIF.",style=MaterialTheme.typography.labelSmall)
         status?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
     }
-    if(report)KlipyReportDialog(store,client,ref.slug,onDismiss={report=false},onResult={status=it})
+    if(report)KlipyReportDialog(store,client,ref.slug,onDismiss={report=false},onResult={status=it},keyForReport={withContext(Dispatchers.IO){store.read()} ?: repo.managedKlipyKey()})
 }
 
 @Composable
-private fun KlipyReportDialog(store:KlipyKeyStore,api:KlipyClient,slug:String,onDismiss:()->Unit,onResult:(String)->Unit) {
+private fun KlipyReportDialog(store:KlipyKeyStore,api:KlipyClient,slug:String,onDismiss:()->Unit,onResult:(String)->Unit,keyForReport:suspend ()->String?) {
     val scope=rememberCoroutineScope()
     val choices=listOf("Непристойный контент","Насилие","Ненависть","Преследование","Спам","Дезинформация",
         "Авторские права","Оскорбительный контент","Незаконный контент","Не воспроизводится","Низкое качество",
@@ -284,7 +319,7 @@ private fun KlipyReportDialog(store:KlipyKeyStore,api:KlipyClient,slug:String,on
             busy=true;err=null
             scope.launch{
                 try{
-                    val auth=withContext(Dispatchers.IO){store.read()} ?: run{err="Ключ API недоступен.";return@launch}
+                    val auth=keyForReport() ?: run{err="Доступ к KLIPY недоступен. Подключите каталог или обратитесь к владельцу BAG.";return@launch}
                     val id=withContext(Dispatchers.IO){store.customer()}
                     if(api.report(auth,id,slug,KlipyProtocol.reasons[index])){onResult("Жалоба отправлена в KLIPY.");onDismiss()}
                     else err="Не удалось отправить жалобу."
