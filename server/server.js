@@ -7,7 +7,7 @@
  *   1. регистрирует BAG ID (id -> токены устройств, публичный ключ аккаунта) и отдаёт присутствие;
  *   2. пересылает служебные сообщения звонков (call-offer / call-answer / ice / call-end ...);
  *   3. пересылает сообщения (они зашифрованы на устройствах — сервер видит только адресатов и размер)
- *      всем устройствам получателя; для устройств не в сети хранит их до 3 дней;
+ *      всем устройствам получателя; для устройств не в сети хранит их до 14 дней;
  *   4. помогает привязать новое устройство к аккаунту (одноразовый код, зашифрованный пакет ключей).
  */
 const http = require('http');
@@ -148,7 +148,7 @@ let users = loadUsers();
 // recipient, immutable message ID. No metadata or plaintext is stored here.
 // Put files on the existing data volume; do not load their contents into RAM at startup.
 const FILE_DIR = USERS_FILE + '.files';
-const FILE_TTL = 7 * 24 * 3600 * 1000;
+const FILE_TTL = 14 * 24 * 3600 * 1000;
 const FILE_GLOBAL = 256 * 1024 * 1024;
 const FILE_PARTY = 64 * 1024 * 1024;
 const FILE_COUNT = 512;
@@ -210,7 +210,16 @@ function putDeferred(from, to, id, enc, manifest) {
   // manifest together; never queue mismatched metadata after retry/ACK.
   if (files.some(f => f.name === name)) {
     const prior = readDeferred(from, to, id);
-    return prior ? { manifest: prior.manifest } : { error: 'storage' };
+    if(!prior)return {error:'storage'};
+    // Refresh only the authenticated sender's existing immutable body before
+    // a new queue acceptance/retry, so a newly accepted manifest cannot
+    // point to a nearly expired attachment. Quotas still bound disk usage.
+    try {
+      const p=filePath(from,to,id), now=new Date();
+      fs.utimesSync(p,now,now);
+      const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+      return {manifest:prior.manifest};
+    }catch(e){console.error('attachment renew:',e.code||e.name);return {error:'storage'};}
   }
   const stored = manifest + '\n' + enc;
   const bytes = Buffer.byteLength(stored);
@@ -256,8 +265,8 @@ const QUEUE_MAX_ITEMS = 300;
 // At least two maximum-sized encrypted attachments can wait per device.
 // Keep the global cap unchanged for small VPS installations.
 const QUEUE_MAX_BYTES = 22 * 1024 * 1024;
-const QUEUE_GLOBAL_MAX = Number(process.env.QUEUE_GLOBAL_MAX) || 128 * 1024 * 1024;
-const QUEUE_TTL_MS = 3 * 24 * 3600 * 1000;
+const QUEUE_GLOBAL_MAX = Math.min(128 * 1024 * 1024, Math.max(1024, Number(process.env.QUEUE_GLOBAL_MAX) || 128 * 1024 * 1024));
+const QUEUE_TTL_MS = 14 * 24 * 3600 * 1000;
 const qkey = (id, h) => id + '#' + h;
 const queueTtl = (it) => it.out.type === 'call-offer' ? CALL_QUEUE_MS : QUEUE_TTL_MS;
 function validPending(value) {
@@ -271,9 +280,21 @@ function validPending(value) {
   }
   return value;
 }
-const originalPending = readMap(PENDING_FILE);
-const migratePending = Object.values(originalPending).some((list) => Array.isArray(list) && list.some((it) => !str(it?.deliveryId, 128)));
-let pending = validPending(originalPending);
+// SQLite is the production default (Node >=22.13). The explicit JSON
+// backend is retained for pre-migration tests/rollback only; an existing
+// SQLite DB blocks stale JSON fallback even under an incompatible runtime.
+const queueMode = process.env.BAG_QUEUE_BACKEND || 'sqlite';
+let sqlitePending = null;
+if (queueMode === 'json') {
+  if (typeof fs.existsSync === 'function' && fs.existsSync(PENDING_FILE + '.sqlite3')) throw Error('SQLite queue exists; offline export/archive required');
+} else {
+  const { PendingSQLite, wantedBackend } = require('./pending-queue');
+  if (wantedBackend(PENDING_FILE,queueMode) !== 'sqlite') throw Error('SQLite runtime required');
+  sqlitePending = new PendingSQLite(PENDING_FILE,{globalMax:QUEUE_GLOBAL_MAX,deviceMax:QUEUE_MAX_BYTES,maxItems:QUEUE_MAX_ITEMS});
+}
+const originalPending = sqlitePending ? dict() : readMap(PENDING_FILE);
+const migratePending = !sqlitePending && Object.values(originalPending).some((list) => Array.isArray(list) && list.some((it) => !str(it?.deliveryId, 128)));
+let pending = sqlitePending ? null : validPending(originalPending);
 if (migratePending) writeAtomic(PENDING_FILE, pending);
 const pendingBytes = (list) => (list || []).reduce((a, it) => a + it.bytes, 0);
 let ackCleanupDirty = false, ackCleanupRetryAt = 0;
@@ -288,8 +309,11 @@ function commitPending(next) {
 // of ACKed entries. A crash before this flush may replay an idempotent envelope,
 // never lose a queued message. Any intervening enqueue commits removals too.
 function flushAckCleanup() {
-  if (!ackCleanupDirty || Date.now()<ackCleanupRetryAt) return;
-  try { commitPending(pending); }
+  if (Date.now()<ackCleanupRetryAt || (!sqlitePending && !ackCleanupDirty)) return;
+  try {
+    if(sqlitePending)sqlitePending.flushAck();else commitPending(pending);
+    ackCleanupRetryAt=0;
+  }
   catch (e) { ackCleanupRetryAt=Date.now()+2000;console.error('ACK cleanup persist:',e.code||e.name); }
 }
 const ackCleanupSweep=setInterval(flushAckCleanup,250);
@@ -306,6 +330,7 @@ function freshPendingSnapshot() {
   return {next,changed};
 }
 function prunePending() {
+  if(sqlitePending){sqlitePending.prune();return;}
   const {next,changed}=freshPendingSnapshot();
   if (changed) commitPending(next);
 }
@@ -320,6 +345,7 @@ function removePending(key, predicate, durableRecipientAck=false) {
   else commitPending(next);
 }
 function enqueueMany(keys, out, senderDevice) {
+  if(sqlitePending)return sqlitePending.enqueueMany(keys,out,senderDevice);
   const fresh=freshPendingSnapshot();
   const next = fresh.next, accepted = [], rejected = [];
   let total = Object.values(next).reduce((n, list) => n + pendingBytes(list), 0);
@@ -342,6 +368,30 @@ function enqueueMany(keys, out, senderDevice) {
   if (changed) commitPending(next);
   return { accepted, rejected };
 }
+function pendingLatestMessage(key,now=Date.now()) {
+  if(sqlitePending)return sqlitePending.latestMessage(key,now);
+  const messages=(pending[key]||[]).filter(it=>it.out.type==='msg' && now-it.ts<=QUEUE_TTL_MS);
+  return messages[messages.length-1]?.deliveryId;
+}
+function pendingMessageKeys(now=Date.now()) {
+  return sqlitePending ? sqlitePending.keysWithMessages(now) : Object.keys(pending);
+}
+function pendingAck(key,id) {
+  if(sqlitePending)sqlitePending.ack(key,id);
+  else removePending(key,it=>it.deliveryId===id&&QUEUE_TYPES.has(it.out.type),true);
+}
+function pendingRemoveId(key,id) {
+  if(sqlitePending)sqlitePending.removeId(key,id);
+  else removePending(key,it=>it.deliveryId===id);
+}
+function pendingRemoveDevice(key) {
+  if(sqlitePending)sqlitePending.removeAll(key);
+  else removePending(key,()=>true);
+}
+function pendingRemoveCalls(key,predicate) {
+  if(sqlitePending)sqlitePending.removeCallOffers(key,predicate);
+  else removePending(key,predicate);
+}
 // A live WebSocket is not proof the recipient's Android process can receive.
 // Only retry pushes for durable, unacknowledged messages. Bound memory and
 // concurrent HTTP requests, and use the existing per-device throttle.
@@ -350,8 +400,7 @@ let fallbackActive = 0;
 function schedulePendingWake(id,d,delay=3000) {
   if (!fcm || !d?.fcm) return;
   const key=qkey(id,d.h);
-  const messages=(pending[key]||[]).filter(it=>it.out.type==='msg');
-  const latest=messages[messages.length-1]?.deliveryId;
+  const latest=pendingLatestMessage(key);
   if (!latest) return;
   const current=pendingWakes.get(key);
   if (current) {
@@ -368,7 +417,7 @@ function sweepPendingWakes(){
   for(const [key,wake] of pendingWakes){
     if(wake.due>now)continue;
     const d=users[wake.id]?.devices.find(x=>x.h===wake.h);
-    const hasMessage=(pending[key]||[]).some(it=>it.out.type==='msg' && now-it.ts<=QUEUE_TTL_MS);
+    const hasMessage=!!pendingLatestMessage(key,now);
     if(!d?.fcm||!hasMessage||wake.tries>=2){pendingWakes.delete(key);continue;}
     if(fallbackActive>=16)break;
     const last=lastWake.get(key)||0;
@@ -377,33 +426,51 @@ function sweepPendingWakes(){
     void wakeDevice(wake.id,d,'msg').finally(()=>{fallbackActive--;});
   }
 }
-const wakeSweep=setInterval(sweepPendingWakes,1000);
+const wakeSweep=setInterval(()=>{
+  try{sweepPendingWakes();}
+  catch(e){console.error('pending wake read:',e.code||e.name);}
+},1000);
 wakeSweep.unref();
 // A restart must not strand persisted messages for sleeping devices.
 if (fcm) {
-  for (const key of Object.keys(pending)) {
+  for (const key of pendingMessageKeys()) {
     if (pendingWakes.size >= 4096) break;
     const split=key.indexOf('#');
     if (split < 0) continue;
     const id=key.slice(0,split), h=key.slice(split+1);
     const d=users[id]?.devices.find(x=>x.h===h);
-    if ((pending[key]||[]).some(it=>it.out.type==='msg')) schedulePendingWake(id,d,1000);
+    if (pendingLatestMessage(key)) schedulePendingWake(id,d,1000);
   }
 }
 const inFlightLimit = 4;
 function flushPending(ws) {
   if (!ws.id || ws.readyState !== 1) return;
+  try { flushPendingFrames(ws); }
+  catch(e) {
+    // Storage read failures never acknowledge/delete queued data. End the
+    // affected transport so reconnect can retry; no exception escapes a
+    // WebSocket callback or timer into the Node process.
+    console.error('queue read:',e.code||e.name);
+    try{ws.terminate();}catch(_){}
+  }
+}
+function flushPendingFrames(ws) {
+  if (!ws.id || ws.readyState !== 1) return;
   const key = qkey(ws.id, ws.dev);
-  const list = pending[key] || [];
   const now = Date.now();
-  // Сначала звонки, потом последовательные сообщения; ограничить буфер сокета.
-  const ordered = list.filter((it) => it.out.type === 'call-offer').concat(list.filter((it) => it.out.type !== 'call-offer'));
-  for (const it of ordered) {
+  const list = sqlitePending ? sqlitePending.meta(key,now) : (pending[key] || []);
+  const typeOf=it=>it.type||it.out.type;
+  // SQLite loads only bounded metadata here; decrypt one eligible wire frame
+  // at a time, never all 22 MiB per device or 128 MiB of the global queue.
+  const ordered = list.filter(it=>typeOf(it)==='call-offer').concat(list.filter(it=>typeOf(it)!=='call-offer'));
+  for (const meta of ordered) {
     if (ws.inFlight.size >= inFlightLimit || ws.bufferedAmount > MAX_FRAME) break;
-    if (ws.inFlight.has(it.deliveryId) || now - it.ts > queueTtl(it)) continue;
+    if (ws.inFlight.has(meta.deliveryId) || (sqlitePending ? now>meta.expires : now-meta.ts>queueTtl(meta))) continue;
     // A client may downgrade after the attachment was queued. Retain the
     // unacknowledged item until it upgrades; never poison its reconnect loop.
-    if (it.bytes + 512 > ws.rxFrameBytes) continue;
+    if (meta.bytes + 512 > ws.rxFrameBytes) continue;
+    const it=sqlitePending ? sqlitePending.get(key,meta.deliveryId) : meta;
+    if(!it)continue;
     const waitForAck = ws.durableAck && QUEUE_TYPES.has(it.out.type);
     let restored = it.out;
     if (it.out.largeFile && !ws.chunkedFiles) continue; // no eager giant-frame fallback
@@ -422,7 +489,7 @@ function flushPending(ws) {
       if (err) { ws.inFlight.delete(it.deliveryId); try { ws.terminate(); } catch (_) {} return; }
       if (waitForAck) return;
       // Старый клиент: только подтверждение успешной отправки WebSocket (не сохранения).
-      try { removePending(key, (x) => x.deliveryId === it.deliveryId); }
+      try { pendingRemoveId(key,it.deliveryId); }
       catch (e) { console.error('legacy queue persist:', e.code || e.name); ws.terminate(); return; }
       ws.inFlight.delete(it.deliveryId);
       flushPending(ws);
@@ -790,7 +857,7 @@ wss.on('connection', (ws, req) => {
       }
       case 'delivery-ack': {
         if (!ws.durableAck || !str(m.deliveryId, 128) || !ws.inFlight.has(m.deliveryId)) return;
-        removePending(qkey(ws.id, ws.dev), (it) => it.deliveryId === m.deliveryId && QUEUE_TYPES.has(it.out.type), true);
+        pendingAck(qkey(ws.id,ws.dev),m.deliveryId);
         ws.inFlight.delete(m.deliveryId);
         flushPending(ws);
         return;
@@ -894,7 +961,7 @@ wss.on('connection', (ws, req) => {
         if (rec.devices.length <= 1) { send(ws, { type: 'error', code: 'last-device' }); return; }
         rec.devices = rec.devices.filter((x) => x !== d);
         saveUsers();
-        removePending(qkey(ws.id, d.h), () => true);
+        pendingRemoveDevice(qkey(ws.id,d.h));
         const target = online.get(ws.id) && online.get(ws.id).get(d.h);
         if (target) {
           send(target, { type: 'revoked' });
@@ -1046,7 +1113,9 @@ wss.on('connection', (ws, req) => {
                 (m.type==='sync'&&!self) || targets.some(d=>d.chunkedFiles!==true)) {
               undelivered(ws,m,to,'recipient-update-required'); return;
             }
-            const manifest=largeFiles.manifest(ws.id,to,m.id);
+            let manifest;
+            try{manifest=largeFiles.retainManifest(ws.id,to,m.id);}
+            catch(e){console.error('large attachment renew:',e.code||e.name);undelivered(ws,m,to,'storage');return;}
             if(!manifest){undelivered(ws,m,to,'file-incomplete');return;}
             for(const k of Object.keys(out)) if(!['type','from','fromDevice','to','id','ts'].includes(k)) delete out[k];
             out.enc=manifest; out.largeFile=true;
@@ -1094,7 +1163,7 @@ wss.on('connection', (ws, req) => {
           const w = live.get(d.h), key = qkey(to, d.h);
           if (m.type === 'call-end' || m.type === 'call-taken' || m.type === 'call-reject') {
             const from = m.type === 'call-taken' && self && idOf(m.peer) ? idOf(m.peer) : ws.id;
-            removePending(key, (it) => it.out.type === 'call-offer' && it.out.from === from
+            pendingRemoveCalls(key, (it) => it.out.type === 'call-offer' && it.out.from === from
               && (!m.cid || it.out.cid === m.cid) && (!m.gid || it.out.gid === m.gid));
           }
           if (w && send(w, out)) delivered++;
@@ -1126,7 +1195,8 @@ wss.on('connection', (ws, req) => {
         devs.delete(ws.dev);
         if (!devs.size) online.delete(ws.id);
         const dev=users[ws.id]?.devices.find(x=>x.h===ws.dev);
-        if ((pending[qkey(ws.id,ws.dev)]||[]).some(it=>it.out.type==='msg')) schedulePendingWake(ws.id,dev,1000);
+        try{if (pendingLatestMessage(qkey(ws.id,ws.dev))) schedulePendingWake(ws.id,dev,1000);}
+        catch(e){console.error('pending wake read:',e.code||e.name);}
         // Explicit logout, privacy changes and device revocation must
         // not make a device appear online. A replacement socket is already
         // excluded above by the identity check.

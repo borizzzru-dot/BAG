@@ -59,6 +59,10 @@ try{
   now+=PARTIAL_TTL+1;store.prune();
   assert.equal(store.get('other_sender','other_receiver','partial',0).error,'expired-or-unavailable');
   assert(store.manifest(from,to,id));
+  now+=TTL-PARTIAL_TTL-2;
+  assert.equal(store.retainManifest(from,to,id),manifest,'fresh queue lease renews an existing completed transfer');
+  now+=PARTIAL_TTL+2;store.prune();
+  assert.equal(store.manifest(from,to,id),manifest,'old expiry does not strand newly queued manifest');
   now+=TTL;store.prune();
   assert.equal(store.manifest(from,to,id),null);
   console.log('OK: 100 MiB cap; encrypted fixed chunks; bounded per-account storage; restart/resume and uncommitted-tail recovery; full SHA-256; recipient key isolation; expiry');

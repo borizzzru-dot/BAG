@@ -57,7 +57,7 @@ async function main() {
   await b.leave();
   a.j(one.packet);
   await a.next(is('accepted',{id:'large1'}));
-  let disk=JSON.parse(fs.readFileSync(pending,'utf8'));
+  let disk=require('./pending-queue').readQueueSnapshot(pending);
   const queued=Object.values(disk).flat().find(i=>i.out.id==='large1');
   assert(queued.out.fileDeferred);assert.equal(queued.out.enc,one.packet.deferredEnc);
   assert(!JSON.stringify(disk).includes(one.packet.enc),'full bytes must not be in recipient queue');
@@ -104,7 +104,12 @@ async function main() {
   assert.equal(converted.enc,dow.packet.enc);assert(!converted.fileDeferred);ack(b,converted);
   await b.leave();b=await client(port,'receiver_defer',true);
   // Expired ciphertext is never returned, even if the message remains in chat.
-  const expired=new Date(Date.now()-8*24*3600*1000);fs.utimesSync(blob,expired,expired);
+  const thirteenDays=new Date(Date.now()-13*24*3600*1000);fs.utimesSync(blob,thirteenDays,thirteenDays);
+  const still=await get(b,'sender_defer','large1','13days');assert.equal(still.enc,one.packet.enc);
+  // A retry from the same authenticated sender renews the immutable body.
+  a.j(one.packet);await a.next(is('accepted',{id:'large1'}));
+  assert(Date.now()-fs.statSync(blob).mtimeMs<10000);
+  const expired=new Date(Date.now()-15*24*3600*1000);fs.utimesSync(blob,expired,expired);
   const gone=await get(b,'sender_defer','large1','expired');assert.equal(gone.reason,'expired-or-unavailable');assert(!gone.enc);
   // Flood attempts stop at quota without evicting already accepted transfers.
   // Eight 5MiB uploads are ~75MiB ciphertext >64MiB party quota.
