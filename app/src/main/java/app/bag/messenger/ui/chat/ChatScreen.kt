@@ -90,7 +90,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import app.bag.messenger.data.BoundedImages
-import androidx.core.content.FileProvider
 import app.bag.messenger.data.Attachment
 import app.bag.messenger.data.forwarded
 import app.bag.messenger.data.fwdFrom
@@ -216,6 +215,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var remindMsg by remember { mutableStateOf<Message?>(null) }
     var attach by remember { mutableStateOf(false) }
     var mediaPicker by remember { mutableStateOf(false) }
+    var openedAttachmentId by remember(peerId) { mutableStateOf<String?>(null) }
     var recordVideo by remember(peerId) { mutableStateOf(false) }
     val garden = LocalGardenChat.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -403,6 +403,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     }
     androidx.activity.compose.BackHandler(enabled = selectionMode) { clearSelection() }
     LaunchedEffect(activeCall != null, activeGroupCall != null) {
+        if (activeCall != null || activeGroupCall != null) openedAttachmentId = null
         if (recMode != null && (activeCall != null || activeGroupCall != null)) {
             if (vctl != null) cancelRoundVideo() else finishVoice(true)
             actions.toast("Запись отменена: начался звонок")
@@ -883,7 +884,17 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                     selectedIds = selectedIds + m.id
                                 }
                             },
-                            onToggleSelection = { selectedIds = toggleSelectedMessage(selectedIds, m.id) })
+                            onToggleSelection = { selectedIds = toggleSelectedMessage(selectedIds, m.id) },
+                            onOpenAttachment = {
+                                if (!selectionMode && recMode == null && activeCall == null && activeGroupCall == null) {
+                                    val a = m.att
+                                    if (a == null || repo.attachments.fileOf(a) == null) actions.toast("Файл недоступен")
+                                    else {
+                                        keyboard?.hide(); focusManager.clearFocus()
+                                        openedAttachmentId = m.id
+                                    }
+                                }
+                            })
                     }
                 }
             }
@@ -1020,6 +1031,14 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         if (c == "clear") ConfirmDialog("Очистить переписку?", "Все сообщения будут удалены с этого устройства.", "Очистить", { repo.clearChat(peerId) }, { confirm = null })
         else ConfirmDialog("Удалить чат?", "Чат и переписка будут удалены с этого устройства.", "Удалить", { repo.deleteChat(peerId); onBack() }, { confirm = null })
     }
+
+    // One viewer per chat, not per lazy-list bubble. It stays stable if a new
+    // message arrives/scrolls underneath and dismisses if the selected message is removed.
+    openedAttachmentId?.let { id ->
+        val a = msgs.firstOrNull { it.id == id }?.att
+        if (a == null) LaunchedEffect(id) { openedAttachmentId = null }
+        else AttachmentViewer(a, repo.attachments.fileOf(a), { openedAttachmentId = null }, actions.toast)
+    }
 }
 
 private fun contactIdOf(m: Message): String? {
@@ -1086,19 +1105,8 @@ private fun sizeText(b: Long): String = when {
     else -> "$b Б"
 }
 
-private fun openAttachment(ctx: android.content.Context, a: Attachment, toast: (String) -> Unit) {
-    val f = a.path?.let { java.io.File(it) }?.takeIf { it.exists() }
-    if (f == null) { toast("Файл недоступен"); return }
-    runCatching {
-        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
-        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, a.mime.ifBlank { "*/*" }).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        ctx.startActivity(Intent.createChooser(i, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        AttachmentHistory.markOpened(ctx, a.path)
-    }.onFailure { toast("Нет приложения для открытия файла") }
-}
-
 @Composable
-private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit, onLong: () -> Unit = {}) {
+private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit, onOpen: () -> Unit, onLong: () -> Unit = {}) {
     val ctx = LocalContext.current
     val actions = LocalActions.current
     val repo = LocalRepo.current
@@ -1110,13 +1118,13 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
             }
             val photo = bmp
             if (photo != null) Image(
-                photo, "Фото", Modifier.width(240.dp).heightIn(max = 320.dp).clip(RoundedCornerShape(12.dp)).clickable { openAttachment(ctx, a, actions.toast) },
+                photo, "Фото", Modifier.width(240.dp).heightIn(max = 320.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onOpen),
                 contentScale = ContentScale.Crop,
             ) else Text("Фото недоступно", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         "file", "music" -> if (a.kind == "file" && (a.mime.equals("image/gif", true) || (a.mime.equals("image/png", true) && a.name.startsWith("bag-sticker_")))) {
-            InlineBagMedia(a) { openAttachment(ctx, a, actions.toast) }
-        } else Row(Modifier.clickable { openAttachment(ctx, a, actions.toast) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            InlineBagMedia(a, onOpen)
+        } else Row(Modifier.clickable(onClick = onOpen).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
                 Icon(if (a.kind == "music") Icons.Outlined.MusicNote else if (isVideoMime(a.mime)) Icons.Default.Videocam else Icons.Outlined.Description, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onPrimary)
             }
@@ -1223,7 +1231,7 @@ private fun Bubble(
     myId: String = "", onReact: (String) -> Unit = {}, onEdit: () -> Unit = {}, onDeleteAll: () -> Unit = {},
     pinned: Boolean = false, onPin: () -> Unit = {}, onForward: () -> Unit = {}, onRemind: () -> Unit = {},
     selectionEnabled: Boolean = true, selectionMode: Boolean = false, selectedMessage: Boolean = false,
-    onSelect: () -> Unit = {}, onToggleSelection: () -> Unit = {},
+    onSelect: () -> Unit = {}, onToggleSelection: () -> Unit = {}, onOpenAttachment: () -> Unit = {},
 ) {
     val clip = LocalClipboardManager.current
     val density = LocalDensity.current
@@ -1309,7 +1317,7 @@ private fun Bubble(
                         Text(it, Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onLong = { if (selectionEnabled) onSelect() }) }
+                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onOpen = onOpenAttachment, onLong = { if (selectionEnabled) onSelect() }) }
                 if (m.text.isNotBlank()) {
                     val st = MaterialTheme.typography.bodyLarge
                     val emojiCount = remember(m.text, m.att) { if (m.att == null) animatedEmojiCount(m.text) else 0 }
