@@ -42,6 +42,7 @@ test('Windows downloaded executable has Internet zone and fails closed after mar
  const a=selectRelease([rel('0.6.0')]),dest=join(dir,a.name);
  await downloadVerified({fetch:async()=>new Response(bytes),asset:a,dest,markInternet:true});
  assert(await hasInternetMark(dest,a.download));assert(await verifyLocal(dest,a));
+ const caseAlias=join(dir,a.name.toUpperCase());assert(await verifyLocal(caseAlias,a));
  writeFileSync(dest+':Zone.Identifier','[ZoneTransfer]\r\nZoneId=0\r\n');await assert.rejects(verifyLocal(dest,a));
  }finally{rmSync(dir,{recursive:true,force:true});}
 });

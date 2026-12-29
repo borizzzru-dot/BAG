@@ -93,7 +93,12 @@ async function hasInternetMark(file,url){
 }
 async function verifyLocal(file,asset,{markInternet=true}={}){
   const stat=await fs.promises.lstat(file);
-  if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==asset.size||await fs.promises.realpath(file)!==file)throw Error('update file changed');
+  if(!stat.isFile()||stat.isSymbolicLink())throw Error('update file type changed');
+  if(stat.size!==asset.size)throw Error('update file size changed');
+  // Windows realpath can normalize drive/directory case. Comparing
+  // Win32 paths through path.relative is case-insensitive without accepting
+  // another directory, a junction target, or a different executable.
+  if(path.relative(path.toNamespacedPath(path.resolve(file)),path.toNamespacedPath(await fs.promises.realpath(file)))!=='')throw Error('update file path changed');
   if(markInternet&&!await hasInternetMark(file,asset.download))throw Error('Windows security zone unavailable');
   const h=crypto.createHash('sha256');let size=0;
   for await(const b of fs.createReadStream(file)){size+=b.length;if(size>asset.size)throw Error('update file changed');h.update(b);}
