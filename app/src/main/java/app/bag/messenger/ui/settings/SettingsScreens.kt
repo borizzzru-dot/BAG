@@ -86,6 +86,9 @@ import app.bag.messenger.ui.theme.Palettes
 import app.bag.messenger.ui.theme.LocalGlass
 import app.bag.messenger.ui.theme.GlassTopAppBar
 import app.bag.messenger.ui.theme.glassPanel
+import app.bag.messenger.ui.theme.glassShape
+import app.bag.messenger.ui.theme.glassWindowHeight
+import app.bag.messenger.ui.theme.glassSpacing
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
@@ -441,8 +444,8 @@ private fun LanguageSection() {
 @Composable
 internal fun SettingsTile(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val glass = LocalGlass.current != null
-    val shape = RoundedCornerShape(22.dp)
-    Surface(modifier = modifier.fillMaxWidth().glassPanel(shape, liveBackdrop = false), shape = shape,
+    val shape = glassShape(RoundedCornerShape(22.dp))
+    Surface(modifier = modifier.fillMaxWidth().glassPanel(shape, liveBackdrop = false, shapeAdjusted = true), shape = shape,
         color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp, shadowElevation = 0.dp, content = content)
@@ -454,9 +457,9 @@ internal fun Header(t: String) = Text(t, Modifier.padding(16.dp, 20.dp, 16.dp, 8
 @Composable
 internal fun SwitchRow(title: String, subtitle: String, v: Boolean, onChange: (Boolean) -> Unit) {
     SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 62.dp)
+        Row(Modifier.fillMaxWidth().heightIn(min = glassWindowHeight(62.dp))
             .toggleable(value = v, role = Role.Switch, onValueChange = onChange)
-            .padding(horizontal = 15.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            .padding(horizontal = 15.dp, vertical = glassSpacing(10.dp)), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

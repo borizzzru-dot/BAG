@@ -193,6 +193,7 @@ data class Settings(
     /** Three user-selectable visual texture levels; hardware may fall back automatically. */
     val glassQuality: String = "realistic",
     val glassTouchGlow: Boolean = true,
+    val glassCustomization: GlassCustomization = GlassCustomization(),
 )
 
 data class AppState(
@@ -297,7 +298,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
         .put("vkb", settings.vidMaxKbps).put("vfc", settings.vidFacing).put("vdg", settings.vidDegrade).put("vad", settings.vidAdaptive)
         .put("vss", settings.vidShowSelf).put("vsc", settings.vidStartCam)
         .put("cae", settings.callAec).put("cns", settings.callNs).put("cag", settings.callAgc)
-        .put("chn", settings.callHwNs).put("cha", settings.callHwAec).put("cen", settings.callEnc).put("svw", settings.storyViews).put("sa", settings.storyAudience).put("gq", settings.glassQuality).put("gtg", settings.glassTouchGlow))
+        .put("chn", settings.callHwNs).put("cha", settings.callHwAec).put("cen", settings.callEnc).put("svw", settings.storyViews).put("sa", settings.storyAudience).put("gq", settings.glassQuality).put("gtg", settings.glassTouchGlow).put("gc", settings.glassCustomization.toJson()))
 }
 
 fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
@@ -355,6 +356,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         storyAudience = s?.optString("sa", "public")?.takeIf { it in setOf("public", "contacts") } ?: "public",
         glassQuality = s?.optString("gq", "realistic")?.takeIf { it in setOf("realistic", "natural", "soft") } ?: "realistic",
         glassTouchGlow = s?.optBoolean("gtg", true) ?: true,
+        glassCustomization = GlassCustomization.fromJson(s?.optJSONObject("gc")),
     )
     val msgs = o.optJSONObject("messages")?.let { mo ->
         mo.keys().asSequence().associateWith { chat ->

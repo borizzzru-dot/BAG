@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +35,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -41,6 +44,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import app.bag.messenger.data.GlassCustomization
 import com.kyant.backdrop.Backdrop
 
 /**
@@ -57,32 +63,68 @@ class GlassEnv(
     val lightOffset: State<Offset>? = null,
     val ambientViewport: State<GlassAmbientViewport?>? = null,
     val ambientView: View? = null,
+    val customization: GlassCustomization = GlassCustomization(),
+    val materialTint: Color? = null,
 )
 
 val LocalGlass = compositionLocalOf<GlassEnv?> { null }
+
+@Composable
+internal fun glassWindowHeight(base: Dp): Dp = LocalGlass.current?.let {
+    scaledGlassHeight(base.value, it.customization.scale).dp
+} ?: base
+
+@Composable
+internal fun glassSpacing(base: Dp): Dp = LocalGlass.current?.let {
+    (base.value * it.customization.scale.coerceIn(85,120) / 100f).dp
+} ?: base
+
+private data class ScaledGlassCorner(val source: CornerSize, val factor: Float) : CornerSize {
+    override fun toPx(shapeSize: Size, density: Density): Float =
+        (source.toPx(shapeSize, density) * factor).coerceIn(0f, shapeSize.minDimension * .5f)
+}
+
+internal fun customizedGlassShape(shape: Shape, corners: Int): Shape {
+    // Circle geometry is intentional for avatars and icon controls.
+    if (shape == CircleShape || shape !is CornerBasedShape || corners == 100) return shape
+    val factor = corners.coerceIn(60,150) / 100f
+    return shape.copy(
+        topStart = ScaledGlassCorner(shape.topStart, factor),
+        topEnd = ScaledGlassCorner(shape.topEnd, factor),
+        bottomEnd = ScaledGlassCorner(shape.bottomEnd, factor),
+        bottomStart = ScaledGlassCorner(shape.bottomStart, factor),
+    )
+}
+
+/** For a surrounding Surface, use this same shape for Surface clipping and the glass renderer. */
+@Composable
+internal fun glassShape(shape: Shape): Shape = LocalGlass.current?.let {
+    customizedGlassShape(shape, it.customization.corners)
+} ?: shape
 
 private fun GlassEnv.frost(tint: Color?, surface: GlassSurface): Color {
     val neutral = Color(if (dark) GlassDarkFrost else GlassLightFrost)
     // Accent colour influences the glass, but can never replace the contrast scrim.
     val mix = if (surface == GlassSurface.MESSAGE) 0.07f else 0.035f
-    val c = if (tint != null) lerp(neutral, tint.copy(alpha = 1f), mix) else neutral
+    val chosen = tint ?: materialTint
+    val c = if (chosen != null) lerp(neutral, chosen.copy(alpha = 1f), mix) else neutral
     return c.copy(alpha = profile.surfaceAlpha(dark, surface))
 }
 
 /** Directional but quiet, shape-conforming rim using the proven Compose border pipeline. */
 private fun GlassEnv.rim() = Brush.linearGradient(
-    0f to Color.White.copy(alpha = if (dark) .78f else .86f),
-    .24f to Color(0xFFE8F7FF).copy(alpha = if (dark) .35f else .42f),
-    .50f to Color(0xFFD3E5F5).copy(alpha = .10f),
-    .76f to Color(0xFFD8ECFF).copy(alpha = if (dark) .18f else .24f),
-    1f to Color(if (dark) 0xFF9EC5EC else 0xFF5481AB).copy(alpha = if (dark) .44f else .36f),
+    0f to Color.White.copy(alpha = (if (dark) .78f else .86f) * profile.highlightScale),
+    .24f to lerp(Color(0xFFE8F7FF), materialTint ?: Color(0xFFE8F7FF), .35f).copy(alpha = (if (dark) .35f else .42f) * profile.highlightScale),
+    .50f to Color(0xFFD3E5F5).copy(alpha = .10f * profile.highlightScale),
+    .76f to Color(0xFFD8ECFF).copy(alpha = (if (dark) .18f else .24f) * profile.highlightScale),
+    1f to lerp(Color(if (dark) 0xFF9EC5EC else 0xFF5481AB), materialTint ?: Color(if (dark) 0xFF9EC5EC else 0xFF5481AB), .5f).copy(alpha = (if (dark) .44f else .36f) * profile.highlightScale),
 )
 
 private fun GlassEnv.innerSheen() = Brush.linearGradient(
-    0f to Color.White.copy(alpha = if (dark) .16f else .30f),
+    0f to Color.White.copy(alpha = (if (dark) .16f else .30f) * profile.highlightScale),
     .45f to Color.Transparent,
     .70f to Color.Transparent,
-    1f to Color(0xFFB9E7FF).copy(alpha = if (dark) .14f else .24f),
+    1f to lerp(Color(0xFFB9E7FF), materialTint ?: Color(0xFFB9E7FF), .4f).copy(alpha = (if (dark) .14f else .24f) * profile.highlightScale),
 )
 
 /**
@@ -101,8 +143,8 @@ private fun Modifier.glassFinish(
         val near = size.minDimension.coerceAtLeast(1f)
         val specular = Brush.radialGradient(
             colors = listOf(
-                Color.White.copy(alpha = if (env.dark) 0.025f else 0.18f),
-                Color.White.copy(alpha = if (env.dark) 0.012f else 0.08f),
+                Color.White.copy(alpha = (if (env.dark) 0.025f else 0.18f) * env.profile.highlightScale),
+                Color.White.copy(alpha = (if (env.dark) 0.012f else 0.08f) * env.profile.highlightScale),
                 Color.Transparent,
             ),
             center = Offset(size.width * 0.10f, -size.height * 0.12f),
@@ -110,7 +152,7 @@ private fun Modifier.glassFinish(
         )
         val colored = Brush.radialGradient(
             colors = listOf(
-                lerp(env.accent, Color(0xFFB8E7FE), 0.35f).copy(alpha = if (env.dark) 0.025f else 0.055f),
+                lerp(env.accent, Color(0xFFB8E7FE), 0.35f).copy(alpha = (if (env.dark) 0.025f else 0.055f) * env.profile.highlightScale),
                 Color.Transparent,
             ),
             center = Offset(size.width * 0.94f, size.height * 1.02f),
@@ -158,7 +200,7 @@ private fun Modifier.glassTouch(env: GlassEnv, enabled: Boolean, renderer: Modif
             val glow = lerp(env.accent, Color.White, if (env.dark) 0.28f else 0.5f)
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(glow.copy(alpha = if (env.dark) 0.06f else 0.08f), Color.Transparent),
+                    listOf(glow.copy(alpha = (if (env.dark) 0.06f else 0.08f) * env.profile.highlightScale), Color.Transparent),
                     center = point, radius = radius,
                 ),
                 radius = radius, center = point,
@@ -178,16 +220,18 @@ fun Modifier.glassPanel(
     tint: Color? = null,
     touchGlow: Boolean = true,
     opticalBackdrop: Boolean = true,
+    shapeAdjusted: Boolean = false,
 ): Modifier {
     val env = LocalGlass.current ?: return this
     val p = env.profile
     val sameWindow = env.ambientView == null || LocalView.current.rootView === env.ambientView.rootView
+    val resolved = if (shapeAdjusted) shape else customizedGlassShape(shape, env.customization.corners)
     val optical = opticalBackdrop && sameWindow && env.ambientViewport != null &&
-        p.mode != GlassRenderMode.FROSTED && shape is CornerBasedShape
-    val base = Modifier.clip(shape)
-    val refracted = if (optical && shape is CornerBasedShape) base.opticalAmbientLens(env, shape, chrome = liveBackdrop)
+        p.mode != GlassRenderMode.FROSTED && resolved is CornerBasedShape
+    val base = Modifier.clip(resolved)
+    val refracted = if (optical && resolved is CornerBasedShape) base.opticalAmbientLens(env, resolved, chrome = liveBackdrop)
         else base
-    val renderer = refracted.glassFinish(env, shape, tint, surface = if (liveBackdrop) GlassSurface.CHROME else GlassSurface.CARD)
+    val renderer = refracted.glassFinish(env, resolved, tint, surface = if (liveBackdrop) GlassSurface.CHROME else GlassSurface.CARD)
     return this.glassTouch(env, enabled = touchGlow, renderer = renderer)
 }
 
@@ -196,7 +240,8 @@ fun Modifier.glassPanel(
 fun Modifier.glassBubble(shape: Shape, tint: Color, mine: Boolean, fallback: Color): Modifier {
     val env = LocalGlass.current ?: return this.background(fallback, shape)
     val accent = if (mine) (if (tint == GlassAccent) env.accent else tint) else null
-    val renderer = Modifier.clip(shape).glassFinish(env, shape, accent, surface = GlassSurface.MESSAGE)
+    val resolved = customizedGlassShape(shape, env.customization.corners)
+    val renderer = Modifier.clip(resolved).glassFinish(env, resolved, accent, surface = GlassSurface.MESSAGE)
     return this.glassTouch(env, enabled = true, renderer = renderer)
 }
 
@@ -216,7 +261,7 @@ fun GlassTopAppBar(
         val glass = LocalGlass.current != null
         val row: @Composable () -> Unit = {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 2.dp),
+                Modifier.fillMaxWidth().heightIn(min = glassWindowHeight(48.dp)).padding(horizontal = 4.dp, vertical = glassSpacing(2.dp)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 navigationIcon()
@@ -243,6 +288,7 @@ fun GlassTopAppBar(
         TopAppBar(
             title = title, navigationIcon = navigationIcon, actions = actions,
             windowInsets = WindowInsets(0, 0, 0, 0),
+            expandedHeight = glassWindowHeight(64.dp),
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent,
                 navigationIconContentColor = MaterialTheme.colorScheme.onSurface,

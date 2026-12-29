@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -83,6 +84,9 @@ import app.bag.messenger.call.remoteVideoContent
 import app.bag.messenger.call.shouldMirrorPreview
 import app.bag.messenger.ui.theme.LocalGlass
 import app.bag.messenger.ui.theme.glassPanel
+import app.bag.messenger.ui.theme.glassShape
+import app.bag.messenger.ui.theme.glassWindowHeight
+import app.bag.messenger.ui.theme.glassSpacing
 import app.bag.messenger.ui.call.CallScreen
 import app.bag.messenger.ui.call.GroupCallScreen
 import app.bag.messenger.call.GPhase
@@ -283,16 +287,16 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
     // overshoot a neighbor, and the measured height is available to Scaffold.
     val glassEnv = LocalGlass.current
     val glass = glassEnv != null
-    val shape = RoundedCornerShape(30.dp)
+    val shape = glassShape(RoundedCornerShape(30.dp))
     val fontScale = LocalDensity.current.fontScale
     Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
         Surface(
-            Modifier.fillMaxWidth().glassPanel(shape), shape = shape,
+            Modifier.fillMaxWidth().glassPanel(shape, shapeAdjusted = true), shape = shape,
             color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 0.dp, shadowElevation = if (glass) 0.dp else 4.dp,
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(5.dp),
+                Modifier.fillMaxWidth().padding(glassSpacing(5.dp)),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 tabs.forEach { t ->
@@ -306,9 +310,9 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                         if (sel && !glass) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                         label = "tabForeground",
                     )
-                    val tile = RoundedCornerShape(24.dp)
+                    val tile = glassShape(RoundedCornerShape(24.dp))
                     Column(
-                        Modifier.weight(1f).height((60f + 20f * (fontScale - 1f).coerceAtLeast(0f)).dp)
+                        Modifier.weight(1f).heightIn(min = glassWindowHeight(60.dp) + (20f * (fontScale - 1f).coerceAtLeast(0f)).dp)
                             .clip(tile).background(bg, tile)
                             .then(if (glass && sel) Modifier.border(1.dp, Brush.linearGradient(
                                 0f to Color.White.copy(alpha = .58f),

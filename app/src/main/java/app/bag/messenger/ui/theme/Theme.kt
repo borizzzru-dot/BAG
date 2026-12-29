@@ -3,6 +3,10 @@ package app.bag.messenger.ui.theme
 import android.os.Build
 import android.os.PowerManager
 import android.app.ActivityManager
+import android.app.UiModeManager
+import android.view.accessibility.AccessibilityManager
+import app.bag.messenger.data.GlassCustomization
+import androidx.compose.foundation.shape.CornerBasedShape
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -110,7 +114,7 @@ private fun seeded(primaryL: Long, primaryD: Long, containerL: Long, containerD:
 val GlassAccent = Color(0xFF4C8DFF)
 
 /** Contrast-aware accent adapts a custom colour to the glass's readable surface. */
-private fun glassAccent(dark: Boolean, override: Color?): Color {
+internal fun glassAccent(dark: Boolean, override: Color?): Color {
     // Conservative pressed-glass endpoints; even customised accent labels
     // should remain readable over the brightest/darkest glass surfaces.
     val reference = if (dark) Color(0xFF606877) else Color(0xFFA7B1BD)
@@ -378,21 +382,70 @@ fun resolveTheme(s: app.bag.messenger.data.Settings, systemDark: Boolean, night:
 }
 
 @Composable
+private fun rememberSystemGlassContrast(active: Boolean): Boolean {
+    val ctx = LocalContext.current
+    var high by remember(ctx, active) { mutableStateOf(false) }
+    DisposableEffect(ctx, active) {
+        if (!active) return@DisposableEffect onDispose {}
+        if (Build.VERSION.SDK_INT >= 34) {
+            val service = ctx.getSystemService(UiModeManager::class.java)
+            high = runCatching { (service?.contrast ?: 0f) >= .5f }.getOrDefault(false)
+            val listener = UiModeManager.ContrastChangeListener { high = it >= .5f }
+            runCatching { service?.addContrastChangeListener(ctx.mainExecutor, listener) }
+            onDispose { runCatching { service?.removeContrastChangeListener(listener) } }
+        } else onDispose {}
+    }
+    // API 36 exposes the outline/high-contrast text preference as a public listener.
+    if (Build.VERSION.SDK_INT >= 36) {
+        val accessibility = ctx.getSystemService(AccessibilityManager::class.java)
+        var outlined by remember(ctx, active) {
+            mutableStateOf(active && runCatching { accessibility?.isHighContrastTextEnabled == true }.getOrDefault(false))
+        }
+        DisposableEffect(accessibility, active) {
+            val listener = AccessibilityManager.HighContrastTextStateChangeListener { outlined = it }
+            if (active) runCatching { accessibility?.addHighContrastTextStateChangeListener(ctx.mainExecutor, listener) }
+            onDispose { if (active) runCatching { accessibility?.removeHighContrastTextStateChangeListener(listener) } }
+        }
+        return high || outlined
+    }
+    return high
+}
+
+@Composable
+internal fun rememberResolvedGlassProfile(
+    active: Boolean, quality: String, customization: GlassCustomization,
+): GlassProfile {
+    val ctx = LocalContext.current
+    val hardware = rememberGlassHardware(active)
+    val powerSave = rememberGlassPowerSave(active)
+    val lowRam = remember(ctx) {
+        runCatching { ctx.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true }.getOrDefault(false)
+    }
+    val systemContrast = rememberSystemGlassContrast(active)
+    return remember(quality, hardware, lowRam, powerSave, customization, systemContrast) {
+        resolveGlassProfile(quality, Build.VERSION.SDK_INT, hardware, lowRam, powerSave, customization, systemContrast)
+    }
+}
+
+@Composable
 fun BagTheme(
     dark: Boolean = isSystemInDarkTheme(), palette: String = "dynamic",
     accent: String = "theme", bubbleRadius: Int = 18,
     glassQuality: String = "realistic", glassTouchGlow: Boolean = true,
+    glassCustomization: GlassCustomization = GlassCustomization(),
     content: @Composable () -> Unit,
 ) {
     val ctx = LocalContext.current
     val skin = skinFor(palette)
     val accentColor = parseAccent(accent)
+    val custom = glassCustomization.normalized()
+    val glassTint = if (palette == "glass") parseAccent(custom.color) else null
     val base = when {
         skin != null -> skinScheme(skin, accentColor)
         else -> null
     }
     val scheme = base ?: when (palette) {
-        "glass" -> glassScheme(dark, accentColor)
+        "glass" -> glassScheme(dark, glassTint ?: accentColor)
         "bag" -> if (dark) Dark else Light
         "ocean" -> seeded(0xFF0A6CAA, 0xFF8CCBFF, 0xFFCDE5FF, 0xFF0B4F7C, 0xFFF8FBFF, 0xFF0B1319, 0xFFE0EAF3, 0xFF1D2A35, dark)
         "forest" -> seeded(0xFF2E7D32, 0xFF9AD79D, 0xFFD2EDD3, 0xFF245A28, 0xFFF8FCF7, 0xFF0D140D, 0xFFE0EBDF, 0xFF1F2B1F, dark)
@@ -410,32 +463,35 @@ fun BagTheme(
     else if (palette == "glass") ChatColors(scheme.surfaceVariant, scheme.primaryContainer, dark, bubbleRadius.dp)
     else ChatColors(scheme.surfaceVariant, if (accentColor != null) accentColor.copy(alpha = if (dark) 0.36f else 0.22f).compositeOver(scheme.background) else scheme.primaryContainer, dark, bubbleRadius.dp)
     val glass = palette == "glass"
-    val hardware = rememberGlassHardware(glass)
-    val powerSave = rememberGlassPowerSave(glass)
-    val lowRam = remember(ctx) {
-        runCatching { ctx.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true }.getOrDefault(false)
-    }
-    val profile = remember(glassQuality, hardware, lowRam, powerSave) {
-        resolveGlassProfile(glassQuality, Build.VERSION.SDK_INT, hardware, lowRam, powerSave)
-    }
+    val profile = rememberResolvedGlassProfile(glass, glassQuality, custom)
     // All modes share the exact same bounded bitmap wallpaper. Realistic
     // and Natural sample its rounded optical displacement directly; no
     // per-row GPU RenderEffect, shader program, or recursive capture.
     val viewport = remember(glass) { mutableStateOf<GlassAmbientViewport?>(null) }
     val ambientView = LocalView.current
     val light = rememberGlassLight(glass && profile.mode == GlassRenderMode.REFRACTION)
-    val env = if (glass) remember(dark, profile, glassTouchGlow, scheme.primary, light, viewport, ambientView) {
+    val env = if (glass) remember(dark, profile, glassTouchGlow, scheme.primary, light, viewport, ambientView, custom, glassTint) {
         GlassEnv(dark, profile, glassTouchGlow, scheme.primary, lightOffset = light,
-            ambientViewport = viewport, ambientView = ambientView)
+            ambientViewport = viewport, ambientView = ambientView, customization = custom, materialTint = glassTint)
     } else null
-    MaterialTheme(colorScheme = scheme, shapes = BagShapes) {
+    val shapes = remember(glass, custom.corners) {
+        if (!glass) BagShapes else Shapes(
+            extraSmall = customizedGlassShape(BagShapes.extraSmall, custom.corners) as CornerBasedShape,
+            small = customizedGlassShape(BagShapes.small, custom.corners) as CornerBasedShape,
+            medium = customizedGlassShape(BagShapes.medium, custom.corners) as CornerBasedShape,
+            large = customizedGlassShape(BagShapes.large, custom.corners) as CornerBasedShape,
+            extraLarge = customizedGlassShape(BagShapes.extraLarge, custom.corners) as CornerBasedShape,
+        )
+    }
+    val ambientAccent = glassTint ?: scheme.primary
+    MaterialTheme(colorScheme = scheme, shapes = shapes) {
         CompositionLocalProvider(LocalChatColors provides chat, LocalGardenChat provides (palette == "garden" && !dark)) {
             // Keep content separate from the backdrop on every theme, preserving
             // navigation and screen state during a style/quality change.
             Box(Modifier.fillMaxSize()) {
                 if (glass) {
-                    Box(Modifier.fillMaxSize().glassAmbient(dark, scheme.primary)
-                        .opticalAmbientSource(viewport, dark, scheme.primary))
+                    Box(Modifier.fillMaxSize().glassAmbient(dark, ambientAccent)
+                        .opticalAmbientSource(viewport, dark, ambientAccent))
                 }
                 CompositionLocalProvider(LocalGlass provides env) { content() }
             }

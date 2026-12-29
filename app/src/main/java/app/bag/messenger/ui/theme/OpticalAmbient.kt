@@ -235,7 +235,7 @@ internal fun Modifier.opticalAmbientLens(
             val factor=if(chrome)1f else .72f
             val height=min(profile.lensHeightDp.dp.toPx()*factor,size.minDimension*.30f)
             val amount=min(profile.lensAmountDp.dp.toPx()*factor,size.minDimension*.46f)
-            val blur=if(profile.mode==GlassRenderMode.BLUR)profile.blurDp.dp.toPx() else if(profile.quality==GlassQuality.REALISTIC)0f else 4.dp.toPx()
+            val blur=profile.blurDp.dp.toPx()
             runCatching { warp(field,pos,size,radii,height,amount,blur) }.getOrNull()
         } else null
         onDrawBehind {
