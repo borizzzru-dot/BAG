@@ -564,6 +564,7 @@ internal fun GardenMediaSheet(
     recentGifs: List<Attachment>, draft: String, onDraftChange: (String) -> Unit, onSendDraft: () -> Unit,
     draftContext: String?, onDismiss: () -> Unit, onEmoji: (String) -> Unit,
     onArt: (String, Boolean) -> Unit, onGifFile: () -> Unit, onRecent: (Attachment) -> Unit,
+    onKlipy: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     var tab by remember { mutableStateOf("emoji") }
@@ -654,6 +655,9 @@ internal fun GardenMediaSheet(
                     }
                     if (tab == "gif") item(span = { GridItemSpan(maxLineSpan) }) {
                         PickerRow(Icons.Outlined.Gif, "Выбрать GIF на устройстве", "Анимированное изображение до 100 МБ при совместимых версиях", onGifFile)
+                    }
+                    if (tab == "gif" && onKlipy != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                        PickerRow(Icons.Outlined.Gif, "GIF из интернета — KLIPY", "Отдельный внешний каталог", onKlipy)
                     }
                     if (shown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                         Text("Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)

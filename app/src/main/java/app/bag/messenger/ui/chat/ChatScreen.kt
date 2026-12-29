@@ -219,6 +219,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var remindMsg by remember { mutableStateOf<Message?>(null) }
     var attach by remember { mutableStateOf(false) }
     var mediaPicker by remember { mutableStateOf(false) }
+    var klipyPicker by remember(peerId) { mutableStateOf(false) }
     var openedAttachmentId by remember(peerId) { mutableStateOf<String?>(null) }
     var recordVideo by remember(peerId) { mutableStateOf(false) }
     val garden = LocalGardenChat.current
@@ -990,7 +991,15 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             }
         },
         onGifFile = { mediaPicker = false; gifPicker.launch(arrayOf("image/gif")) }, onRecent = { sendRecent(it) },
+        onKlipy = { mediaPicker = false; klipyPicker = true },
     )
+    if (klipyPicker && !departed) KlipyGifPicker(onDismiss = { klipyPicker = false }, onSend = { ref ->
+        if (repo.myId != null && peerId !in repo.state.value.departedGroups) {
+            repo.sendMessage(peerId, ref.message(), reply?.text?.let(::locationDisplayText))
+            reply = null
+        }
+        klipyPicker = false
+    })
     if (groupInfo) GroupInfoSheet(peerId, { groupInfo = false }, onBack)
     gcPick?.let { v ->
         GroupCallPicker(chat?.members.orEmpty().filter { it != repo.myId }, v, { ids -> gcPick = null; actions.startGroupCall(ids, v) }, { gcPick = null })
@@ -1449,10 +1458,13 @@ private fun Bubble(
                     }
                 }
                 m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onOpen = onOpenAttachment, onDownload = onDownloadAttachment, onLong = { if (selectionEnabled) onSelect() }) }
+                val providerGif = remember(m.text, m.att) { if (m.att == null) KlipyReference.parse(m.text) else null }
                 if (location != null) {
                     Text("Геопозиция", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     if (m.att == null) LocationMapPreview(location, Modifier.width(240.dp), enabled = !selectionMode)
                     OpenLocationMapButton(location, enabled = !selectionMode)
+                } else if (providerGif != null) {
+                    KlipyChatCard(providerGif, enabled = !selectionMode)
                 } else if (m.text.isNotBlank()) {
                     val st = MaterialTheme.typography.bodyLarge
                     val emojiCount = remember(m.text, m.att) { if (m.att == null) animatedEmojiCount(m.text) else 0 }
