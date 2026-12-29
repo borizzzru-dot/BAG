@@ -56,4 +56,43 @@ class AttachmentPreviewTest {
             assertEquals("name\uFFFDtxt.exe", readTextAttachment(file)!!.content)
         } finally { file.delete() }
     }
+
+    @Test fun transferDecisionRespectsTwentyMiBAndExplicitDownload() {
+        val limit = 20L * 1024 * 1024
+        assertEquals(AttachmentOpenAction.VIEW, attachmentOpenAction(true, true, limit + 1))
+        assertEquals(AttachmentOpenAction.FETCH, attachmentOpenAction(false, true, limit))
+        assertEquals(AttachmentOpenAction.CONFIRM_DOWNLOAD, attachmentOpenAction(false, true, limit + 1))
+        assertEquals(AttachmentOpenAction.FETCH, attachmentOpenAction(false, true, limit + 1, explicitDownload = true))
+        assertEquals(AttachmentOpenAction.UNAVAILABLE, attachmentOpenAction(false, false, limit))
+        assertEquals(AttachmentOpenAction.UNAVAILABLE, attachmentOpenAction(false, true, -1))
+    }
+
+    @Test fun sniffedMediaOverridesIncorrectMimeButActiveFormatsStayBlocked() {
+        val gif = "GIF89a".toByteArray()
+        val png = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
+        val mp4 = byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray() + byteArrayOf(0, 0, 0, 0) + "mp42".toByteArray()
+        val avif = byteArrayOf(0, 0, 0, 24) + "ftypavif".toByteArray()
+        val webp = "RIFF0000WEBP".toByteArray()
+        assertEquals(AttachmentPresentation(AttachmentPreviewKind.IMAGE, "image/gif", false), attachmentPresentation("file", "abc.bin", "video/mp4", gif))
+        assertEquals(AttachmentPresentation(AttachmentPreviewKind.VIDEO, "video/mp4", false), attachmentPresentation("file", "unknown.png", "image/png", mp4))
+        assertEquals("image/avif", attachmentPresentation("file", "abc", "application/octet-stream", avif).mime)
+        assertEquals("image/webp", attachmentPresentation("file", "abc", "application/octet-stream", webp).mime)
+        assertEquals("video/quicktime", attachmentPresentation("file", "movie.mov", "").mime)
+        assertTrue(attachmentPresentation("file", "x.apk", "image/png", png).active)
+        assertTrue(attachmentPresentation("photo", "a.jpg", "image/jpeg", "MZmalware".toByteArray()).active)
+        assertTrue(attachmentPresentation("photo", "image.png", "image/png", "<svg/>".toByteArray()).active)
+    }
+
+    @Test fun exportNameIsPathSafeAndMatchesDetectedMediaType() {
+        val png = AttachmentPresentation(AttachmentPreviewKind.IMAGE, "image/png", false)
+        val video = AttachmentPresentation(AttachmentPreviewKind.VIDEO, "video/mp4", false)
+        assertEquals("holiday.png", safeAttachmentExportName("holiday.jpg", png))
+        assertEquals("clip.mp4", safeAttachmentExportName("clip.bin", video))
+        assertEquals("file.png", safeAttachmentExportName("...", png))
+        val escaped = safeAttachmentExportName("../dir/clip.bin", video)
+        assertFalse(escaped.contains('/'))
+        assertFalse(escaped.startsWith("."))
+        assertTrue(escaped.endsWith(".mp4"))
+        assertTrue(safeAttachmentExportName("a".repeat(300) + ".bin", video).length <= 82)
+    }
 }
