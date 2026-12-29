@@ -21,7 +21,7 @@ export class CallManager extends Emitter {
     this.s = null; // текущая сессия
     this.pc = null; this.mic = null; this.cam = null; this.screen = null; this.sysAudio = null; this.mix = null;
     this.pendingOffer = null; this.pendingIce = []; this.remoteSet = false;
-    this.timers = {}; this.sysSender = null; this.restartAttempts = 0; this.remote = new MediaStream(); this.ringtone = null;
+    this.completedCalls=new Map(); this.timers = {}; this.sysSender = null; this.restartAttempts = 0; this.remote = new MediaStream(); this.ringtone = null;
     client.on('call-signal', (m) => this.#onSignal(m).catch((e) => console.error('call signal', e)));
     client.on('call-undelivered', (m) => {
       const s = this.s; if (s && !s.incoming && s.phase === 'ringing' && m.to === s.peer && (!m.cid || m.cid===this.callScope?.cid)) this.#finish('Абонент не в сети', 'missed');
@@ -37,6 +37,12 @@ export class CallManager extends Emitter {
   #rejectOffer(m,reason) {
     this.c.sendCall({type:'call-reject',to:m.from,reason,
       ...(scopedCallId(m.cid)?{cid:m.cid}:{}),...(scopedDevice(m.fromDevice)?{toDevice:m.fromDevice}:{})});
+  }
+  #rememberCompleted() {
+    const cid=this.callScope?.cid;if(!cid)return;
+    const now=Date.now();this.completedCalls.set(cid,now);
+    for(const [id,t] of this.completedCalls)if(now-t>180000)this.completedCalls.delete(id);
+    while(this.completedCalls.size>256)this.completedCalls.delete(this.completedCalls.keys().next().value);
   }
   #drainPendingIce(pc) {
     const pending=this.pendingIce.splice(0);
@@ -92,6 +98,7 @@ export class CallManager extends Emitter {
       this.#sendSignal(o).then((ok) => { if (!ok && this.pc===pc && (this.iceQueue ||= []).length<256) this.iceQueue.push(o); });
     };
     pc.ontrack = (e) => {
+      if(this.pc!==pc)return;
       this.#xHook();
       const st = this.remote;
       if (!st.getTracks().includes(e.track)) st.addTrack(e.track);
@@ -149,6 +156,7 @@ export class CallManager extends Emitter {
       const offer = await pc.createOffer({ iceRestart: true });
       if(this.pc!==pc || pc.signalingState!=='stable') return;
       await pc.setLocalDescription(offer);
+      if(this.pc!==pc||this.s?.peer!==s.peer)return;
       await this.#sendSignal({ type: 'call-sdp', to: s.peer, sdpType: 'offer', sdp: offer.sdp });
     } catch (e) { console.error('restartIce', e); } finally { if(this.pc===pc) this.making=false; }
   }
@@ -160,7 +168,7 @@ export class CallManager extends Emitter {
         const l = stats.get(r.localCandidateId), rm = stats.get(r.remoteCandidateId);
         route = (l?.candidateType === 'relay' || rm?.candidateType === 'relay') ? 'relay' : 'direct';
       } });
-      if (route) this.#set({ route });
+      if (route && this.pc===pc) this.#set({ route });
     } catch {}
   }
   async #renegotiate() {
@@ -169,10 +177,11 @@ export class CallManager extends Emitter {
     this.#xHook();
     this.making = true;
     try {
-      const offer = await pc.createOffer(); if (pc.signalingState !== 'stable') return;
+      const offer = await pc.createOffer(); if (this.pc!==pc || pc.signalingState !== 'stable') return;
       await pc.setLocalDescription(offer);
+      if(this.pc!==pc||this.s?.peer!==s.peer)return;
       await this.#sendSignal({ type: 'call-sdp', to: s.peer, sdpType: 'offer', sdp: pc.localDescription.sdp });
-    } finally { this.making = false; }
+    } finally { if(this.pc===pc)this.making = false; }
   }
 
   // ---------- публичное API ----------
@@ -441,18 +450,18 @@ export class CallManager extends Emitter {
       case 'call-taken': {
         if (from !== this.c.me) return;
         const s = this.s;
-        if (s && s.incoming && s.phase === 'ringing' && s.peer === m.peer && (!this.callScope?.strict ? !m.cid || m.cid===this.callScope?.cid : m.cid===this.callScope?.cid)) { clearTimeout(this.timers.ring); this.#ringStop(); this.pendingOffer = null; this.#reset(); this.s=null; this.emit('session', null); this.emit('taken'); }
+        if (s && s.incoming && s.phase === 'ringing' && s.peer === m.peer && (!this.callScope?.strict ? !m.cid || m.cid===this.callScope?.cid : m.cid===this.callScope?.cid)) { clearTimeout(this.timers.ring); this.#ringStop(); this.pendingOffer = null; this.#rememberCompleted(); this.#reset(); this.s=null; this.emit('session', null); this.emit('taken'); }
         return;
       }
       case 'call-offer': {
         const me = this.c.me; let glare = false;
-        if (!from || from===me || (m.cid&&!scopedCallId(m.cid)) || typeof m.sdp!=='string' || !m.sdp || m.sdp.length>262144) return;
+        if (!from || from===me || (m.cid&&(!scopedCallId(m.cid)||this.completedCalls.has(m.cid))) || typeof m.sdp!=='string' || !m.sdp || m.sdp.length>262144) return;
         const cur = this.s;
         if (cur && cur.peer===from && m.cid && m.cid===this.callScope?.cid) return;
         if (this.getPrefs().strangers === false && !this.c.state.contacts.some((x) => x.id === from)) { this.#rejectOffer(m,'nocontact'); this.emit('notice', 'Звонок от неизвестного отклонён (включён приём только от контактов)'); return; }
         if (cur && !cur.incoming && cur.peer === from && cur.phase === 'ringing') {
           if (me < from) return;                   // встречные вызовы: звонящим остаётся «меньший» id
-          clearTimeout(this.timers.ring); this.#ringStop(); this.#stopLocal(); this.#closePc(); this.s = null; glare = true;
+          clearTimeout(this.timers.ring); this.#ringStop(); this.#rememberCompleted(); this.#stopLocal(); this.#closePc(); this.s = null; glare = true;
         } else if (cur || this.groupBusy?.()) {
           if (this.c.devices.length <= 1) this.#rejectOffer(m,'busy');
           return;
@@ -470,13 +479,13 @@ export class CallManager extends Emitter {
         return;
       }
       case 'call-answer': {
-        const s = this.s; if (!s || from !== s.peer || s.incoming || s.phase!=='ringing' || !this.pc || !this.#match(m,true) || typeof m.sdp!=='string' || !m.sdp || m.sdp.length>262144) return;
+        const s = this.s, pc=this.pc; if (!s || from !== s.peer || s.incoming || s.phase!=='ringing' || !pc || typeof m.sdp!=='string' || !m.sdp || m.sdp.length>262144 || !this.#match(m,true)) return;
         clearTimeout(this.timers.ring); this.#ringback(false);
         this.#set({ phase: 'connecting' });
         this.timers.conn = setTimeout(() => { if (this.s && !this.s.startedAt) this.#finish('Не удалось установить соединение. Проверьте интернет у обоих', 'failed'); }, CONNECT_MS);
         if (this.xst) { if (m.xa) this.#xOn(); else if (this.xst.required) return this.#finish('Собеседник не поддерживает шифрование кадров (режим «Обязательно»)', 'failed'); else { this.xst = null; this.#log('Собеседник без шифрования кадров'); } }
-        try { await this.pc.setRemoteDescription({ type: 'answer', sdp: m.sdp }); this.remoteSet = true; await this.#drainPendingIce(this.pc); }
-        catch (e) { this.#finish('Ошибка соединения', 'failed'); }
+        try { await pc.setRemoteDescription({ type:'answer',sdp:m.sdp }); if(this.pc!==pc)return; this.remoteSet=true; await this.#drainPendingIce(pc); }
+        catch (e) { if(this.pc===pc)this.#finish('Ошибка соединения','failed'); }
         return;
       }
       case 'call-sdp': {
@@ -488,9 +497,11 @@ export class CallManager extends Emitter {
           const polite = this.c.me > from;
           if (collision && !polite) return;
           await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
+          if(this.pc!==pc)return;
           this.#xHook();
           // если собеседник включил камеру, а у нас её нет — просто принимаем (recvonly); свои дорожки не трогаем
-          const ans = await pc.createAnswer(); await pc.setLocalDescription(ans);
+          const ans = await pc.createAnswer(); if(this.pc!==pc)return; await pc.setLocalDescription(ans);
+          if(this.pc!==pc)return;
           await this.#sendSignal({ type: 'call-sdp', to: from, sdpType: 'answer', sdp: ans.sdp });
         } else if (pc.signalingState === 'have-local-offer') {
           await pc.setRemoteDescription({ type: 'answer', sdp: m.sdp });
@@ -528,7 +539,7 @@ export class CallManager extends Emitter {
   #finish(note, result) {
     const s = this.s; if (!s) return;
     const dur = s.startedAt ? Date.now() - s.startedAt : 0;
-    this.#ringStop(); this.#ringback(false); this.#reset(); this.#stopLocal(); this.#closePc();
+    this.#ringStop(); this.#ringback(false); this.#rememberCompleted(); this.#reset(); this.#stopLocal(); this.#closePc();
     this.pendingOffer = null; this.s = null;
     this.emit('session', null); this.emit('screen', null);
     this.emit('ended', note, result, s, dur);
