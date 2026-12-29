@@ -28,7 +28,13 @@ const textClick=(a,sel,text)=>a.ev(`[...document.querySelectorAll(${JSON.stringi
 test('Desktop actual media dock: shared composer, KLIPY consent, direct GIF send and receiver inert until consent',async()=>{
   const a=await app('gif_alice','Alice'),b=await app('gif_bob','Bob');
   await a.ev("(()=>{let s=document.querySelector('.search input');s.value='gif_bob';s.dispatchEvent(new Event('input'))})()");
-  await a.until("[...document.querySelectorAll('.chat-i .nm')].some(x=>x.textContent==='Bob')");await a.ev("[...document.querySelectorAll('.chat-i')].find(x=>x.querySelector('.nm')?.textContent==='Bob').click()");await a.until("!!document.querySelector('.composer textarea')");
+  // Fresh accounts have no local chat yet. The search input shows a
+  // distinct "Найти «gif_bob»" lookup row; clicking it authenticates the
+  // remote BAG ID, creates the contact and opens the conversation.
+  await a.until("!!document.querySelector('.chat-i[data-chat-focus=\"lookup:gif_bob\"]')");
+  await click(a,'.chat-i[data-chat-focus="lookup:gif_bob"]');
+  await a.until("__bag.openChat==='gif_bob'&&document.querySelector('.chat-h b')?.textContent==='Bob'&&!!document.querySelector('.composer textarea')");
+
   await click(a,'.composer button[aria-label="Эмодзи, GIF и стикеры"]');
   await a.until("!!document.querySelector('.bag-media-picker .art-tile')");
   await click(a,'.art-tile[aria-label="😀"]');await click(a,'.art-tile[aria-label="😃"]');
@@ -36,7 +42,9 @@ test('Desktop actual media dock: shared composer, KLIPY consent, direct GIF send
   assert.equal(await a.ev("document.querySelector('.composer').getBoundingClientRect().bottom<=document.querySelector('.bag-media-picker').getBoundingClientRect().top+1"),true);
   await click(a,'.composer button[title="Отправить"]');await a.until("!document.querySelector('.bag-media-picker')");
   await b.until("[...document.querySelectorAll('.chat-i .prev')].some(x=>x.textContent.includes('😀😃'))");
-  await click(b,'.chat-i');await b.until("[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent==='😀😃')");
+  await b.until("!!document.querySelector('.chat-i[data-chat-focus=\"gif_alice\"]')");
+  await click(b,'.chat-i[data-chat-focus="gif_alice"]');
+  await b.until("__bag.openChat==='gif_alice'&&[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent==='😀😃')");
   await click(a,'.composer button[aria-label="Эмодзи, GIF и стикеры"]');await textClick(a,'.art-tabs button','GIF');
   await a.until("document.querySelector('.klipy-body')?.textContent.includes('Перед подключением к KLIPY')");
   assert.equal(await a.ev('window.__gifKeyCalls'),0);
