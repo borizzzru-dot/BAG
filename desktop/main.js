@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, protocol, session, desktopCapturer, safeStorage, shell, dialog, nativeImage, net, nativeTheme, systemPreferences } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, protocol, session, desktopCapturer, safeStorage, shell, dialog, nativeImage, net, nativeTheme, systemPreferences, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -61,6 +61,35 @@ function registerProtocol() {
 }
 
 const camWins = new Map();
+let autoPipBounds = null, autoPipFit = 'contain', callCaptureActive = false;
+const autoPipEnabled = () => process.platform === 'win32' || (!app.isPackaged && process.argv.includes('--bag-pip-test'));
+const captureExcludeSupported = () => process.platform === 'win32' && Number(require('os').release().split('.')[2]) >= 19041;
+const mainHidden = () => !!win && !win.isDestroyed() && (win.isMinimized() || !win.isVisible());
+const callWindowState = () => ({ enabled: autoPipEnabled(), hidden: mainHidden(), exclude: captureExcludeSupported() });
+function closeAutomaticPip() { const w = camWins.get('bag-cam-auto'); if (w && !w.isDestroyed()) w.close(); }
+function pipArea(w) { return screen.getDisplayMatching(w.getBounds()).workArea; }
+function fitPipBounds(bounds, area) {
+  const width=Math.min(area.width,Math.max(220,bounds.width)),height=Math.min(area.height,Math.max(132,bounds.height));
+  return {x:Math.max(area.x,Math.min(area.x+area.width-width,bounds.x)),y:Math.max(area.y,Math.min(area.y+area.height-height,bounds.y)),width,height};
+}
+function positionPip(w, corner = 'br', size = null) {
+  const a=pipArea(w), b=w.getBounds(), width=size?.[0]||b.width,height=size?.[1]||b.height;
+  w.setBounds(fitPipBounds({x:corner.endsWith('l')?a.x+16:a.x+a.width-width-16,y:corner.startsWith('t')?a.y+16:a.y+a.height-height-16,width,height},a));
+}
+function protectedCameraWindow(w) {
+  if (!captureExcludeSupported()) return false;
+  try { w.setContentProtection(true);return w.isContentProtected(); } catch { return false; }
+}
+function automaticPipMenu(w) {
+  const fit = v => { autoPipFit=v;send('call-pip:fit',v); };
+  return Menu.buildFromTemplate([
+    {label:'Размер окна',submenu:[[260,164,'Маленькое'],[360,226,'Среднее'],[520,326,'Большое']].map(([width,height,label])=>({label,click:()=>{const b=w.getBounds();w.setBounds(fitPipBounds({...b,width,height},pipArea(w)));}}))},
+    {label:'Положение',submenu:[['tl','Слева сверху'],['tr','Справа сверху'],['bl','Слева снизу'],['br','Справа снизу']].map(([v,label])=>({label,click:()=>positionPip(w,v)}))},
+    {label:'Вписать целиком',type:'radio',checked:autoPipFit==='contain',click:()=>fit('contain')},
+    {label:'Заполнить окно',type:'radio',checked:autoPipFit==='cover',click:()=>fit('cover')},
+    {type:'separator'},{label:'Вернуться в BAG',click:showWin}
+  ]);
+}
 
 // Use Electron's real caption buttons rather than HTML button simulations.
 // This keeps Windows hit testing, system menus, Snap Layouts, DPI scaling,
@@ -122,22 +151,38 @@ function createWindow() {
   });
   win.on('focus', () => send('focus', true));
   win.on('blur', () => send('focus', false));
+  for(const name of ['minimize','hide','restore','show']) win.on(name,()=>{if(!mainHidden())closeAutomaticPip();send('call-window:state',callWindowState());});
   // отдельные окна камер: по умолчанию поверх всех окон, переключается из их меню (правая кнопка)
   win.webContents.on('did-create-window', (w, details) => {
     const name = details.frameName;
-    if (!/^bag-cam-(remote|local)$/.test(name)) return;
+    if (!/^bag-cam-(remote|local|auto)$/.test(name)) return;
     camWins.set(name, w);
-    w.setAlwaysOnTop(true, 'screen-saver');
-    w.on('closed', () => camWins.delete(name));
+    const protectedCapture = protectedCameraWindow(w);
+    if(callCaptureActive&&!protectedCapture){send('call-pip:protection',name,false);w.close();return;}
+    w.setAlwaysOnTop(true, name==='bag-cam-auto'?'floating':'screen-saver');
+    w.on('closed', () => {if(camWins.get(name)===w)camWins.delete(name);});
+    if(name==='bag-cam-auto'){
+      if(!mainHidden()){w.close();return;}
+      if(autoPipBounds)w.setBounds(fitPipBounds(autoPipBounds,screen.getDisplayMatching(autoPipBounds).workArea));else positionPip(w);
+      w.on('move',()=>{if(!w.isDestroyed())autoPipBounds=w.getBounds();});
+      w.on('resize',()=>{if(!w.isDestroyed())autoPipBounds=w.getBounds();});
+      w.webContents.on('context-menu',()=>{if(!w.isDestroyed())automaticPipMenu(w).popup({window:w});});
+      w.webContents.on('will-navigate',e=>e.preventDefault());
+      w.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+      w.showInactive();
+    }
+    send('call-pip:protection',name,protectedCapture);
   });
   win.webContents.setWindowOpenHandler(({ url, frameName }) => {
     // отдельные окна камер во время звонка
+    if(url==='about:blank'&&/^bag-cam-(remote|local|auto)$/.test(frameName)&&callCaptureActive&&!captureExcludeSupported())return {action:'deny'};
+    if(url==='about:blank'&&frameName==='bag-cam-auto'&&autoPipEnabled()&&mainHidden())return {action:'allow',overrideBrowserWindowOptions:{show:false,frame:false,alwaysOnTop:true,skipTaskbar:true,resizable:true,minimizable:false,maximizable:false,fullscreenable:false,backgroundColor:'#000000',autoHideMenuBar:true,width:360,height:226,minWidth:220,minHeight:132,title:'BAG — видео собеседника'}};
     if (url === 'about:blank' && /^bag-cam-(remote|local)$/.test(frameName)) return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, backgroundColor: '#000000', width: 520, height: 340, minWidth: 240, minHeight: 160, title: 'BAG — камера' } };
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://bag/')) { e.preventDefault(); if (/^https?:\/\//i.test(url)) shell.openExternal(url); } });
-  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
+  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();callCaptureActive=false;closeAutomaticPip();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
   win.on('session-end', () => mainLog('завершение сеанса Windows'));
 }
 function send(ch, ...a) { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); }
@@ -239,7 +284,7 @@ function setupIpc() {
   app.on('gpu-info-update',()=>send('appearance:changed',appearanceState()));
 
   ipcMain.handle('screens:list', async () => {
-    const list = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true });
+    const list = (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true })).filter(src => !['BAG — видео собеседника','BAG — камера собеседника','BAG — моя камера'].includes(src.name));
     return list.map((s) => ({ id: s.id, name: s.name, screen: s.id.startsWith('screen:'), thumb: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(), icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '' }));
   });
   ipcMain.handle('screens:choose', (e, id, audio) => {
@@ -264,6 +309,12 @@ function setupIpc() {
     tray?.setToolTip(count > 0 ? `BAG — непрочитанных: ${count}` : 'BAG');
   });
   ipcMain.on('show', showWin);
+  sensitive('call-pip:capture-state',active=>{callCaptureActive=active===true;if(callCaptureActive)for(const w of camWins.values())if(!w.isDestroyed()&&(!captureExcludeSupported()||!w.isContentProtected()))w.close();return true;});
+  sensitive('call-window:state',()=>callWindowState());
+  sensitive('call-window:minimize',()=>{if(win&&!win.isDestroyed())win.minimize();return true;});
+  sensitive('call-pip:move',(x,y)=>{const w=camWins.get('bag-cam-auto');if(!w||w.isDestroyed()||!mainHidden()||!Number.isFinite(x)||!Number.isFinite(y))return false;const b=w.getBounds();w.setBounds(fitPipBounds({...b,x:Math.round(x),y:Math.round(y)},screen.getDisplayNearestPoint({x:Math.round(x),y:Math.round(y)}).workArea));return true;});
+  sensitive('call-pip:fit',(v)=>{autoPipFit=v==='cover'?'cover':'contain';return true;});
+  sensitive('call-pip:state',()=>{const w=camWins.get('bag-cam-auto');return w&&!w.isDestroyed()?{open:true,visible:w.isVisible(),top:w.isAlwaysOnTop(),bounds:w.getBounds(),protected:!!w.isContentProtected?.(),focused:w.isFocused()}: {open:false};});
   ipcMain.on('pop:top', (_e, name, on) => { const w = camWins.get(String(name)); if (w && !w.isDestroyed()) w.setAlwaysOnTop(!!on, 'screen-saver'); });
   ipcMain.handle('prefs:get', () => ({ closeToTray: prefs.closeToTray, autostart: app.getLoginItemSettings().openAtLogin }));
   ipcMain.handle('prefs:set', (_e, p) => {
@@ -427,7 +478,7 @@ app.on('second-instance', showWin);
 app.on('will-quit',()=>{hashSessions?.clear();dataVault?.close();});
 let flushed = false;
 app.on('before-quit', (e) => {
-  quitting = true; if (!flushed) mainLog('выход: before-quit');
+  quitting = true; closeAutomaticPip(); if (!flushed) mainLog('выход: before-quit');
   // перед выходом даём окну дописать данные на диск (иначе обновление/выход могут оборвать запись)
   if (!flushed && win && !win.isDestroyed()) {
     e.preventDefault(); flushed = true;

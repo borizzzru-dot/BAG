@@ -322,7 +322,11 @@ export class CallManager extends Emitter {
 
   /** Показ экрана. opts: {id, audio}; качество и кадры берутся из настроек. */
   async startShare({ id, audio }) {
-    const s = this.s, pc = this.pc; if (!s || !pc || s.phase !== 'active' || s.sharing) return false;
+    const s = this.s, pc = this.pc; if (!s || !pc || s.phase !== 'active' || s.sharing || this.sharePreparing) return false;
+    const ticket={};this.sharePreparing=ticket;
+    try {
+    await this.prepareShareVisuals?.(ticket);
+    if(this.pc!==pc||!this.s)return false;
     const p = this.getPrefs(), native = this.env.native;
     const grant = await native?.chooseScreen(id, !!(audio && p.shareAudio !== false));
     const wantAudio = !!(audio && p.shareAudio !== false && grant?.audioAllowed !== false);
@@ -383,9 +387,16 @@ export class CallManager extends Emitter {
         this.#log('Показ экрана: звук компьютера передаётся отдельной дорожкой');
       } catch (e) { this.#disposeShareAudio(); at.stop(); at = null; this.#log('Показ экрана: не удалось передать звук — ' + e?.message); this.emit('notice', 'Не удалось передать звук компьютера'); }
     }
+    if(this.pc!==pc||this.screen!==stream||vt.readyState==='ended')return false;
     this.#set({ sharing: true, video: true, shareAudio: !!(at && this.sysAudio && this.sysSender?.track) });
     this.#tune(); this.emit('screen', stream);
     return true;
+    } finally {
+      if(this.sharePreparing===ticket){
+        if(this.pc===pc&&this.screen&&!this.s?.sharing){const failed=this.screen;this.screen=null;this.#disposeShareAudio();try{await this.sysSender?.replaceTrack(null);}catch{};try{await this.#videoSender()?.replaceTrack(this.cam||null);}catch{};failed.getTracks().forEach(t=>{t.onended=null;t.stop();});this.#sendSignal({type:'call-sdp',to:s.peer,share:false}).catch(()=>{});}
+        this.sharePreparing=null;this.emit('share-prepared',ticket);
+      }
+    }
   }
   async stopShare() {
     const s = this.s, pc = this.pc; if (!s || !s.sharing) return;
@@ -553,6 +564,7 @@ export class CallManager extends Emitter {
 
   // ---------- завершение ----------
   #stopLocal() {
+    this.sharePreparing=null;
     [this.mic, this.cam].forEach((t) => t?.stop()); this.mic = this.cam = null;
     this.#disposeShareAudio();
     this.screen?.getTracks().forEach((t) => { t.onended = null; t.stop(); }); this.screen = null;

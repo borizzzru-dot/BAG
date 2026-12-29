@@ -17,9 +17,9 @@ before(async () => {
 });
 after(() => { apps.forEach((a) => a.kill()); srv?.kill(); });
 
-async function newApp(n, name, id) {
+async function newApp(n, name, id, extra=[]) {
   const dir = mkdtempSync(join(tmpdir(), 'bagui-'));
-  const a = await launch(9300 + n + Math.floor(Math.random() * 50) * 10, dir);
+  const a = await launch(9300 + n + Math.floor(Math.random() * 50) * 10, dir, extra);
   a.dir = dir;
   apps.push(a);
   await a.until(`!!document.querySelector('.onb')`);
@@ -29,7 +29,7 @@ async function newApp(n, name, id) {
 }
 
 test('регистрация в интерфейсе, чат и обмен сообщениями между двумя окнами', async () => {
-  const a = await newApp(1, 'Алиса', 'ui_alice'), b = await newApp(2, 'Боб', 'ui_bob');
+  const a = await newApp(1, 'Алиса', 'ui_alice',['--bag-pip-test']), b = await newApp(2, 'Боб', 'ui_bob',['--bag-pip-test']);
   // Алиса ищет Боба по ID и пишет
   await a.ev(`(()=>{const s=document.querySelector('.search input');s.value='ui_bob';s.dispatchEvent(new Event('input'));})()`);
   await a.until(`!!document.querySelector('.chat-i')`);
@@ -59,6 +59,18 @@ test('видеозвонок между двумя окнами Electron: сое
   // у обоих пошёл поток видео
   await a.until(`(()=>{const v=document.querySelector('.call video.remote');return v&&v.srcObject&&v.videoWidth>0})()`, 20000);
   await b.until(`(()=>{const v=document.querySelector('.call video.remote');return v&&v.srcObject&&v.videoWidth>0})()`, 20000);
+  // Настоящее сворачивание BrowserWindow: видео собеседника переиспользуется без второй аудиодорожки.
+  await a.ev(`window.__callPc=__bag.calls.pc;window.__audioCount=document.querySelectorAll('audio').length;native.minimizeCallWindow()`);
+  await a.until(`native.callPipState().then(s=>s.open&&s.visible&&s.top)`,15000);
+  const pip=await a.ev(`native.callPipState()`);
+  assert.equal(pip.top,true);assert.ok(pip.bounds.width>=220&&pip.bounds.height>=132);
+  await a.until(`(()=>{const w=window.open('','bag-cam-auto');const v=w?.document.querySelector('video');return v?.videoWidth>0&&v.muted&&v.srcObject.getTracks().length===1&&v.srcObject.getVideoTracks()[0].id===__bag.calls.remote.getVideoTracks()[0].id&&!w.document.querySelector('button,audio')})()`,15000);
+  assert.equal(await a.ev(`__bag.calls.pc===__callPc&&document.querySelectorAll('audio').length===__audioCount`),true);
+  await a.ev(`native.moveCallPip(${pip.bounds.x-50},${pip.bounds.y-40})`);
+  await a.until(`native.callPipState().then(s=>s.open&&(s.bounds.x!==${pip.bounds.x}||s.bounds.y!==${pip.bounds.y}))`);
+  await a.ev(`native.show()`);
+  await a.until(`native.callPipState().then(s=>!s.open)`);
+  await a.until(`document.querySelector('.call video.remote').videoWidth>0&&__bag.calls.pc===__callPc`);
   // выключение микрофона
   await a.ev(`document.querySelector('.call .cbtn[title="Микрофон"]').click()`);
   await a.until(`document.querySelector('.call .cbtn[title="Микрофон"]').classList.contains('off')`);
@@ -81,8 +93,10 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.ev(`[...document.querySelectorAll('.dlg .btn.primary')].pop().click()`);
   await a.until(`/Вы показываете экран/.test(document.querySelector('.call .share-badge')?.textContent||'') && getComputedStyle(document.querySelector('.call .share-badge')).display!=='none'`, 20000);
   await b.until(`document.querySelector('.call.sharing-view')`, 15000);
+  assert.equal(await a.ev(`document.querySelector('.call video.remote').srcObject===null`),true,'кадр собеседника не должен попасть в захват своего экрана');
   await a.ev(`(document.querySelector('.call .cbtn[title="Ещё"]').click(), document.querySelector('.moremenu .mi[title="Остановить показ экрана"]').click())`);
   await b.until(`!document.querySelector('.call.sharing-view')`, 15000);
+  await a.until(`document.querySelector('.call video.remote').srcObject===__bag.calls.remote`);
   // Синтетический звук вместо недоступного Linux WASAPI: настоящий WebAudio, WebRTC, E2EE и интерфейс выбора экрана.
   await a.ev(`(()=>{const c=__bag.calls, env=c.env, oldNative=env.native, oldMedia=env.mediaDevices;
     window.__shareOriginal={oldNative,oldMedia};
