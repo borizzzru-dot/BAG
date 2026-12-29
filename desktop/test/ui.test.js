@@ -557,6 +557,8 @@ test('вёрстка: входящий звонок, панель звонка, 
   await b.until(`!!document.querySelector('.incoming')`, 15000);
   const bad = [];
   bad.push(...await layoutProblems(b, 'карточка входящего звонка', null));
+  // запас по ширине текста: на другом шрифте/масштабе Windows надписи шире — кнопки должны переноситься, а не вылезать
+  bad.push(...await layoutProblems(b, 'карточка входящего звонка (текст шире на 12%)', () => b.ev(`document.documentElement.style.letterSpacing='0.9px'`), () => b.ev(`document.documentElement.style.letterSpacing=''`), LAYOUT_SIZES.slice(0, 2)));
   // аватар и имя прижаты к левому краю карточки, а не к правому
   const left = await b.ev(`(()=>{const c=document.querySelector('.incoming').getBoundingClientRect();const av=document.querySelector('.incoming .row .avatar, .incoming .row img, .incoming .row > *').getBoundingClientRect();return av.left-c.left})()`);
   assert.ok(left < 40, 'аватар во входящем звонке смещён вправо: ' + left + 'px от края карточки');

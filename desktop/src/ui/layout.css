@@ -48,8 +48,8 @@
 
 /* Входящий звонок: аватар и имя слева, кнопки одинаковой ширины */
 .incoming .row.inc-h{justify-content:flex-start;margin-top:0;gap:12px;align-items:center}
-.incoming .row:not(.inc-h){gap:10px}
-.incoming .row:not(.inc-h) .btn{flex:1 1 0;min-width:0}
+.incoming .row:not(.inc-h){gap:10px;flex-wrap:wrap}
+.incoming .row:not(.inc-h) .btn{flex:1 1 auto;white-space:nowrap}
 /* Окно группы: участники ровно по краю содержимого */
 .dlg .chat-i.mrow{margin:0;padding:7px 0;border-radius:0}
 
@@ -62,4 +62,3 @@
 /* Выбор участников (группа, групповой звонок): строки по краю содержимого, понятные флажки */
 .dlg .chat-i{margin:2px 0;padding:7px 8px}
 .dlg .chat-i input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:var(--out2,#2f7df0);cursor:pointer}
-.incoming .row:not(.inc-h) .btn:last-child{flex:1.5 1 0;white-space:nowrap}
