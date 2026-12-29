@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('native', {
   prefsGet: () => ipcRenderer.invoke('prefs:get'),
   prefsSet: (p) => ipcRenderer.invoke('prefs:set', p),
   saveFile: (name, bytes) => ipcRenderer.invoke('file:save', name, bytes),
+  openSavedMedia: (name, bytes, mime) => ipcRenderer.invoke('file:save-open-media', name, bytes, mime),
   openFile: (opts) => ipcRenderer.invoke('file:open', opts),
   openExternal: (u) => ipcRenderer.send('open-external', u),
   sttReset: () => ipcRenderer.invoke('stt:reset'),

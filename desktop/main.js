@@ -174,6 +174,28 @@ function setupIpc() {
     if (r.canceled || !r.filePath) return false;
     await fs.promises.writeFile(r.filePath, Buffer.from(bytes)); return true;
   });
+  // Open only a verified passive media container from the trusted main frame,
+  // after a native Save dialog. No arbitrary path IPC or silent temp export.
+  ipcMain.handle('file:save-open-media', async (e, name, bytes, mime) => {
+    try {
+      if(!win||win.isDestroyed()||e.sender!==win.webContents||!e.senderFrame||e.senderFrame.routingId!==win.webContents.mainFrame.routingId||
+          e.senderFrame.processId!==win.webContents.mainFrame.processId||!e.senderFrame.url.startsWith('app://bag/ui/')) return {ok:false,error:'Недопустимый источник запроса'};
+      const policy=await import('./src/core/media-policy.js');
+      if(!(bytes instanceof ArrayBuffer)&&!ArrayBuffer.isView(bytes))return {ok:false,error:'Некорректный файл'};
+      const raw=Buffer.from(bytes instanceof ArrayBuffer?bytes:bytes.buffer,bytes.byteOffset||0,bytes.byteLength);
+      if(raw.length<=0||raw.length>policy.MEDIA_LIMIT)return {ok:false,error:'Недопустимый размер файла'};
+      const media=policy.sniffMedia(raw.subarray(0,4096),name,mime);
+      if(!media)return {ok:false,error:'Формат не разрешён для открытия в другой программе'};
+      const r=await dialog.showSaveDialog(win,{title:'Сохранить и открыть медиа',defaultPath:policy.safeMediaName(name,media),
+        filters:[{name:media.kind==='image'?'Изображение':'Видео',extensions:media.extensions}]});
+      if(r.canceled||!r.filePath)return {ok:false,canceled:true};
+      if(!policy.permitsMediaExtension(path.basename(r.filePath),media))return {ok:false,error:'Укажите безопасное расширение файла: '+media.extensions.join(', ')};
+      // The native dialog is the user's chosen destination, not a peer path.
+      await fs.promises.writeFile(r.filePath,raw);
+      const failure=await shell.openPath(r.filePath);
+      return failure?{ok:false,error:'Файл сохранён, но открыть его не удалось'}:{ok:true};
+    }catch{return {ok:false,error:'Не удалось сохранить и открыть файл'};}
+  });
   ipcMain.handle('file:open', async (_e, opts) => {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: opts?.filters });
     if (r.canceled || !r.filePaths[0]) return null;
