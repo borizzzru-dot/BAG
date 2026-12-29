@@ -592,7 +592,7 @@ internal fun GardenMediaSheet(
     recentGifs: List<Attachment>, draft: String, onDraftChange: (String) -> Unit, onSendDraft: () -> Unit,
     draftContext: String?, onDismiss: () -> Unit, onEmoji: (String) -> Unit,
     onArt: (String, Boolean) -> Unit, onGifFile: () -> Unit, onRecent: (Attachment) -> Unit,
-    onKlipy: (() -> Unit)? = null,
+    onKlipy: ((KlipyReference) -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val actions = LocalActions.current
@@ -604,6 +604,7 @@ internal fun GardenMediaSheet(
     var editor by remember { mutableStateOf<CustomArtKind?>(null) }
     var managed by remember { mutableStateOf<CustomBagArt?>(null) }
     var tab by remember { mutableStateOf("emoji") }
+    var gifOnline by remember { mutableStateOf(true) }
     var filter by remember(tab) { mutableStateOf(if (tab == "emoji") "Лица" else "Коллекция") }
     var query by remember(tab) { mutableStateOf("") }
     var emojiPulse by remember(tab, filter) { mutableStateOf<Pair<String, Int>?>(null) }
@@ -623,10 +624,21 @@ internal fun GardenMediaSheet(
         SheetHeading(heading, onDismiss) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val kind = CustomArtKind.fromTab(tab)
-                TextButton({ editor = kind }, Modifier.semantics { contentDescription = "Создать ${kind.title}" }) { Text("Создать") }
+                TextButton({ if (kind == CustomArtKind.GIF) gifOnline = false; editor = kind }, Modifier.semantics { contentDescription = "Создать ${kind.title}" }) { Text("Создать") }
                 if (tab == "emoji") TextButton(onDismiss) { Text("Готово") }
             }
         }
+        if (tab == "gif" && onKlipy != null) {
+            // The online catalog is the GIF tab's initial view. Local GIFs,
+            // creator and device picker stay a distinct source, never mixed.
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = gifOnline, onClick = { gifOnline = true }, label = { Text("KLIPY") })
+                FilterChip(selected = !gifOnline, onClick = { gifOnline = false }, label = { Text("На устройстве") })
+            }
+        }
+        if (tab == "gif" && gifOnline && onKlipy != null) {
+            KlipyGifPanel(Modifier.weight(1f), onSend = onKlipy)
+        } else {
         PickerSearch(query, { query = it }, if (tab == "emoji") "Поиск категории или эмодзи" else "Поиск по названию")
         val categories = listOf("Мои", "Недавние", "Избранное") + if (tab == "emoji") listOf("Живые эмодзи") + emojiGroups.keys.toList() else listOf("Коллекция") + bagArt.filter { it.gif == (tab == "gif") }.map { it.category }.filterNot { it == "Коллекция" }.distinct()
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -726,9 +738,6 @@ internal fun GardenMediaSheet(
                     if (tab == "gif") item(span = { GridItemSpan(maxLineSpan) }) {
                         PickerRow(Icons.Outlined.Gif, "Выбрать GIF на устройстве", "Анимированное изображение до 100 МБ при совместимых версиях", onGifFile)
                     }
-                    if (tab == "gif" && onKlipy != null) item(span = { GridItemSpan(maxLineSpan) }) {
-                        PickerRow(Icons.Outlined.Gif, "GIF из интернета — KLIPY", "Отдельный внешний каталог", onKlipy)
-                    }
                     if (filter == "Мои") item(span = { GridItemSpan(maxLineSpan) }) {
                         val kind = CustomArtKind.fromTab(tab)
                         TextButton({ editor = kind }) { Text("＋ Создать ${kind.title}") }
@@ -753,13 +762,18 @@ internal fun GardenMediaSheet(
                 }
             }
         }
-        PickerTabs(mediaTabs, tab, compactMedia = true) { tab = it }
+        }
+        PickerTabs(mediaTabs, tab, compactMedia = true) {
+            if (it == "gif" && tab != "gif") gifOnline = true
+            tab = it
+        }
     }
     editor?.let { kind ->
         CustomMediaEditor(kind, customStore, onClose = { editor = null }) { item, send ->
             editor = null
             ownArt = listOf(item) + ownArt.filterNot { it.key == item.key }
             filter = "Мои"; query = ""
+            if (item.kind == CustomArtKind.GIF) gifOnline = false
             if (send) { used(item.key); onArt(item.key, item.kind == CustomArtKind.GIF) }
         }
     }

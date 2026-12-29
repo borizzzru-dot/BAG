@@ -123,4 +123,90 @@ class KlipyProtocolTest {
         assertTrue(runCatching{api.media("https://example.test/image.gif",true)}.isFailure)
         assertEquals(before,requests.size)
     }
+
+    @Test fun categoriesPreserveProviderQueryPreviewAndOrder() {
+        val images = "https://static2.klipy.com/ii/test/hello.png?delivery=1&token=fake%2Bvalue"
+        val rows = JSONArray(listOf(
+            JSONObject().put("category", "Привет").put("query", "hello and welcome").put("preview_url", images),
+            JSONObject().put("category", "Смех").put("query", "lol").put("preview_url", "https://evil.test/preview.png"),
+            JSONObject().put("category", "Любовь").put("query", "love")
+                .put("preview_url", "https://api.klipy.com/assets/images/category/love.png")
+        ))
+        val categories = KlipyProtocol.parseCategories(JSONObject().put("result", true)
+            .put("data", JSONObject().put("categories", rows)))
+        assertEquals(listOf("Привет", "Смех", "Любовь"), categories.map { it.title })
+        assertEquals(listOf("hello and welcome", "lol", "love"), categories.map { it.query })
+        assertEquals(images, categories[0].previewUrl)
+        assertEquals("png", categories[0].format)
+        assertNull(categories[1].previewUrl)
+        assertEquals("https://api.klipy.com/assets/images/category/love.png", categories[2].previewUrl)
+        val legacy = KlipyProtocol.parseCategories(JSONObject().put("result", true).put("data", JSONArray(listOf("hello", "lol"))))
+        assertEquals("https://api.klipy.com/assets/images/category/hello.png", legacy[0].previewUrl)
+        assertEquals("lol", legacy[1].query)
+    }
+
+    @Test fun categoryArtworkCannotEscapeOfficialHostAndPath() {
+        listOf(
+            "http://api.klipy.com/assets/images/category/hello.png",
+            "https://api.klipy.com/secret.png",
+            "https://api.klipy.com/assets/images/category/%2e%2e%2fsecret.png",
+            "https://api.klipy.com/assets/images/category/hello.png#frag",
+            "https://static2.klipy.com.evil.test/hello.png",
+            "https://static.klipy.com@evil.test/hello.png",
+            "https://static.klipy.com:444/hello.png",
+        ).forEach { assertNull(it, KlipyProtocol.categoryImageFormat(it)) }
+        assertEquals("png", KlipyProtocol.categoryImageFormat("https://api.klipy.com/assets/images/category/hello.png"))
+        assertEquals("webp", KlipyProtocol.categoryImageFormat("https://static.klipy.com/ii/test/category.webp?token=exact%2Bsignature"))
+    }
+
+    @Test fun animatedThumbnailsKeepProviderAspectAndDoNotFetchOversizedVariant() {
+        val row = item("wide")
+        val variants = row.getJSONObject("file")
+        variants.put("xs", JSONObject().put("gif", JSONObject().put("url", gif).put("size", 120)
+            .put("width", 200).put("height", 100)))
+        val result = KlipyProtocol.parsePage(page(row), 1).items.single()
+        assertEquals(gif, result.thumbnailUrl)
+        assertEquals("gif", result.thumbnailFormat)
+        assertEquals(2f, result.aspect, .001f)
+        variants.getJSONObject("xs").getJSONObject("gif").put("size", KlipyProtocol.MAX_THUMB + 1)
+        variants.getJSONObject("md").getJSONObject("gif").put("size", KlipyProtocol.MAX_THUMB + 1)
+        val fallback = KlipyProtocol.parsePage(page(row), 1).items.single()
+        assertEquals(jpeg, fallback.thumbnailUrl)
+        assertEquals("jpg", fallback.thumbnailFormat)
+    }
+
+    @Test fun categoriesAndPreviewsUseDirectSyntheticRequestsOnly() = runBlocking {
+        val requests = mutableListOf<Request>()
+        val preview = "https://api.klipy.com/assets/images/category/hello.png"
+        val body = JSONObject().put("result", true).put("data", JSONObject().put("categories", JSONArray(listOf(
+            JSONObject().put("category", "Hello").put("query", "hello").put("preview_url", preview)
+        )))).toString()
+        val client = KlipyClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request(); requests += req
+            val isImage = req.url.toString() == preview
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("Fixture")
+                .body((if (isImage) "synthetic png" else body).toResponseBody((if (isImage) "image/png" else "application/json").toMediaType())).build()
+        }.build())
+        val cat = client.categories(fixtureKey, "ru_RU").single()
+        assertEquals("/api/v1/mock-key-123/gifs/categories", requests.first().url.encodedPath)
+        assertEquals(setOf("locale"), requests.first().url.queryParameterNames)
+        assertArrayEquals("synthetic png".toByteArray(), client.categoryMedia(cat.previewUrl!!, cat.format!!))
+        assertEquals(preview, requests.last().url.toString())
+        assertEquals("no-store", requests.last().header("Cache-Control"))
+        assertNull(requests.last().header("Authorization"))
+        assertNull(requests.last().header("Cookie"))
+        assertTrue(runCatching { client.categoryMedia("https://api.klipy.com/private.png", "png") }.isFailure)
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun consentIsExplicitAccountScopedAndRequiredForMediaRequests() {
+        assertFalse(mayLoadKlipyMedia(false, true))
+        assertFalse(mayLoadKlipyMedia(true, false))
+        assertTrue(mayLoadKlipyMedia(true, true))
+        assertNull(KlipyConsentStore.consentKey(""))
+        val first = KlipyConsentStore.consentKey("account_one")!!
+        assertFalse(first.contains("account_one"))
+        assertEquals(first, KlipyConsentStore.consentKey("account_one"))
+        assertNotEquals(first, KlipyConsentStore.consentKey("account_two"))
+    }
 }

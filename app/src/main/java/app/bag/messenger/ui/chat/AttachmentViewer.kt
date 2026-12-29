@@ -47,6 +47,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -534,11 +536,13 @@ private fun PlaybackPreview(file: File, video: Boolean) {
     var ready by remember(file.path) { mutableStateOf(false) }
     var error by remember(file.path) { mutableStateOf(false) }
     var playing by remember(file.path) { mutableStateOf(false) }
+    var resumeOnFocusGain by remember(file.path) { mutableStateOf(false) }
     var duration by remember(file.path) { mutableIntStateOf(0) }
     var position by remember(file.path) { mutableIntStateOf(0) }
     var seeking by remember(file.path) { mutableStateOf(false) }
     var ratio by remember(file.path) { mutableFloatStateOf(16f / 9f) }
     var audioFocus by remember(file.path) { mutableStateOf<AudioFocusRequest?>(null) }
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var focusDenied by remember(file.path) { mutableStateOf(false) }
     var autoStarted by remember(file.path) { mutableStateOf(false) }
     var videoScale by remember(file.path) { mutableFloatStateOf(1f) }
@@ -558,29 +562,37 @@ private fun PlaybackPreview(file: File, video: Boolean) {
         videoScale = next
     }
     fun abandonFocus() {
-        audioFocus?.let { req -> runCatching { manager?.abandonAudioFocusRequest(req) } }
+        // Invalidate our ownership before abandoning, so a delayed callback
+        // from an old request cannot pause a new playback session.
+        val request = audioFocus
         audioFocus = null
+        request?.let { runCatching { manager?.abandonAudioFocusRequest(it) } }
     }
     fun stopSound() {
         if (ready) runCatching { player?.pause() }
         playing = false
+        resumeOnFocusGain = false
         abandonFocus()
     }
-    DisposableEffect(file.path, video, surface) {
-        ready = false; error = false; playing = false; seeking = false; duration = 0; position = 0; focusDenied = false
+    // A TextureView's surface may be recreated after the first decoded frame
+    // changes its aspect ratio, or when the window is relaid out. The decoder,
+    // position and explicit pause intent must outlive such a surface change.
+    DisposableEffect(file.path, video) {
+        ready = false; error = false; playing = false; resumeOnFocusGain = false; seeking = false; duration = 0; position = 0; focusDenied = false
         var disposed = false
-        val output = surface
-        val canPrepare = !video || output?.isValid == true
-        val p = if (canPrepare) runCatching { MediaPlayer() }.getOrNull() else null
-        if (canPrepare && p == null) error = true
+        val p = runCatching { MediaPlayer() }.getOrNull()
+        if (p == null) error = true
         if (p != null) {
             player = p
             try {
                 p.setAudioAttributes(mediaAttributes)
-                if (video) p.setSurface(output)
+                if (video) p.setSurface(surface?.takeIf { it.isValid })
                 file.inputStream().use { p.setDataSource(it.fd) }
                 p.setOnPreparedListener { prepared ->
                     if (!disposed) {
+                        // The surface may have arrived while prepareAsync was
+                        // in flight. Reattach the current valid output before play.
+                        if (video) runCatching { prepared.setSurface(surface?.takeIf { it.isValid }) }
                         duration = runCatching { prepared.duration }.getOrDefault(0).coerceAtLeast(0)
                         ready = true
                     }
@@ -590,12 +602,12 @@ private fun PlaybackPreview(file: File, video: Boolean) {
                 }
                 p.setOnCompletionListener {
                     if (!disposed) {
-                        playing = false; position = 0
+                        playing = false; resumeOnFocusGain = false; position = 0
                         runCatching { p.seekTo(0) }; abandonFocus()
                     }
                 }
                 p.setOnErrorListener { _, _, _ ->
-                    if (!disposed) { ready = false; playing = false; error = true; abandonFocus() }
+                    if (!disposed) { ready = false; playing = false; resumeOnFocusGain = false; error = true; abandonFocus() }
                     true
                 }
                 p.prepareAsync()
@@ -606,12 +618,16 @@ private fun PlaybackPreview(file: File, video: Boolean) {
         onDispose {
             disposed = true
             runCatching { p?.release() }
-            if (player === p) { player = null; ready = false; playing = false; abandonFocus() }
+            if (player === p) { player = null; ready = false; playing = false; resumeOnFocusGain = false; abandonFocus() }
         }
     }
     DisposableEffect(lifecycle, file.path) {
         val watcher = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) stopSound()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> { resumed = false; stopSound() }
+                else -> Unit
+            }
         }
         lifecycle.lifecycle.addObserver(watcher)
         onDispose { lifecycle.lifecycle.removeObserver(watcher) }
@@ -627,25 +643,52 @@ private fun PlaybackPreview(file: File, video: Boolean) {
         val p = player ?: return
         if (!ready) return
         focusDenied = false
-        if (playing) { stopSound(); return }
+        if (playing || resumeOnFocusGain) { stopSound(); return }
+        if (!resumed || (video && surface?.isValid != true)) return
         abandonFocus()
-        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        lateinit var request: AudioFocusRequest
+        request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(mediaAttributes)
             .setOnAudioFocusChangeListener { change ->
-                if (change < 0) stopSound()
+                // AudioManager can deliver callbacks after abandon/reacquire.
+                if (audioFocus === request && player === p) {
+                    when (change) {
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                            runCatching { p.setVolume(.2f, .2f) }
+                        AudioManager.AUDIOFOCUS_GAIN -> {
+                            runCatching { p.setVolume(1f, 1f) }
+                            if (resumeOnFocusGain && resumed && ready) {
+                                resumeOnFocusGain = false
+                                runCatching { p.start(); playing = true }
+                                    .onFailure { ready = false; error = true; abandonFocus() }
+                            }
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                            if (playing) {
+                                runCatching { p.pause() }
+                                playing = false
+                                resumeOnFocusGain = true
+                            }
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS -> stopSound()
+                        else -> Unit
+                    }
+                }
+                Unit
             }
             .build()
+        audioFocus = request
         val granted = runCatching { manager?.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }
             .getOrDefault(false)
-        if (!granted) { focusDenied = true; return }
-        audioFocus = request
-        runCatching { p.start(); playing = true }.onFailure { error = true; ready = false; abandonFocus() }
+        if (!granted) { abandonFocus(); focusDenied = true; return }
+        runCatching { p.setVolume(1f, 1f); p.start(); playing = true }
+            .onFailure { error = true; ready = false; abandonFocus() }
     }
 
     // This screen is only reached through a direct attachment tap or its
     // verified download completion. Never start audio from background state.
-    LaunchedEffect(ready, player, video) {
-        if (video && ready && !autoStarted && lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+    LaunchedEffect(ready, player, video, surface, resumed) {
+        if (video && ready && !autoStarted && resumed && surface?.isValid == true) {
             autoStarted = true
             togglePlayback()
         }
@@ -666,14 +709,21 @@ private fun PlaybackPreview(file: File, video: Boolean) {
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                 private var output: Surface? = null
                                 override fun onSurfaceTextureAvailable(texture: SurfaceTexture, w: Int, h: Int) {
-                                    output?.release()
+                                    val previous = output
                                     output = Surface(texture)
                                     surface = output
+                                    // Rebind the same MediaPlayer; do not call prepareAsync,
+                                    // seekTo(0) or start again on a surface change.
+                                    runCatching { player?.setSurface(output) }
+                                    previous?.release()
                                 }
                                 override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, w: Int, h: Int) = Unit
                                 override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
                                 override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                                    if (surface === output) surface = null
+                                    if (surface === output) {
+                                        runCatching { player?.setSurface(null) }
+                                        surface = null
+                                    }
                                     output?.release()
                                     output = null
                                     return true
@@ -697,6 +747,7 @@ private fun PlaybackPreview(file: File, video: Boolean) {
             if (error) "Файл не поддерживается или повреждён"
             else if (!ready) "Открываю вложение…"
             else if (focusDenied) "Не удалось начать воспроизведение: аудио занято"
+            else if (resumeOnFocusGain) "Воспроизведение временно приостановлено"
             else if (video) { if (playing) "Видео воспроизводится" else "Видео готово" }
             else { if (playing) "Аудио воспроизводится" else "Аудио готово" },
             Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -714,10 +765,12 @@ private fun PlaybackPreview(file: File, video: Boolean) {
         )
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(durationLabel(position), style = MaterialTheme.typography.bodySmall)
-            FilledIconButton(onClick = ::togglePlayback, enabled = ready, modifier = Modifier.size(54.dp)) {
-                Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    if (playing) "Пауза" else "Воспроизвести", Modifier.size(28.dp))
+            Text(durationLabel(position), modifier = Modifier.semantics {
+                contentDescription = "Позиция воспроизведения: " + durationLabel(position)
+            }, style = MaterialTheme.typography.bodySmall)
+            FilledIconButton(onClick = ::togglePlayback, enabled = ready && resumed && (!video || surface?.isValid == true), modifier = Modifier.size(54.dp)) {
+                Icon(if (playing || resumeOnFocusGain) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    if (playing || resumeOnFocusGain) "Пауза" else "Воспроизвести", Modifier.size(28.dp))
             }
             Text(durationLabel(duration), style = MaterialTheme.typography.bodySmall)
         }

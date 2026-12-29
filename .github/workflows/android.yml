@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        phase: [garden, glass, features, media, social]
+        phase: [garden, glass, features, media, social, klipy]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
