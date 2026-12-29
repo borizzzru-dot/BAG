@@ -1,8 +1,13 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 
 package app.bag.messenger.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -10,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
@@ -65,6 +71,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -174,6 +182,19 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
     }
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    // System Back and predictive Back do not call the chat toolbar callback.
+    // Retire the old text-input session when its owning entry leaves the top.
+    var previousChatEntry by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(backStack?.id) {
+        val activeChat = backStack?.takeIf { isComposerDestination(it.destination.route) }?.id
+        if (previousChatEntry != null && activeChat != previousChatEntry) {
+            focus.clearFocus(force = true)
+            keyboard?.hide()
+        }
+        previousChatEntry = activeChat
+    }
     fun goTab(r: String) = nav.navigate(r) {
         popUpTo(nav.graph.findStartDestination().id) { saveState = true }
         launchSingleTop = true; restoreState = true
@@ -208,7 +229,29 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                 AnimatedVisibility(gs != null && gMin) {
                     if (gs != null) ActiveGroupBar(gcalls.titleFor(gs.members), gs.startedAt, gs.phase) { gMin = false }
                 }
-                NavHost(nav, startDestination = "chats", modifier = Modifier.weight(1f)) {
+                // The default Navigation Compose 700ms crossfade draws two full screens.
+                // That is incorrect for a transparent chat: the old composer remains
+                // visible while the tab bar appears. Only transitions touching a chat
+                // switch atomically; other destinations retain their normal animation.
+                NavHost(
+                    nav, startDestination = "chats", modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+                    enterTransition = {
+                        if (requiresAtomicComposerTransition(initialState.destination.route, targetState.destination.route))
+                            EnterTransition.None else fadeIn(tween(700))
+                    },
+                    exitTransition = {
+                        if (requiresAtomicComposerTransition(initialState.destination.route, targetState.destination.route))
+                            ExitTransition.None else fadeOut(tween(700))
+                    },
+                    popEnterTransition = {
+                        if (requiresAtomicComposerTransition(initialState.destination.route, targetState.destination.route))
+                            EnterTransition.None else fadeIn(tween(700))
+                    },
+                    popExitTransition = {
+                        if (requiresAtomicComposerTransition(initialState.destination.route, targetState.destination.route))
+                            ExitTransition.None else fadeOut(tween(700))
+                    },
+                ) {
                     composable("chats") {
                         ChatListScreen(
                             onOpenChat = { goChat(it) },
@@ -234,7 +277,11 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                     }
                     composable("about") { AboutScreen(onBack = { nav.popBackStack() }) }
                     composable("chat/{id}") { e ->
-                        ChatScreen(e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() }, onOpenProfile = { goPeer(it) })
+                        // AnimatedContent may retain an old destination for one frame,
+                        // including when a predictive gesture commits. Do not compose its
+                        // input controls, overlays or any glass draw nodes off-route.
+                        if (backStack?.id == e.id) ChatScreen(e.arguments?.getString("id").orEmpty(),
+                            onBack = { nav.popBackStack() }, onOpenProfile = { goPeer(it) })
                     }
                     composable("peer/{id}") { e ->
                         ContactProfileScreen(e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() }, onOpenChat = { goChat(it) })

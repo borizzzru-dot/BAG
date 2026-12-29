@@ -224,6 +224,13 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val garden = LocalGardenChat.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    fun leaveChat() {
+        // Dismiss the current text input before switching screen. Existing draft
+        // disposal and recording handlers continue to own their respective state.
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+        onBack()
+    }
     fun showAttachments() { keyboard?.hide(); focusManager.clearFocus(); mediaPicker = false; attach = true }
     fun showMedia() { keyboard?.hide(); focusManager.clearFocus(); attach = false; mediaPicker = true }
     fun updateDraft(value: String) {
@@ -555,7 +562,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             ) else GardenChatHeader(
                 garden = garden,
                 actionsVisible = recMode == null,
-                navigationIcon = { IconButton({ if (vctl != null) cancelRoundVideo() else if (recMode != null) finishVoice(true) else onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+                navigationIcon = { IconButton({ if (vctl != null) cancelRoundVideo() else if (recMode != null) finishVoice(true) else leaveChat() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                 title = {
                     BoxWithConstraints(Modifier.fillMaxWidth().clickable(enabled = !self && recMode == null) {
                         if (isGroup) groupInfo = true else onOpenProfile(peerId)
@@ -991,7 +998,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         },
         onGifFile = { mediaPicker = false; gifPicker.launch(arrayOf("image/gif")) }, onRecent = { sendRecent(it) },
     )
-    if (groupInfo) GroupInfoSheet(peerId, { groupInfo = false }, onBack)
+    if (groupInfo) GroupInfoSheet(peerId, { groupInfo = false }, ::leaveChat)
     gcPick?.let { v ->
         GroupCallPicker(chat?.members.orEmpty().filter { it != repo.myId }, v, { ids -> gcPick = null; actions.startGroupCall(ids, v) }, { gcPick = null })
     }
@@ -1052,7 +1059,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
 
     confirm?.let { c ->
         if (c == "clear") ConfirmDialog("Очистить переписку?", "Все сообщения будут удалены с этого устройства.", "Очистить", { repo.clearChat(peerId) }, { confirm = null })
-        else ConfirmDialog("Удалить чат?", "Чат и переписка будут удалены с этого устройства.", "Удалить", { repo.deleteChat(peerId); onBack() }, { confirm = null })
+        else ConfirmDialog("Удалить чат?", "Чат и переписка будут удалены с этого устройства.", "Удалить", { repo.deleteChat(peerId); leaveChat() }, { confirm = null })
     }
 
     // One viewer per chat, not per lazy-list bubble. It stays stable if a new
