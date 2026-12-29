@@ -19,6 +19,7 @@ class AttachmentStore(private val ctx: Context) {
     companion object {
         const val MAX_BYTES = 5L * 1024 * 1024
         const val MAX_INCOMING_BYTES = MAX_BYTES
+        const val DEFERRED_THRESHOLD = 512L * 1024
         // Gallery photos remain compressed instead of using the document limit.
         private const val MAX_PHOTO_BYTES = 2_000_000L
 
@@ -112,10 +113,25 @@ class AttachmentStore(private val ctx: Context) {
     fun base64(a: Attachment): String? =
         safeFile(a.path)?.takeIf { it.length() <= MAX_BYTES }?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
 
-    fun saveIncoming(msgId: String, kind: String, name: String, mime: String, b64: String): Attachment? {
+    fun sha256(a: Attachment): String? = runCatching {
+        safeFile(a.path)?.takeIf { it.length() == a.size && it.length() <= MAX_BYTES }?.inputStream()?.use { input ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+            digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        }
+    }.getOrNull()
+
+    fun saveIncoming(msgId: String, kind: String, name: String, mime: String, b64: String,
+                     expectedSize: Long? = null, expectedSha256: String? = null): Attachment? {
         if (b64.length > 4 * ((MAX_INCOMING_BYTES + 2) / 3) + 4) return null
         val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return null
-        if (bytes.size > MAX_INCOMING_BYTES) return null
+        if (bytes.size > MAX_INCOMING_BYTES || (expectedSize != null && bytes.size.toLong() != expectedSize)) return null
+        if (expectedSha256 != null && MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) } != expectedSha256) return null
         if (kind == "photo") {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)

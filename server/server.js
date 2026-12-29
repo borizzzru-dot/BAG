@@ -140,6 +140,97 @@ function loadUsers() {
   return map;
 }
 let users = loadUsers();
+
+// Deferred attachments: only AES-GCM ciphertext, keyed by authenticated sender,
+// recipient, immutable message ID. No metadata or plaintext is stored here.
+// Put files on the existing data volume; do not load their contents into RAM at startup.
+const FILE_DIR = USERS_FILE + '.files';
+const FILE_TTL = 7 * 24 * 3600 * 1000;
+const FILE_GLOBAL = 256 * 1024 * 1024;
+const FILE_PARTY = 64 * 1024 * 1024;
+const FILE_COUNT = 512;
+const FILE_NAME = /^([a-z0-9_]{4,20})!([a-z0-9_]{4,20})!([A-Za-z0-9_-]{1,128})\.blob$/;
+const fileKey = (from, to, id) => from + '!' + to + '!' + id + '.blob';
+const filePath = (from, to, id) => path.join(FILE_DIR, fileKey(from, to, id));
+let fileStorageAvailable = true;
+try {
+  fs.mkdirSync(FILE_DIR, { recursive: true, mode: 0o700 });
+  if (!fs.lstatSync(FILE_DIR).isDirectory()) throw Error('invalid attachment store');
+  fs.chmodSync(FILE_DIR, 0o700);
+} catch (err) {
+  fileStorageAvailable = false;
+  console.error('attachment store:', err.code || err.name);
+}
+function syncFileDir() {
+  const fd = fs.openSync(FILE_DIR, 'r');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+function pruneFiles(now = Date.now()) {
+  if (!fileStorageAvailable) return [];
+  const files = [];
+  for (const name of fs.readdirSync(FILE_DIR)) {
+    const p = path.join(FILE_DIR, name);
+    const m = FILE_NAME.exec(name);
+    const st = fs.lstatSync(p);
+    if (!st.isFile()) continue;
+    if (!m) {
+      // Remove only our abandoned temporary uploads, never unknown files.
+      // Uploads and pruning are synchronous in this single server process.
+      // No live writer can be using a leftover temporary file here.
+      if (name.endsWith('.bag-upload-tmp')) fs.unlinkSync(p);
+      continue;
+    }
+    if (now - st.mtimeMs > FILE_TTL) { fs.unlinkSync(p); continue; }
+    files.push({ name, from: m[1], to: m[2], bytes: st.size });
+  }
+  return files;
+}
+function readDeferred(from, to, id) {
+  if (!fileStorageAvailable || typeof from !== 'string' || typeof to !== 'string' ||
+      typeof id !== 'string' || !ID_RE.test(from) || !ID_RE.test(to) || !FIELD_ID_RE.test(id)) return null;
+  const p = filePath(from, to, id);
+  try {
+    const st = fs.lstatSync(p);
+    if (!st.isFile() || st.size < 1 || st.size > MAX_SUPPORTED_FRAME ||
+        Date.now() - st.mtimeMs > FILE_TTL) return null;
+    const raw = fs.readFileSync(p, 'utf8'), sep = raw.indexOf('\n');
+    if (sep < 36 || sep > 32768) return null;
+    const manifest = raw.slice(0, sep), enc = raw.slice(sep + 1);
+    return str(enc, MAX_SUPPORTED_FRAME, 500000) ? { manifest, enc } : null;
+  } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+}
+function putDeferred(from, to, id, enc, manifest) {
+  if (!fileStorageAvailable) return { error: 'storage' };
+  const files = pruneFiles();
+  const name = fileKey(from, to, id);
+  // A retry may use different AES-GCM nonces. Keep the first body AND
+  // manifest together; never queue mismatched metadata after retry/ACK.
+  if (files.some(f => f.name === name)) {
+    const prior = readDeferred(from, to, id);
+    return prior ? { manifest: prior.manifest } : { error: 'storage' };
+  }
+  const stored = manifest + '\n' + enc;
+  const bytes = Buffer.byteLength(stored);
+  const total = files.reduce((n, f) => n + f.bytes, 0);
+  const fromBytes = files.filter(f => f.from === from).reduce((n, f) => n + f.bytes, 0);
+  const toBytes = files.filter(f => f.to === to).reduce((n, f) => n + f.bytes, 0);
+  if (files.length >= FILE_COUNT || total + bytes > FILE_GLOBAL ||
+      fromBytes + bytes > FILE_PARTY || toBytes + bytes > FILE_PARTY || bytes > MAX_SUPPORTED_FRAME) return { error: 'file-storage-full' };
+  const p = filePath(from, to, id), tmp = p + '.bag-upload-tmp';
+  let fd;
+  try {
+    fd = fs.openSync(tmp, 'w', 0o600);
+    fs.writeFileSync(fd, stored, 'utf8'); fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined;
+    fs.renameSync(tmp, p); syncFileDir();
+    return { manifest };
+  } catch (e) {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch (_) {}
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    console.error('attachment persist:', e.code || e.name);
+    return { error: 'storage' };
+  }
+}
+
 let storageFault = false;
 function saveUsers() {
   try { writeAtomic(USERS_FILE, users); }
@@ -287,8 +378,18 @@ function flushPending(ws) {
     // unacknowledged item until it upgrades; never poison its reconnect loop.
     if (it.bytes + 512 > ws.rxFrameBytes) continue;
     const waitForAck = ws.durableAck && QUEUE_TYPES.has(it.out.type);
+    let restored = it.out;
+    if (it.out.fileDeferred && !ws.deferredFiles) {
+      // Downgrade after queuing: restore the original envelope only if the
+      // older client can receive it; otherwise it waits safely for upgrade.
+      let enc;
+      try { enc = readDeferred(it.out.from, ws.id, it.out.id)?.enc; } catch (_) { continue; }
+      if (!enc || enc.length + 1024 > ws.rxFrameBytes ||
+          (ws.rxFrameBytes <= LEGACY_FRAME + ROUTING_HEADROOM && enc.length + 1024 > 6_220_000)) continue;
+      restored = { ...it.out, enc }; delete restored.fileDeferred;
+    }
     ws.inFlight.set(it.deliveryId, now);
-    const out = waitForAck ? { ...it.out, deliveryId: it.deliveryId } : it.out;
+    const out = waitForAck ? { ...restored, deliveryId: it.deliveryId } : restored;
     const sent = send(ws, out, (err) => {
       if (err) { ws.inFlight.delete(it.deliveryId); try { ws.terminate(); } catch (_) {} return; }
       if (waitForAck) return;
@@ -410,6 +511,8 @@ const server = process.env.TLS_CERT && process.env.TLS_KEY
   ? require('https').createServer({ cert: fs.readFileSync(process.env.TLS_CERT), key: fs.readFileSync(process.env.TLS_KEY) }, handler)
   : http.createServer(handler);
 const wss = new WebSocketServer({ server, maxPayload: MAX_FRAME });
+let fileDownloadsActive = 0;
+const FILE_DOWNLOAD_CONCURRENCY = 4;
 const ipRate = new Map(), accountRate = new Map();
 function overRate(map, key, now, limit, window) {
   let r = map.get(key);
@@ -423,6 +526,9 @@ function relayValid(m) {
   for (const key of ['cid', 'gid']) if (own(m, key) && (!str(m[key], 128) || !FIELD_ID_RE.test(m[key]))) return false;
   if (own(m, 'toDevice') && (typeof m.toDevice !== 'string' || !/^[a-f0-9]{12}$/.test(m.toDevice) || !(m.type.startsWith('call-') || m.type === 'ice'))) return false;
   if (own(m, 'enc') && !str(m.enc, MAX_FRAME)) return false;
+  if (own(m, 'deferredEnc') && (m.type !== 'msg' || !str(m.enc, MAX_FRAME, 500000) ||
+      !str(m.deferredEnc, 32768, 36) || !/^[A-Za-z0-9+/=]+$/.test(m.enc) ||
+      !/^[A-Za-z0-9+/=]+$/.test(m.deferredEnc))) return false;
   if (['msg', 'vote', 'sync'].includes(m.type) && !m.enc && !str(m.text, MAX_FRAME, 0)) return false;
   if (m.type === 'call-offer' || m.type === 'call-answer') {
     if (!m.enc && !str(m.sdp, 1024 * 1024) && !(m.type === 'call-offer' && m.g === 'inv' && Array.isArray(m.members))) return false;
@@ -490,6 +596,7 @@ wss.on('connection', (ws, req) => {
       // Refresh it on every hello, including when the app is downgraded.
       const rxFrameBytes = deviceFrameLimit(m.rxFrameBytes);
       rec.devices.find(d => d.h === h).rxFrameBytes = rxFrameBytes;
+      rec.devices.find(d => d.h === h).deferredFiles = m.deferredFiles === true && m.durableAck === true;
       const audience = updateAudience(id, m, true);
       saveUsers();
       fanoutAudience(id, audience);
@@ -503,7 +610,8 @@ wss.on('connection', (ws, req) => {
       ws.storyViews = m.storyViews !== false;
       ws.rxFrameBytes = rxFrameBytes;
       ws.durableAck = m.durableAck === true;
-      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null, durableAck: ws.durableAck, maxFrameBytes: MAX_FRAME, storyAudience: rec.storyAudience || 'public', storyContacts: rec.storyContacts || [] });
+      ws.deferredFiles = m.deferredFiles === true && ws.durableAck;
+      send(ws, { type: 'hello-ok', id, dev: shortId(h), turn: turnCredentials(id), pub: rec.pub || null, durableAck: ws.durableAck, maxFrameBytes: MAX_FRAME, deferredFiles: fileStorageAvailable && ws.deferredFiles, storyAudience: rec.storyAudience || 'public', storyContacts: rec.storyContacts || [] });
       flushPending(ws);
       if (rec.stories) sendStorySnapshot(ws, id); // свои статусы и статистика на всех устройствах
       updatePresence(id);
@@ -556,6 +664,33 @@ wss.on('connection', (ws, req) => {
     if (online.get(ws.id)?.get(ws.dev) !== ws || !users[ws.id]?.devices.some((d) => d.h === ws.dev)) { ws.close(4001, 'revoked'); return; }
 
     switch (m.type) {
+      case 'file-get': {
+        const from = idOf(m.from);
+        if (!ws.deferredFiles || !from || !str(m.id, 128) || !FIELD_ID_RE.test(m.id) ||
+            !str(m.rid, 128) || !FIELD_ID_RE.test(m.rid)) return;
+        const result = { type: 'file-result', from, id: m.id, rid: m.rid };
+        if (ws.fileGetActive || fileDownloadsActive >= FILE_DOWNLOAD_CONCURRENCY ||
+            ws.bufferedAmount > 1024 * 1024 || overRate(accountRate, 'file-get:' + ws.id, now, 6, 60000)) {
+          send(ws, { ...result, reason: 'busy' }); return;
+        }
+        try {
+          const enc = readDeferred(from, ws.id, m.id)?.enc;
+          if (!enc) { send(ws, { ...result, reason: 'expired-or-unavailable' }); return; }
+          if (enc.length + 1024 > ws.rxFrameBytes) { send(ws, { ...result, reason: 'update-required' }); return; }
+          ws.fileGetActive = true;
+          fileDownloadsActive++;
+          let released = false;
+          const release = () => {
+            if (released) return;
+            released = true;
+            ws.fileGetActive = false; fileDownloadsActive--;
+            ws.removeListener('close', release);
+          };
+          ws.once('close', release);
+          if (!send(ws, { ...result, enc }, release)) release();
+        } catch (_) { send(ws, { ...result, reason: 'storage' }); }
+        return;
+      }
       case 'delivery-ack': {
         if (!ws.durableAck || !str(m.deliveryId, 128) || !ws.inFlight.has(m.deliveryId)) return;
         removePending(qkey(ws.id, ws.dev), (it) => it.deliveryId === m.deliveryId && QUEUE_TYPES.has(it.out.type));
@@ -796,6 +931,8 @@ wss.on('connection', (ws, req) => {
         // Не позволять клиенту подменять отправителя, устройство, метки очереди и время.
         const out = { ...m, from: ws.id, fromDevice: shortId(ws.dev), to };
         delete out.token; delete out.deliveryId; delete out.ts; delete out.__proto__; delete out.constructor; delete out.prototype;
+        // These fields are negotiated/internal, not sender-selectable routing.
+        delete out.deferredEnc; delete out.fileDeferred;
         if (QUEUE_TYPES.has(m.type)) out.ts = Date.now();
         const rec = users[to];
         if (!rec) { undelivered(ws, m, to, 'unknown-account'); return; }
@@ -803,6 +940,15 @@ wss.on('connection', (ws, req) => {
         const targets = rec.devices.filter((d) => (!self || d.h !== ws.dev) && (!m.toDevice || shortId(d.h) === m.toDevice));
         const isCall = m.type === 'call-offer';
         if (QUEUE_TYPES.has(m.type)) {
+          // Keep legacy eager delivery if any linked recipient device cannot
+          // read the manifest. Persist encrypted body BEFORE accepting/queuing it.
+          if (m.type === 'msg' && !self && ws.deferredFiles && fileStorageAvailable &&
+              m.deferredEnc && targets.length && targets.every(d => d.deferredFiles === true)) {
+            const result = putDeferred(ws.id, to, m.id, m.enc, m.deferredEnc);
+            if (result.error) { undelivered(ws, m, to, result.error); return; }
+            out.enc = result.manifest;
+            out.fileDeferred = true;
+          }
           // Large frames cannot be delivered to an older client. Reject before
           // enqueue, rather than let that client disconnect on the same frame
           // repeatedly and strand unrelated messages. Upgrade then retry.
@@ -884,6 +1030,7 @@ const hb = setInterval(() => {
   const now = Date.now();
   try {
     prunePending();
+    pruneFiles(now);
     let changed = false;
     for (const rec of Object.values(users)) if (rec.stories) {
       const fresh = rec.stories.filter((st) => st.time >= storyDay());

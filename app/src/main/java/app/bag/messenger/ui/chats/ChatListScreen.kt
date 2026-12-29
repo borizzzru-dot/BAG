@@ -55,7 +55,6 @@ import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -457,8 +456,6 @@ fun ChatRow(
             }
         }
     }
-    HorizontalDivider(Modifier.padding(start = 82.dp, end = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
     }
 }
 

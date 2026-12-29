@@ -28,7 +28,11 @@ data class Attachment(
     val size: Long = 0,
     val path: String? = null,
     val extra: String? = null,
+    /** SHA-256 manifest for an explicitly downloadable encrypted attachment. */
+    val remoteSha256: String? = null,
 )
+
+data class AttachmentDownloadState(val loading: Boolean, val error: String? = null)
 
 data class Message(
     val id: String,
@@ -253,7 +257,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
                     .put("rx", if (m.reacts.isEmpty()) null else JSONObject(m.reacts)).put("ed", if (m.edited) true else null).put("fr", if (m.from.isBlank()) null else m.from).put("ab", JSONArray(m.acceptedBy.toList())).put("db", JSONArray(m.deliveredBy.toList()))
                     .put("att", m.att?.let { a ->
                         JSONObject().put("k", a.kind).put("n", a.name).put("m", a.mime).put("s", a.size)
-                            .put("p", a.path).put("x", a.extra)
+                            .put("p", a.path).put("x", a.extra).put("rh", a.remoteSha256)
                     })
             }))
         }
@@ -367,6 +371,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
                         Attachment(
                             a.optString("k"), a.optString("n"), a.optString("m"), a.optLong("s"),
                             if (a.isNull("p")) null else a.optString("p"), if (a.isNull("x")) null else a.optString("x"),
+                            a.optString("rh").takeIf { it.matches(Regex("[0-9a-f]{64}")) },
                         )
                     },
                 )

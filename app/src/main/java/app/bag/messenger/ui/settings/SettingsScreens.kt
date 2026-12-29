@@ -144,8 +144,6 @@ fun SettingsHomeScreen(onOpen: (String) -> Unit) {
                     Text(sec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                HorizontalDivider(Modifier.padding(start = 64.dp, end = 24.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
             }
             Text(
                 "BAG — Blocked Access Guard", Modifier.fillMaxWidth().padding(top = 28.dp),

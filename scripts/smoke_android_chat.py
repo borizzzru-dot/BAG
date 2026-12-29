@@ -8,6 +8,7 @@ import base64
 import re
 import subprocess
 import struct
+import zlib
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -280,9 +281,9 @@ def main():
     if shell("getprop", "ro.kernel.qemu").strip() != "1":
         raise SystemExit("Refusing to modify a non-emulator device")
     if len(sys.argv) not in (2, 3):
-        raise SystemExit("Specify debug APK path and optional phase: garden, glass or features")
+        raise SystemExit("Specify debug APK path and optional phase: garden, glass, features or media")
     phase = sys.argv[2] if len(sys.argv) == 3 else "all"
-    assert phase in ("all", "garden", "glass", "features"), phase
+    assert phase in ("all", "garden", "glass", "features", "media"), phase
     adb("install", "-r", sys.argv[1])
     shell("am", "force-stop", PACKAGE)
     shell("pm", "clear", PACKAGE)
@@ -318,6 +319,52 @@ def main():
                      "theme": "LIGHT", "ka": False, "au": False, "nm": False, "nc": False},
         "accountServer": "wss://127.0.0.1:1",
     }
+    if phase == "media":
+        # Only synthetic in-app files, never real user data. The server URL is
+        # loopback and inaccessible. Private paths deliberately match AttachmentStore.
+        shell("run-as", PACKAGE, "mkdir", "-p", "files/att")
+        private_root = shell("run-as", PACKAGE, "pwd").strip() + "/files/att/"
+        def put(name, data):
+            encoded = base64.b64encode(data).decode("ascii")
+            shell(f"run-as {PACKAGE} sh -c 'printf %s {encoded} | base64 -d > files/att/{name}'")
+            assert adb("exec-out", "run-as", PACKAGE, "cat", "files/att/" + name) == data
+            return private_root + name
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+        png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 2, 0, 0, 0))
+        png += chunk(b"IDAT", zlib.compress((b"\x00" + b"\x38\x8e\xd2"*32)*32)) + chunk(b"IEND", b"")
+        def pdf_fixture():
+            doc = b"%PDF-1.4\n"
+            objs = [
+                b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Resources << >> /Contents 4 0 R >>",
+                b"<< /Length 0 >>\nstream\n\nendstream",
+            ]
+            offsets = [0]
+            for k, obj in enumerate(objs, 1):
+                offsets.append(len(doc))
+                doc += f"{k} 0 obj\n".encode() + obj + b"\nendobj\n"
+            start = len(doc)
+            doc += f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode()
+            doc += b"".join(f"{i:010d} 00000 n \n".encode() for i in offsets[1:])
+            doc += f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n".encode()
+            return doc
+        media = [
+            ("photo", "smoke-photo.png", "image/png", png),
+            ("file", "smoke-note.txt", "text/plain", b"BAG local preview fixture"),
+            ("file", "smoke-document.pdf", "application/pdf", pdf_fixture()),
+            ("file", "smoke-archive.bin", "application/octet-stream", b"\x00\x01\x02\x03"),
+        ]
+        fake["contacts"].append({"id": "smoke_media", "name": "Smoke Media"})
+        fake["chats"].append({"id": "smoke_media", "t": now-3000})
+        fake["messages"]["smoke_media"] = [
+            {"id": "media_" + str(i), "me": False, "text": "", "t": now+i, "st": "DELIVERED",
+             "att": {"k": kind, "n": name, "m": mime, "s": len(data), "p": put(name, data)}}
+            for i, (kind, name, mime, data) in enumerate(media)
+        ]
+        fake["messages"]["smoke_media"].append({"id": "media_pending", "me": False, "text": "", "t": now+len(media), "st": "DELIVERED",
+            "att": {"k": "file", "n": "large.bin", "m": "application/octet-stream", "s": 1048576, "rh": "a"*64}})
     # Write via an explicit remote shell, and read the exact fixture back.
     # exec-in may return successfully without forwarding all stdin on some adb versions.
     payload = json.dumps(fake).encode()
@@ -407,6 +454,43 @@ def main():
             tap("Yes")
             find("Голосов: 1", timeout=15)
             capture("poll-voted")
+        if phase == "media":
+            back()
+            tap("Чаты")
+            tap("Smoke Media")
+            find("large.bin")
+            find("Загрузить")
+            capture("deferred-placeholder")
+            tap("Загрузить")
+            find("Нет связи с сервером", timeout=15)
+            find("Повторить")
+            capture("deferred-offline")
+            scroll_find("smoke-archive.bin", forward=False)
+            tap("smoke-archive.bin")
+            find("Просмотр файла")
+            find("Предпросмотр этого формата недоступен")
+            capture("viewer-generic")
+            tap("Закрыть просмотр")
+            find("smoke-archive.bin")
+            scroll_find("smoke-document.pdf", forward=False)
+            tap("smoke-document.pdf")
+            find("Просмотр файла")
+            find("Страница 1 из 1")
+            capture("viewer-pdf")
+            back()
+            find("smoke-document.pdf")
+            scroll_find("smoke-note.txt", forward=False)
+            tap("smoke-note.txt")
+            find("BAG local preview fixture")
+            capture("viewer-text")
+            tap("Закрыть просмотр")
+            find("smoke-note.txt")
+            scroll_find("Фото", forward=False)
+            tap("Фото")
+            find("Просмотр изображения")
+            capture("viewer-photo")
+            back()
+            find("Прикрепить")
         if phase in ("all", "garden"):
             capture("chat")
             tap("Прикрепить")
@@ -619,6 +703,13 @@ def main():
             find("Ожидает подтверждения сервера")
             imported = adb("exec-out", "run-as", PACKAGE, "cat", "files/att/" + stored[0])
             assert imported == clip.read_bytes(), "Gallery video bytes changed or were corrupted"
+            tap("BAG-smoke-video.mp4")
+            find("Просмотр файла")
+            find("Видео готово", timeout=20)
+            capture("viewer-video")
+            tap("Воспроизвести")
+            tap("Закрыть просмотр")
+            find("Прикрепить")
     except Exception:
         capture("failure")
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))
@@ -630,7 +721,7 @@ def main():
         except subprocess.CalledProcessError:
             pass
         raise
-    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "multi-selection, animated emoji picker, poll composer and voting" if phase=="features" else "fullscreen story editor, attachment sheet size/scroll, matching toolbars, optical Liquid Glass and direct gallery video"))
+    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "multi-selection, animated emoji picker, poll composer and voting" if phase=="features" else "in-app photo/PDF/text/general-file viewers and deferred offline card" if phase=="media" else "fullscreen story editor, attachment sheet size/scroll, matching toolbars, optical Liquid Glass and direct gallery video and viewer"))
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":
