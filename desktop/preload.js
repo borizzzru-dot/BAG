@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('native', {
   show: () => ipcRenderer.send('show'),
   prefsGet: () => ipcRenderer.invoke('prefs:get'),
   prefsSet: (p) => ipcRenderer.invoke('prefs:set', p),
+  mapTiles: (tiles) => ipcRenderer.invoke('map:tiles', tiles),
   saveFile: (name, bytes) => ipcRenderer.invoke('file:save', name, bytes),
   openFile: (opts) => ipcRenderer.invoke('file:open', opts),
   openExternal: (u) => ipcRenderer.send('open-external', u),

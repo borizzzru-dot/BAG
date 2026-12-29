@@ -575,3 +575,44 @@ test('вёрстка: входящий звонок, панель звонка, 
   await a.until(`!document.querySelector('.call')`);
   assert.deepEqual(bad, [], '\n' + bad.join('\n'));
 });
+
+// Rich chat interoperability: live local server, two actual Electron windows, no external maps.
+test('rich chat: advanced poll across clients, map consent, article/task, bulk selection', async () => {
+ const a=await newApp(110,'Алиса','rich_alice'),b=await newApp(111,'Боб','rich_bob');
+ await a.ev(`(()=>{const s=document.querySelector('.search input');s.value='rich_bob';s.dispatchEvent(new Event('input'));})()`);
+ await a.until(`!!document.querySelector('.chat-i')`);await a.ev(`document.querySelector('.chat-i').click()`);await a.until(`!!document.querySelector('.composer textarea')`);
+ const picker=async(x,name)=>{await x.ev(`document.querySelector('.composer .ibtn[title="Прикрепить"]').click()`);await x.until(`!!document.querySelector('.menu')`);await x.ev(`[...document.querySelectorAll('.menu button')].find(b=>b.textContent.trim()===${JSON.stringify(name)}).click()`);};
+ await picker(a,'Опрос');
+ await a.ev(`(()=>{document.querySelector('.rich-form input[placeholder="Текст вопроса"]').value='Вопрос паритета';const opts=document.querySelectorAll('.rich-option input:not([type="file"])');opts[0].value='Первый';opts[1].value='Второй';for(const l of document.querySelectorAll('.rich-check'))if(/Несколько ответов|Имена участников|Добавление вариантов/.test(l.textContent))l.querySelector('input').click();document.querySelector('.dlg .btn.primary').click();})()`);
+ await b.until(`[...document.querySelectorAll('.chat-i .prev')].some(e=>e.textContent.includes('Опрос'))`);await b.ev(`document.querySelector('.chat-i').click()`);
+ await b.until(`document.querySelectorAll('.rich-poll .rich-opt').length===2`);
+ await b.ev(`document.querySelectorAll('.rich-poll .rich-opt').forEach(x=>x.click());document.querySelector('.rich-poll .rich-actions .primary').click()`);
+ await a.until(`document.querySelectorAll('.rich-poll .rich-opt').length===2&&/Проголосовало: 1/.test(document.querySelector('.rich-poll').textContent)&&/Боб/.test(document.querySelector('.rich-poll').textContent)`);
+ await b.ev(`[...document.querySelectorAll('.rich-poll button')].find(x=>x.textContent==='+ Вариант').click();document.querySelector('.dlg input').value='Третий';document.querySelector('.dlg .btn.primary').click()`);
+ await a.until(`document.querySelectorAll('.rich-poll .rich-opt').length===3`);
+ await picker(a,'Геопозиция');
+ await a.ev(`(()=>{const a=document.querySelectorAll('.rich-form input');a[0].value='55.7558';a[0].dispatchEvent(new Event('input'));a[1].value='37.6176';a[1].dispatchEvent(new Event('input'));})()`);
+ await a.until(`!!document.querySelector('.rich-form canvas')`);
+ await a.ev(`document.querySelector('.dlg .btn.primary').click()`);
+ await b.until(`!!document.querySelector('.rich-location canvas')`);
+ assert.equal(await b.ev(`document.querySelector('.rich-location').textContent.includes('55.7558')`),false);
+ await b.ev(`[...document.querySelectorAll('.rich-location button')].find(x=>x.textContent==='Загрузить карту').click()`);
+ await b.until(`document.querySelector('.dlg h2').textContent.includes('Загрузить карту')`);
+ await b.ev(`[...document.querySelectorAll('.dlg .btn')].find(x=>x.textContent==='Отмена').click()`);
+ await picker(a,'Статья');await a.ev(`document.querySelector('.rich-form input').value='Статья тест';document.querySelector('.rich-form textarea').value='Текст';document.querySelector('.dlg .btn.primary').click()`);
+ await picker(a,'Задачи');await a.ev(`document.querySelector('.rich-form input').value='Задачи тест';document.querySelector('.rich-form textarea').value='Первое\\nВторое';document.querySelector('.dlg .btn.primary').click()`);
+ await b.until(`[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent.includes('☐ Первое'))&&[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent.includes('Статья тест'))`);
+ await a.ev(`(()=>{const m=[...document.querySelectorAll('.msg')].find(x=>x.textContent.includes('Статья тест'));const r=m.getBoundingClientRect();m.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left,clientY:r.top}));[...document.querySelectorAll('.menu button')].find(x=>x.textContent==='Выбрать').click();[...document.querySelectorAll('.msg .txt')].find(x=>x.textContent.includes('Задачи тест')).click()})()`);
+ await a.until(`document.querySelectorAll('.rich-selected').length===2`);
+ await a.ev(`[...document.querySelectorAll('.rich-selection button')].find(x=>x.textContent==='Переслать').click()`);await a.until(`document.querySelector('.dlg h2').textContent.includes('2')`);
+ await a.ev(`document.querySelector('.dlg select').value='rich_alice';document.querySelector('.dlg .btn.primary').click()`);
+ await a.until(`(__bag.client.state.messages.rich_alice||[]).filter(x=>x.reply==='↪ Переслано').length===2`);
+ await b.ev(`(()=>{const m=[...document.querySelectorAll('.msg')].find(x=>x.textContent.includes('Статья тест'));m.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:50,clientY:50}));[...document.querySelectorAll('.menu button')].find(x=>x.textContent==='Выбрать').click();[...document.querySelectorAll('.msg .txt')].find(x=>x.textContent.includes('Задачи тест')).click()})()`);
+ assert.equal(await b.ev(`[...document.querySelectorAll('.rich-selection button')].some(x=>x.textContent==='Удалить у всех')`),false);
+ await b.ev(`[...document.querySelectorAll('.rich-selection button')].find(x=>x.textContent==='Удалить у меня').click()`);await b.until(`document.querySelector('.dlg h2').textContent.includes('Удалить у меня')`);
+ await b.ev(`[...document.querySelectorAll('.dlg .btn')].find(x=>x.textContent==='Отмена').click()`);
+ assert.equal(await b.ev(`document.querySelectorAll('.rich-selected').length`),2);
+ await b.ev(`[...document.querySelectorAll('.rich-selection button')].find(x=>x.textContent==='Удалить у меня').click();[...document.querySelectorAll('.dlg button')].find(x=>x.textContent==='Удалить у меня').click()`);
+ await b.until(`![...document.querySelectorAll('.msg .txt')].some(x=>x.textContent.includes('Задачи тест'))`);
+ assert.ok(await a.ev(`[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent.includes('Задачи тест'))`));
+});

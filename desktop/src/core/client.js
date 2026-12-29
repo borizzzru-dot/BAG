@@ -1,6 +1,7 @@
 // Клиент протокола BAG (тот же, что в Android: BagRepository + Signaling).
 // Никакого UI и хранилища внутри: состояние — обычный объект, сохранение — через onChange.
 import * as C from './crypto.js';
+import { readPoll, changePoll, applyLegacy, applyBallot, applyProposal, ballot, pollConfig, closed, getOptions, isExtended } from './polls.js';
 import { LEGACY_BAG_SERVER, serverCandidates, validRoutingBody, callEnvelope, scopedDevice } from './call-policy.js';
 
 export const isGroupId = (id) => typeof id === 'string' && id.startsWith('g-');
@@ -427,10 +428,11 @@ export class BagClient extends Emitter {
     if (isGroupId(chat) && !this.state.chats[chat]?.members?.includes(from)) return;   // действия принимаем только от участников
     if (body.x === 'typing') { if (isGroupId(chat)) this.#typingOn(chat, this.nameOf(from)); return; }
     // «x» — расширенные действия поверх канала голосов (реакция, правка, удаление)
-    if (body.x) { this.#applyAction(chat, from, m.id, body); return; }
-    const opt = Number(body.opt);
+    if (body.x) { return this.#applyAction(chat, from, m.id, body); }
+    const opt = body.opt;
     const msg = this.state.messages[chat]?.find((x) => x.id === m.id);
-    if (msg) { applyVote(msg, from, opt); this.changed(); }
+    if (msg) { if (applyVote(msg, from, opt, Date.now(), String(m.deliveryId || m.id))) this.changed(); return true; }
+    return false;
   }
   async #onSync(m) {
     const me = this.me;
@@ -439,10 +441,11 @@ export class BagClient extends Emitter {
     const plain = await C.openText(key, `sync|${me}|${me}|${m.id}`, m.enc || ''); if (plain == null) return;
     let p; try { p = JSON.parse(plain); } catch { return; }
     const peer = String(p.peer || '').toLowerCase(); if (!peer) return;
-    if (p.k === 'act') { this.#applyAction(peer, me, p.mid, p); return; }
+    if (p.k === 'act') { return this.#applyAction(peer, me, p.mid, p); }
     if (p.k === 'vote') {
       const msg = this.state.messages[peer]?.find((x) => x.id === p.mid);
-      if (msg) { applyVote(msg, me, Number(p.opt)); this.changed(); }
+      if (msg) { if (applyVote(msg, me, p.opt, Date.now(), String(m.deliveryId || m.id))) this.changed(); return true; }
+      return false;
     } else if (p.k === 'msg') {
       const group = isGroupId(peer);
       if (peer !== me && !group) this.ensureContact(peer, this.nameOf(peer));
@@ -543,6 +546,14 @@ export class BagClient extends Emitter {
     } else if (b.x === 'edit') {
       if (msg.fromMe !== mine) return;   // править можно только своё
       msg.text = String(b.text || ''); msg.edited = true;
+    } else if (b.x === 'poll-ballot') {
+      if (!readPoll(msg)) return false;
+      if (changePoll(msg, o => applyBallot(o, who, b.ids, b.at, b.rev))) this.changed();
+      return true; // duplicate/older operation is terminal and idempotent
+    } else if (b.x === 'poll-option') {
+      if (!readPoll(msg)) return false;
+      if (changePoll(msg, o => applyProposal(o, who, b.id, b.label, b.at))) this.changed();
+      return true;
     } else if (b.x === 'rsvp') {
       applyRsvp(msg, who, String(b.a || ''));
     } else if (b.x === 'pin') {
@@ -591,6 +602,8 @@ export class BagClient extends Emitter {
     this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
   }
   deleteForEveryone(chat, mid) {
+    const msg=this.state.messages[chat]?.find(x=>x.id===mid);
+    if(!msg?.fromMe||msg.status==='failed'||msg.status==='sending')return false;
     const body = { x: 'del' };
     this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
   }
@@ -606,10 +619,28 @@ export class BagClient extends Emitter {
     const body = { x: 'tag', t: String(tag || '').trim().slice(0, 20) };
     this.#applyAction(gid, this.me, crypto.randomUUID(), body); return this.#sendAction(gid, crypto.randomUUID(), body);
   }
+  votePoll(chat, mid, ids) {
+    const msg = this.state.messages[chat]?.find(x=>x.id===mid), o=readPoll(msg), now=Date.now();
+    if (!o || closed(o,now) || !Array.isArray(ids) || ids.some(id=>!getOptions(o).some(x=>x.id===id))) return false;
+    const prior=ballot(o,this.me), cfg=pollConfig(o);
+    if ((!cfg.changing&&prior.size)||(prior.size===ids.length&&ids.every(id=>prior.has(id)))) return false;
+    if(!isExtended(o)){const id=ids.length===1?ids[0]:'';if(!/^o_\d+$/.test(id))return false;this.vote(chat,mid,Number(id.slice(2)));return true;}
+    const body={x:'poll-ballot',ids:[...ids].sort(),at:now,rev:crypto.randomUUID()};
+    if(!applyBallot(o,this.me,body.ids,body.at,body.rev))return false;
+    this.#applyAction(chat,this.me,mid,body);this.#sendAction(chat,mid,body);return true;
+  }
+  proposePollOption(chat,mid,label){
+    const msg=this.state.messages[chat]?.find(x=>x.id===mid),o=readPoll(msg),now=Date.now(),value=String(label).trim();
+    if(!o||closed(o,now)||getOptions(o).length>=12||getOptions(o).some(x=>x.label.trim().toLowerCase()===value.toLowerCase()))return false;
+    const body={x:'poll-option',id:'n_'+crypto.randomUUID(),label:value,at:now};
+    if(!applyProposal(o,this.me,body.id,body.label,body.at))return false;
+    this.#applyAction(chat,this.me,mid,body);this.#sendAction(chat,mid,body);return true;
+  }
   async vote(chat, msgId, opt) {
     const me = this.me;
     const msg = this.state.messages[chat]?.find((x) => x.id === msgId);
-    if (msg) { applyVote(msg, me, opt); this.changed(); }
+    if (!msg || !applyVote(msg, me, opt)) return;
+    this.changed();
     const own = await this.keyFor(me);
     if (own) {
       const sid = crypto.randomUUID();
@@ -764,10 +795,6 @@ export function applyRsvp(msg, who, answer) {
 }
 
 /** Опрос: extra = JSON {q, opts, votes:{voterId: index}} */
-export function applyVote(msg, voter, opt) {
-  const a = msg.att; if (!a || a.kind !== 'poll') return;
-  let o; try { o = JSON.parse(a.extra); } catch { return; }
-  if (!Array.isArray(o.opts) || opt < 0 || opt >= o.opts.length) return;
-  o.votes = o.votes || {}; o.votes[voter] = opt;
-  a.extra = JSON.stringify(o);
+export function applyVote(msg,voter,opt,at=Date.now(),rev='legacy') {
+  return changePoll(msg,o=>applyLegacy(o,voter,opt,at,rev));
 }
