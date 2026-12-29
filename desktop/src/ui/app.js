@@ -161,6 +161,15 @@ function startMain(st) {
   ctx.calls = new CallManager(client, () => ctx.prefs);
   ctx.group = new GroupCall(client, () => ctx.prefs, ctx.calls);
   ctx.calls.groupBusy = () => ctx.group.active;
+  const syncUpdateCall=()=>native.updateCallState(!!ctx.calls.busy).catch(()=>{});
+  ctx.calls.on('session',syncUpdateCall);ctx.group.on('state',syncUpdateCall);syncUpdateCall();
+  ctx.prepareUpdate=async()=>{
+    if(ctx.calls.busy)return false;
+    client.flush();
+    if(await saving!==true||ctx.calls.busy)return false;
+    await syncUpdateCall();
+    return !ctx.calls.busy;
+  };
   // Chat attachment playback yields to calls; never change the Windows mixer,
   // endpoint volume, global communications settings or OS telephony.
   const yieldChatMedia=()=>{ if(ctx.calls.busy) {
@@ -306,9 +315,7 @@ function updateBadge() {
 function checkUpdates() {
   setTimeout(async () => {
     const [inf, r] = await Promise.all([native.info(), native.checkUpdate()]);
-    if (r && cmpVer(r.version, inf.version) > 0) ui.banner.replaceChildren(h('div', { class: 'banner', onclick: async () => {
-      const result=await native.downloadUpdate(r.version);toast(result?.message||'Не удалось проверить обновление');
-    } }, '⬇ Доступна новая версия BAG ' + r.version + ' — скачать с проверкой SHA-256'));
+    if (r && cmpVer(r.version, inf.version) > 0) ui.banner.replaceChildren(h('button', { class: 'banner',onclick:()=>openSettings('about') }, '⬇ Доступна новая версия BAG ' + r.version + ' — обновить в приложении'));
   }, 8000);
 }
 

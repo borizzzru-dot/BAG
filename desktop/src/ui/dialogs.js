@@ -6,6 +6,7 @@ import { FILTERS, searchChat } from './search.js';
 import { ctx, savePrefs, applyTheme, toast, errText, open } from './ctx.js';
 import { glassSettings } from './glass-settings.js';
 import { designPalette } from './glass-design.js';
+import { updatePanel } from './update-ui.js';
 
 let modalCounter=0;
 export function modal(title, body, { cls = '', buttons = [], onClose } = {}) {
@@ -250,11 +251,12 @@ export async function openSettings(tab = 'profile') {
           h('button', { class: 'btn', onclick: () => { dlog('проверка', 'тестовая запись'); draw(); } }, 'Тестовая запись')),
         h('p', { class: 'hint' }, 'В отчёт попадают версия программы, настройки звонков и последние события и ошибки. Содержимое переписки, ключи и пароли в него не входят.'));
     },
-    async about(p) {
+    async about(p,reg) {
       const inf = await ctx.native.info();
-      const upd = h('div', { class: 'hint' });
+      const update=updatePanel({native:ctx.native,info:inf,prepare:()=>ctx.prepareUpdate?.(),confirm:confirmBox,busy:()=>!!ctx.calls?.busy});
+      reg(update.dispose);
       p.append(h('h3', null, 'BAG для Windows ' + inf.version), h('p', { class: 'hint' }, `Electron ${inf.electron} · Chromium ${inf.chrome}${inf.portable ? ' · портативная версия' : ''}`), h('p', { class: 'hint' }, 'Сервер: ' + st.serverUrl),
-        h('button', { class: 'btn', onclick: async () => { upd.textContent = 'Проверяю…'; const r = await ctx.native.checkUpdate(); if (!r) upd.textContent = 'Не удалось проверить или версий для Windows ещё нет.'; else if (cmpVer(r.version, inf.version) > 0) { clear(upd); upd.append(`Доступна версия ${r.version}. `, h('button', { class: 'btn', onclick: async () => { upd.textContent='Скачиваю и проверяю…'; const result=await ctx.native.downloadUpdate(r.version);upd.textContent=result?.message||'Не удалось подтвердить обновление'; } }, 'Скачать с проверкой SHA-256')); } else upd.textContent = 'У вас последняя версия.'; } }, 'Проверить обновления'), upd,
+        update.panel,
         h('h3', null, 'Лицензии'), h('p', { class: 'hint' }, 'Электрон и Chromium (MIT, BSD-3-Clause и др.), WebRTC — BSD-3-Clause, шумо- и эхоподавление — встроенные модули WebRTC (BSD-3-Clause). Программа распространяется без нарушения лицензий компонентов; полный перечень — в файле LICENSES.chromium.html рядом с программой.'),
         h('h3', null, 'Аккаунт'), h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox('Выйти из аккаунта?', 'Переписка и ключ будут удалены с этого компьютера. Вернуться можно по коду с другого вашего устройства — но история до этого момента останется только там.', 'Выйти', true)) { m.close(); ctx.logout(); } } }, 'Выйти из аккаунта на этом компьютере'));
     },

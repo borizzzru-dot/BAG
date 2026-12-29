@@ -21,7 +21,7 @@ function selectRelease(list,portable=false,requested=null){
   return found.sort((a,b)=>cmp(b.version,a.version))[0]||null;
 }
 async function releases(fetch){
-  const r=await fetch(BASE,{headers:{'User-Agent':'BAG-Desktop',Accept:'application/vnd.github+json'},redirect:'error',cache:'no-store'});
+  const r=await fetch(BASE,{signal:AbortSignal.timeout(30000),headers:{'User-Agent':'BAG-Desktop',Accept:'application/vnd.github+json'},redirect:'error',cache:'no-store'});
   if(!r.ok)throw Error('release metadata unavailable');
   const chunks=[];let size=0;
   for await(const c of r.body){size+=c.length;if(size>2*1024*1024)throw Error('release metadata too large');chunks.push(Buffer.from(c));}
@@ -31,14 +31,14 @@ function redirectAllowed(raw){
   try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&hosts.has(u.hostname)&&!u.hash;}
   catch(_){return false;}
 }
-async function downloadVerified({fetch,asset,dest}){
+async function downloadVerified({fetch,asset,dest,onProgress=()=>{},signal,markInternet=false}){
   // Caller passes freshly selected trusted GitHub metadata, never a renderer URL/hash.
   const name='BAG-'+(/Portable/.test(asset.name)?'Portable':'Setup')+'-'+asset.version+'.exe';
   if(!VERSION.test(asset.version)||asset.name!==name||asset.download!==LINK+'/download/win-v'+asset.version+'/'+name||
      !/^[a-f0-9]{64}$/.test(asset.sha256||'')||!Number.isSafeInteger(asset.size)||asset.size<1||asset.size>MAX_ASSET)throw Error('invalid release metadata');
   let u=asset.download,r;
   for(let i=0;i<=4;i++){
-    r=await fetch(u,{redirect:'manual',cache:'no-store',headers:{'User-Agent':'BAG-Desktop'}});
+    r=await fetch(u,{signal,redirect:'manual',cache:'no-store',headers:{'User-Agent':'BAG-Desktop'}});
     if(r.status>=300&&r.status<400){
       const loc=r.headers.get('location');try{await r.body?.cancel();}catch(_){}
       if(i===4||!redirectAllowed(loc))throw Error('untrusted update redirect');
@@ -53,16 +53,41 @@ async function downloadVerified({fetch,asset,dest}){
   let fh;
   try{
     fh=await fs.promises.open(temp,'wx',0o600);
-    let got=0;const h=crypto.createHash('sha256');
+    let got=0,last=-1;const h=crypto.createHash('sha256');onProgress({received:0,total:asset.size});
     for await(const chunk of r.body){
-      const b=Buffer.from(chunk);got+=b.length;
+      signal?.throwIfAborted();const b=Buffer.from(chunk);got+=b.length;
       if(got>asset.size)throw Error('update exceeds verified size');
       h.update(b);let n=0;
       while(n<b.length){const w=await fh.write(b,n,b.length-n,null);if(!w.bytesWritten)throw Error('short write');n+=w.bytesWritten;}
+      const pct=Math.floor(got*100/asset.size);if(pct!==last){last=pct;onProgress({received:got,total:asset.size});}
     }
     if(got!==asset.size||h.digest('hex')!==asset.sha256)throw Error('update integrity check failed');
-    await fh.sync();await fh.close();fh=null;
-    await fs.promises.rename(temp,dest);return true;
+    signal?.throwIfAborted();await fh.sync();await fh.close();fh=null;
+    if(markInternet)await writeInternetMark(temp,asset.download);
+    signal?.throwIfAborted();await fs.promises.rename(temp,dest);
+    if(markInternet&&!await hasInternetMark(dest,asset.download)){await fs.promises.unlink(dest);throw Error('Windows security zone unavailable');}
+    return true;
   }finally{if(fh)try{await fh.close();}catch(_){}try{await fs.promises.unlink(temp);}catch(_){}}
 }
-module.exports={selectRelease,releases,downloadVerified,cmp,redirectAllowed,MAX_ASSET};
+// Windows Attachment Manager/SmartScreen uses the Internet zone ADS. Fail
+// closed on filesystems which cannot preserve it. It is not a signature.
+function internetMark(url){return '[ZoneTransfer]\r\nZoneId=3\r\nHostUrl='+url+'\r\n';}
+async function writeInternetMark(file,url){
+  if(process.platform!=='win32')throw Error('Windows security zone unavailable');
+  await fs.promises.writeFile(file+':Zone.Identifier',internetMark(url),{encoding:'utf8',flag:'wx'});
+  if(!await hasInternetMark(file,url))throw Error('Windows security zone unavailable');
+}
+async function hasInternetMark(file,url){
+  if(process.platform!=='win32')return false;
+  try{return await fs.promises.readFile(file+':Zone.Identifier','utf8')===internetMark(url);}catch{return false;}
+}
+async function verifyLocal(file,asset,{markInternet=true}={}){
+  const stat=await fs.promises.lstat(file);
+  if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==asset.size||await fs.promises.realpath(file)!==file)throw Error('update file changed');
+  if(markInternet&&!await hasInternetMark(file,asset.download))throw Error('Windows security zone unavailable');
+  const h=crypto.createHash('sha256');let size=0;
+  for await(const b of fs.createReadStream(file)){size+=b.length;if(size>asset.size)throw Error('update file changed');h.update(b);}
+  if(size!==asset.size||h.digest('hex')!==asset.sha256)throw Error('update file changed');
+  return true;
+}
+module.exports={selectRelease,releases,downloadVerified,cmp,redirectAllowed,MAX_ASSET,verifyLocal,writeInternetMark,hasInternetMark};

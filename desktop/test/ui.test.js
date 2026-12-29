@@ -674,3 +674,32 @@ test('BAG glass appearance at 100/125/150/200%: keyboard, narrow layout, no clip
  if(await a.ev(`matchMedia('(prefers-reduced-transparency: reduce)').matches`))assert.equal(await a.ev(`__bag.glassAppearance.accessible&&__bag.glassAppearance.colors.chrome===1`),true);
  await a.cdp('Emulation.setEmulatedMedia',{features:[]});
 });
+
+test('Обновления: реальное меню О программе, загрузка, отмена, явное подтверждение и сохранение данных', async()=>{
+ const a=await newApp(99,'Updater','ui_updater');
+ // Test-only synthetic native boundary, not a production update flag or real executable.
+ await a.ev(`(()=>{window.__updateFixture={calls:[],listener:null,resolve:null,active:false};const f=__updateFixture;
+ const ctx=window.__bag;ctx.native={...ctx.native,info:async()=>({version:'0.6.1',electron:'fixture',chrome:'fixture'}),checkUpdate:async()=>({version:'0.6.2',size:2048}),onUpdateProgress:fn=>(f.listener=fn,()=>{f.listener=null;}),downloadUpdate:v=>{f.calls.push('download:'+v);return new Promise(resolve=>f.resolve=resolve)},cancelUpdate:async()=>{f.calls.push('cancel');f.resolve({ok:false,message:'Скачивание отменено'});},launchUpdate:async v=>{f.calls.push('launch:'+v);return {ok:true,message:'Окно установки открыто.'};}};const prepare=ctx.prepareUpdate;ctx.prepareUpdate=async()=>{f.calls.push('save');return prepare();};})()`);
+ await rclick(a,'.side-h .ibtn[title="Настройки"]');
+ await a.until(`!!document.querySelector('.ov nav button[data-t="about"]')`);
+ await rclick(a,'.ov nav button[data-t="about"]');
+ const section='section[aria-label="Обновления BAG"]';
+ await a.until(`!!document.querySelector('${section}')`);
+ const button=async text=>{const sel=await a.ev(`(()=>{const b=[...document.querySelectorAll('${section} button')].find(x=>x.textContent===${JSON.stringify(text)});if(!b)return null;b.dataset.updateTest='yes';return '[data-update-test="yes"]';})()`);assert(sel);await rclick(a,sel);await a.ev(`document.querySelector('[data-update-test="yes"]')?.removeAttribute('data-update-test')`);};
+ await button('Проверить обновления');await a.until(`document.querySelector('${section}').textContent.includes('0.6.2')`);
+ await button('Скачать обновление');await a.until('typeof __updateFixture.resolve==="function"');
+ await a.ev(`__updateFixture.listener({state:'downloading',received:1024,total:2048})`);
+ await a.until(`document.querySelector('${section} progress').value===50`);
+ await button('Отменить скачивание');await a.until(`document.querySelector('${section}').textContent.includes('Скачивание отменено')`);
+ await button('Скачать обновление');await a.until(`__updateFixture.calls.filter(v=>v.startsWith('download')).length===2`);
+ await a.ev(`__updateFixture.resolve({ok:true,ready:true,message:'Файл проверен'})`);
+ await a.until(`document.querySelector('${section}').textContent.includes('Установить обновление')`);
+ await button('Установить обновление');await a.until(`[...document.querySelectorAll('.dlg h2')].some(x=>x.textContent==='Открыть установщик BAG?')`);
+ assert.equal(await a.ev(`__updateFixture.calls.some(x=>x.startsWith('launch:'))`),false);
+ await a.ev(`[...document.querySelectorAll('.ov:last-child .dlg-f button')].find(x=>x.textContent==='Отмена').click()`);
+ await a.until(`!document.querySelector('${section} .btn.primary:disabled')`);
+ await button('Установить обновление');await a.until(`[...document.querySelectorAll('.dlg h2')].some(x=>x.textContent==='Открыть установщик BAG?')`);
+ await a.ev(`[...document.querySelectorAll('.ov:last-child .dlg-f button')].find(x=>x.textContent==='Открыть установщик').click()`);
+ await a.until(`__updateFixture.calls.includes('launch:0.6.2')`);
+ assert.deepEqual(await a.ev('__updateFixture.calls.slice(-2)'),['save','launch:0.6.2']);
+});

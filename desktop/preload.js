@@ -47,5 +47,10 @@ contextBridge.exposeInMainWorld('native', {
   info: () => ipcRenderer.invoke('app:info'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   downloadUpdate: (version) => ipcRenderer.invoke('update:download', version),
+  cancelUpdate: () => ipcRenderer.invoke('update:cancel'),
+  launchUpdate: version => ipcRenderer.invoke('update:launch',version),
+  showUpdateFolder: version => ipcRenderer.invoke('update:folder',version),
+  updateCallState: busy => ipcRenderer.invoke('update:call-state',busy),
+  onUpdateProgress: on('update:progress'),
   onFocus: on('focus'), onOpenChat: on('open-chat'), onOpenCall: on('open-call'),
 });

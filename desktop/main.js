@@ -22,7 +22,7 @@ function savePrefs() { try { fs.writeFileSync(prefsFile(), JSON.stringify(prefs)
 // ---------- секреты (закрытый ключ и токен устройства): защита Windows + резервная копия, см. vault.js ----------
 const { createVault, createMainLog } = require('./vault.js');
 const { createDataVault, createHashSessions, protectedStorage } = require('./data-vault.js');
-const { selectRelease, releases, downloadVerified, cmp } = require('./verified-update.js');
+const { selectRelease, releases, downloadVerified, verifyLocal, cmp } = require('./verified-update.js');
 let vault = null, dataVault = null, hashSessions = null, mlog = null;
 const mainLog = (t) => { try { mlog?.write(t); } catch {} };
 function initVault() {
@@ -285,24 +285,79 @@ function setupIpc() {
     return true;
   });
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform, portable: !!process.env.PORTABLE_EXECUTABLE_DIR }));
-  let updateBusy=false;
+  let updateBusy=false, updateAbort=null, stagedUpdate=null, callBusy=true;
   const portable=()=>!!process.env.PORTABLE_EXECUTABLE_DIR;
-  sensitive('update:check',async()=>{
-    try{return selectRelease(await releases(net.fetch.bind(net)),portable());}catch(_){return null;}
+  const fetcher=net.fetch.bind(net);
+  const result=(ok,message,extra={})=>({ok,message,...extra});
+  const progress=(state,received=0,total=0)=>send('update:progress',{state,received,total});
+  // Only the authenticated main renderer, not chat content, may report its
+  // call state. Start blocked and reset on navigation/crash.
+  sensitive('update:call-state',busy=>{callBusy=busy!==false;return true;});
+  const resetUpdateCall=()=>{callBusy=true;};
+  app.on('web-contents-created',(_e,wc)=>{
+    wc.on('render-process-gone',resetUpdateCall);
+    wc.on('did-start-navigation',(_e,d)=>{if(typeof d!=='object'||d.isMainFrame)resetUpdateCall();});
   });
+  sensitive('update:check',async()=>{
+    try{return selectRelease(await releases(fetcher),portable());}catch(_){return null;}
+  });
+  sensitive('update:cancel',()=>{updateAbort?.abort();return true;});
   sensitive('update:download',async version=>{
-    if(updateBusy)return {ok:false,message:'Обновление уже скачивается'};
+    if(updateBusy)return result(false,'Обновление уже скачивается');
+    if(process.platform!=='win32')return result(false,'Обновления доступны только в Windows');
+    updateBusy=true;updateAbort=new AbortController();let dir=null;
+    try{
+      if(typeof version!=='string'||version.length>20)return result(false,'Некорректная версия');
+      progress('checking');
+      const found=selectRelease(await releases(fetcher),portable(),version);
+      if(!found||cmp(found.version,app.getVersion())<=0)return result(false,'Не удалось подтвердить новую версию и SHA-256');
+      // Fresh directory controlled by this process, no user/renderer path or
+      // overwrite of an existing executable; portable is saved side by side.
+      if(stagedUpdate?.asset.version===version){
+        try{await verifyLocal(stagedUpdate.file,found);return result(true,'Файл уже скачан и проверен',{ready:true,portable:portable()});}catch{stagedUpdate=null;}
+      }
+      dir=await fs.promises.mkdtemp(path.join(await fs.promises.realpath(app.getPath('downloads')),'BAG-update-'));
+      const file=path.join(dir,found.name);
+      await downloadVerified({fetch:fetcher,asset:found,dest:file,signal:AbortSignal.any([updateAbort.signal,AbortSignal.timeout(30*60*1000)]),markInternet:true,onProgress:({received,total})=>progress('downloading',received,total)});
+      progress('verifying',found.size,found.size);
+      await verifyLocal(file,found);updateAbort.signal.throwIfAborted();
+      stagedUpdate={asset:found,file};dir=null;
+      return result(true,'Файл скачан, размер и SHA-256 проверены.',{ready:true,portable:portable()});
+    }catch(error){
+      return result(false,updateAbort.signal.aborted?'Скачивание отменено':error?.message==='Windows security zone unavailable'?'Не удалось сохранить отметку безопасности Windows. Файл не будет запущен.':'Не удалось скачать или подтвердить целостность обновления');
+    }finally{
+      if(dir)await fs.promises.rm(dir,{recursive:true,force:true}).catch(()=>{});
+      updateAbort=null;updateBusy=false;progress('idle');
+    }
+  });
+  // The portable executable is never replaced while it is running. The
+  // user receives the verified new version alongside the old one.
+  sensitive('update:folder',async version=>{
+    if(updateBusy||!stagedUpdate||version!==stagedUpdate.asset.version)return result(false,'Сначала скачайте обновление');
+    try{await verifyLocal(stagedUpdate.file,stagedUpdate.asset);shell.showItemInFolder(stagedUpdate.file);return result(true,'Закройте старую портативную версию BAG и откройте скачанный файл.');}
+    catch{return result(false,'Не удалось подтвердить скачанный файл. Скачайте заново.');}
+  });
+  sensitive('update:launch',async version=>{
+    if(process.platform!=='win32'||portable())return result(false,'Портативную версию откройте из папки после завершения старой версии.');
+    if(updateBusy||!stagedUpdate||version!==stagedUpdate.asset.version)return result(false,'Сначала скачайте обновление');
+    if(callBusy)return result(false,'Сначала завершите звонок');
     updateBusy=true;
     try{
-      if(typeof version!=='string'||version.length>20)return {ok:false,message:'Некорректная версия'};
-      const found=selectRelease(await releases(net.fetch.bind(net)),portable(),version);
-      if(!found||cmp(found.version,app.getVersion())<=0)return {ok:false,message:'Не удалось подтвердить новую версию и SHA-256'};
-      const target=await dialog.showSaveDialog(win,{title:'Сохранить проверенное обновление BAG',defaultPath:found.name,filters:[{name:'Приложение Windows',extensions:['exe']}]});
-      if(target.canceled||!target.filePath)return {ok:false,message:'Скачивание отменено'};
-      await downloadVerified({fetch:net.fetch.bind(net),asset:found,dest:target.filePath});
-      shell.showItemInFolder(target.filePath);
-      return {ok:true,message:'Файл скачан, размер и SHA-256 проверены. Запустите установщик вручную.'};
-    }catch(_){return {ok:false,message:'Не удалось скачать или подтвердить целостность обновления'};}
+      const pending=stagedUpdate;
+      const found=selectRelease(await releases(fetcher),false,version);
+      if(!found||cmp(found.version,app.getVersion())<=0||found.sha256!==pending.asset.sha256||found.size!==pending.asset.size)throw Error('release changed');
+      await verifyLocal(pending.file,found);
+      if(callBusy)return result(false,'Сначала завершите звонок');
+      const answer=await dialog.showMessageBox(win,{type:'warning',title:'Обновление BAG',message:'Открыть установщик BAG '+found.version+'?',detail:'Файл проверен по SHA-256. Проверка не подтверждает цифровую подпись издателя. Не отключайте защиту Windows. Если система заблокирует файл, отмените установку.',buttons:['Отмена','Открыть установщик'],defaultId:0,cancelId:0,noLink:true});
+      if(answer.response!==1)return result(false,'Установка отменена');
+      await verifyLocal(pending.file,found);
+      if(callBusy)return result(false,'Сначала завершите звонок');
+      // Called only after an explicit in-app confirmation and durable state
+      // flush. No child_process, no silent options, no elevation or disabling
+      // OS security; open the marked file using Windows' regular shell.
+      const error=await shell.openPath(pending.file);
+      return error?result(false,'Windows не открыла установщик. Обновление не установлено.'):result(true,'Окно установки открыто. Завершите установку в Windows.');
+    }catch{return result(false,'Не удалось повторно подтвердить обновление. Скачайте заново.');}
     finally{updateBusy=false;}
   });
 }
