@@ -147,9 +147,11 @@ test('чат во время звонка: колонка сжимается в�
   await a.until(`!!document.querySelector('.ov .dlg')`, 5000);
   assert.equal(await a.ev(`(()=>{const o=document.querySelector('.ov');return Number(getComputedStyle(o).zIndex)>Number(getComputedStyle(document.querySelector('.call')).zIndex)})()`), true, 'окно должно быть поверх звонка');
   await a.ev(`document.querySelectorAll('.ov').forEach(e=>e.remove())`);
-  // файл из диалога выбора уходит как вложение
+  // File chosen during a call is reviewed first and only sent on explicit confirmation.
   await a.ev(`(()=>{const i=document.querySelector('.chat input[type=file]');const dt=new DataTransfer();dt.items.add(new File(['hello'],'в-звонке.txt',{type:'text/plain'}));i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await a.until(`[...document.querySelectorAll('.chat .msg')].some(e=>e.textContent.includes('в-звонке.txt'))`, 8000);
+  await a.until(`!!document.querySelector('.bag-media-stage [title="Отправить медиа"]')`);
+  await rclick(a,'.bag-media-stage [title="Отправить медиа"]');
+  await a.until(`[...document.querySelectorAll('.chat .msg')].some(e=>e.textContent.includes('в-звонке.txt'))`, 15000);
   // Esc в поле чата не сворачивает звонок
   await a.ev(`document.querySelector('.chat .composer textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
   assert.equal(await a.ev(`document.querySelector('.call').classList.contains('min')`), false);

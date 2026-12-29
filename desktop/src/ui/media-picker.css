@@ -1,0 +1,27 @@
+/* Unified compact media dock; composer remains above it, in bot-stack. */
+.bag-media-picker{display:flex;flex-direction:column;gap:8px;width:min(100%,540px);align-self:center;margin:0 auto;padding:10px;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:16px;box-shadow:var(--shadow);max-height:min(42vh,430px);min-height:220px;overflow:hidden}
+.art-tabs,.art-tools,.klipy-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.art-tabs{justify-content:center}.art-tabs .btn{min-height:36px}.art-tabs .btn:last-child{margin-left:auto}
+.art-tabs .active,.art-tools .active,.art-filters .active{background:var(--accent);color:var(--accent-t)}
+.art-tools>.inp,.klipy-row>.inp{flex:1;min-width:100px}.art-filters{display:flex;overflow-x:auto;gap:5px;width:100%;flex-wrap:nowrap;padding:2px}
+.art-filters .btn{white-space:nowrap;flex:none;font-size:12px}
+.art-body,.klipy-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.art-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(53px,1fr));gap:5px}
+.art-tile{border:1px solid transparent;background:var(--panel2);padding:4px;border-radius:11px;position:relative;aspect-ratio:1;min-width:0;display:grid;place-items:center;cursor:pointer;color:var(--text)}
+.art-tile:hover,.art-tile:focus-visible{outline:2px solid var(--accent)}.art-tile img{width:100%;height:100%;object-fit:contain}
+.art-favorite{position:absolute;right:3px;top:0;font-size:13px;color:#ffbe43;z-index:1}.emoji-glyph{font-size:27px}.art-hint{margin:5px;font-size:11px}
+@keyframes bag-emoji-pulse{0%,100%{transform:none}25%{transform:scale(1.12) rotate(-5deg)}70%{transform:scale(.95) rotate(5deg)}}
+.art-tile:hover .emoji-glyph.animated,.art-tile:focus-visible .emoji-glyph.animated,.emoji-glyph.play{animation:bag-emoji-pulse .8s ease-in-out 1}
+.bag-live-emoji{font-size:40px;line-height:1.2}.bag-emoji-motion{animation:bag-emoji-pulse .6s ease-in-out 3}
+@media(prefers-reduced-motion:reduce){.emoji-glyph.animated,.bag-emoji-motion{animation:none!important}}
+.klipy-panel{display:flex;flex-direction:column;min-height:0;height:100%;gap:5px}.klipy-attribution{font-size:11px;color:var(--muted);justify-content:space-between}.klipy-attribution .btn{font-size:11px}
+.klipy-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:7px;padding:4px}
+.klipy-tile{position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;min-height:62px;aspect-ratio:1.55;border:0;background:var(--panel2);color:var(--text);border-radius:12px;padding:0;cursor:pointer;width:100%}
+.klipy-tile:focus-visible{outline:2px solid var(--accent)}.klipy-tile:disabled{cursor:default;opacity:1}.klipy-tile .klipy-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.klipy-category-title{position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.66);color:#fff;padding:6px;text-align:left;font-size:13px}
+.klipy-fallback{font-size:12px;text-align:center;padding:0 6px 16px}.klipy-credit{position:absolute;bottom:2px;left:2px;background:rgba(0,0,0,.65);color:white;z-index:1;border-radius:4px;padding:2px 5px;max-width:94%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px}
+.klipy-card{position:relative;min-width:100px;max-width:min(260px,60vw);border-radius:9px;overflow:hidden}.klipy-card .klipy-media{width:min(240px,52vw);min-height:64px}.klipy-card .klipy-media:not(:empty){min-height:0}.klipy-card .klipy-media img{display:block;max-width:100%;max-height:320px;object-fit:contain;border-radius:9px}.klipy-card .hint{display:block;padding:6px}.klipy-card [hidden],.klipy-panel [hidden]{display:none!important}
+.bag-art-creator,.klipy-report{border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--text);padding:18px;width:min(480px,90vw);max-height:88vh;overflow:auto;box-shadow:var(--shadow)}
+.bag-art-creator::backdrop,.klipy-report::backdrop{background:rgba(0,0,0,.45)}
+.bag-art-creator>input,.bag-art-creator>label{display:block;width:100%;margin:8px 0}.art-canvas,.art-preview{width:min(256px,70vw);height:auto;aspect-ratio:1;display:block;margin:8px auto;object-fit:contain;border:1px solid var(--line);background:repeating-conic-gradient(var(--panel2) 0% 25%,var(--panel) 0% 50%) 50%/18px 18px}
+.art-preview:not([src]){display:none}.art-canvas{touch-action:none;cursor:crosshair}.art-editor-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}

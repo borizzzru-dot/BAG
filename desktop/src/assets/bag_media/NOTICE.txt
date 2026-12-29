@@ -1,0 +1,59 @@
+BAG media collection · curated 29 December 2026
+
+STICKERS
+Microsoft Fluent Emoji (3D PNG), Copyright (c) Microsoft Corporation.
+MIT license: https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/LICENSE
+Full accompanying license text: FLUENT_LICENSE.txt.
+PNGs resized to max 192px for BAG, no original character modifications.
+
+ANIMATED GIFS
+Animated Noto Emoji by Google LLC.
+Creative Commons Attribution 4.0 International (CC BY 4.0).
+Official source and licensing FAQ: https://googlefonts.github.io/noto-emoji-animation/
+Full license: https://creativecommons.org/licenses/by/4.0/
+Adaptations: resized (128–160px), frame sampling, palette reduction and
+re-encoded as GIFs with embedded credit comments. No endorsement implied.
+No assets are fetched at runtime. Original BAG artwork remains in BAG классика.
+
+File-by-file source and stored Git blob SHA:
+sticker_smile.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Grinning%20face/3D/grinning_face_3d.png | 91eb0305bd1705fd5834c6346e7d79e2154ac30b
+sticker_laugh.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Face%20with%20tears%20of%20joy/3D/face_with_tears_of_joy_3d.png | 5dfe3af6a426fb8bd4ca22c02e2cb811b8264e8e
+sticker_love.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Smiling%20face%20with%20hearts/3D/smiling_face_with_hearts_3d.png | 6298ed2b3e1e3b48dfc2637f54838fbde9eb8370
+sticker_wink.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Winking%20face/3D/winking_face_3d.png | 9f00e2149356c02dadc7a87d2ec9370a579b07a7
+sticker_cool.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Smiling%20face%20with%20sunglasses/3D/smiling_face_with_sunglasses_3d.png | dcf9908048502dd4f7eb54db2fba945e93570fcc
+sticker_plead.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Pleading%20face/3D/pleading_face_3d.png | 53b92954dc978841d3cdde38892163e75dcbae4c
+sticker_cry.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Loudly%20crying%20face/3D/loudly_crying_face_3d.png | 82d0cf51ad3e016bc1d790e3f7a67b7f1d385804
+sticker_mindblown.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Exploding%20head/3D/exploding_head_3d.png | ac128ab48cd43a1383b590bedd265a4e9b68dc04
+sticker_party.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Partying%20face/3D/partying_face_3d.png | 5d38b60ea0937c0cb525bfeb8ea331aae77f4932
+sticker_think.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Thinking%20face/3D/thinking_face_3d.png | 6d337bf92fe2c320be4c43642b967444bf7ce44c
+sticker_thumb.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Thumbs%20up/Default/3D/thumbs_up_3d_default.png | ed11e86988939c8f4823a9c6078de2b1bfdc4a3d
+sticker_clap.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Clapping%20hands/Default/3D/clapping_hands_3d_default.png | e845a2e6a9680fea7d7f2f575ec6b618efcb1df2
+sticker_fire.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Fire/3D/fire_3d.png | 17a7a4d889b6fe13cb4468e7967dfbf4e1994289
+sticker_rose.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Rose/3D/rose_3d.png | 3cc02f274984bf02f78750ad40c8c7e2402ba0ae
+sticker_gift.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Wrapped%20gift/3D/wrapped_gift_3d.png | e7f80aca7e137d954dc07447853d9d1b729a541b
+sticker_cake.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Birthday%20cake/3D/birthday_cake_3d.png | 11dd2f5381c2a7bd27784256a492da1ef23de25b
+sticker_dog.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Dog%20face/3D/dog_face_3d.png | cb123fa18d3aaa884e06a801641245f19372ac64
+sticker_panda.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Panda/3D/panda_3d.png | 51bd389bb96f894e039d1cf425fc7b3fa3f00f63
+sticker_bear.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Bear/3D/bear_3d.png | d2d946b3e673d443341717a82b757f57091a71d7
+sticker_rabbit.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Rabbit%20face/3D/rabbit_face_3d.png | 8072d56d9a4be2c18c8ee1aac7a5d4e7220575cb
+sticker_frog.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Frog/3D/frog_3d.png | 3c19bc7921b4d415a777c330ba52722ed0ede3fe
+sticker_owl.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Owl/3D/owl_3d.png | c452232a7ab4ea3af8520793472917827aeef6a9
+sticker_butterfly.png | https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Butterfly/3D/butterfly_3d.png | 4120ecebeb1ea77d0f3d0571957193d399fb6966
+gif_laugh.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f602/512.gif | de9f334d8d12a25c33691ea64b86972c75b1b913 | 20 (144, 144) 169780
+gif_rofl.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f923/512.gif | ef5949d015a84aa156d6e14ec945e7112384d763 | 15 (144, 144) 123436
+gif_love.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f970/512.gif | abea578bbd52ae7c01f8afe0ca3349aa08626a05 | 25 (144, 144) 198775
+gif_kiss.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f618/512.gif | 066b062283120e37771f1318a3d372f0c59f4a5c | 18 (144, 144) 158222
+gif_wink.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f609/512.gif | 5a6a58d16c52160865ae9c50fb79d32627b5b5b3 | 19 (144, 144) 172837
+gif_party.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f973/512.gif | bfb8cfc90244f9f2366796315e5f5fde351c4fb4 | 27 (160, 160) 195600
+gif_cool.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f60e/512.gif | c42cbbed9aca71c358e2d7d49cdb9fb7154b35bf | 21 (144, 144) 166580
+gif_cry.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f62d/512.gif | f5c24e88ca00d49d45800ecc5d8e80bf4b1acf4e | 20 (144, 144) 176254
+gif_mindblown.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f92f/512.gif | 8d502abb6d9b56b1760b32143cd54201ea0575d7 | 21 (144, 144) 138552
+gif_think.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f914/512.gif | 4b8b04a2fbfd22acf8408ddff6298e14e07fb7a8 | 20 (144, 144) 185040
+gif_thumb.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f44d/512.gif | 25e813939e617c7e295fcfcc3c1c30c3d01319ba | 24 (160, 160) 154159
+gif_clap.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f44f/512.gif | 4e8a8ab119bddb58a6dce5cb88d36124275cb50e | 22 (160, 160) 133491
+gif_wave.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f44b/512.gif | 176db2a727c753f957a64c86ea46f90d80850fcf | 23 (160, 160) 129841
+gif_heart.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/2764_fe0f/512.gif | 35770610e9ae2700f8f32c4e0dd5999771f002bc | 28 (160, 160) 126866
+gif_fire.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f525/512.gif | ed17bacb2df02a9860c1336d2f44db8a63186a82 | 17 (128, 128) 82675
+gif_confetti.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f389/512.gif | 908d2e8083d5a9a4a0c39264fbef0c7fb8d32a22 | 21 (128, 128) 77533
+gif_sparkles.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/2728/512.gif | 4aa6001df5236500fa825a220e6cf7c587336cb9 | 21 (144, 144) 47186
+gif_rocket.gif | https://fonts.gstatic.com/s/e/notoemoji/latest/1f680/512.gif | 846ea9edbabacac8deac1a92a69ef22bbd013df6 | 20 (160, 160) 139416

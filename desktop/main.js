@@ -37,7 +37,7 @@ function initVault() {
 
 // ---------- окно ----------
 const SRC = path.join(__dirname, 'src');
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.gif': 'image/gif', '.txt': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
 
 const sttFile = () => path.join(app.getPath('userData'), 'stt', 'vosk-ru-0.22.tar.gz');
 
@@ -140,6 +140,27 @@ function setupIpc() {
     if (!win || e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) return null;
     return require('./src/core/map-tiles.cjs').loadTiles(session.defaultSession, tiles);
   });
+  // Tightly scoped client-direct provider service. No renderer HTTP proxy,
+  // persisted provider key, media cache or relaxation of the existing CSP.
+  let klipyService,klipyOwnerId=null;
+  const klipyOwner=e=>win&&!win.isDestroyed()&&e.sender===win.webContents&&
+    e.senderFrame?.routingId===win.webContents.mainFrame.routingId&&e.senderFrame?.processId===win.webContents.mainFrame.processId&&e.senderFrame?.url==='app://bag/ui/index.html';
+  const klipy=()=>klipyService ||= import('./src/core/klipy.js').then(({createKlipyService})=>{
+    // The synthetic transport exists only in the source test directory,
+    // excluded from installers by electron-builder's files allowlist.
+    const fetcher=!app.isPackaged&&process.argv.includes('--bag-klipy-test-fixture')?require('./test/klipy-fixture.cjs').fetcher:(url,opts)=>net.fetch(url,opts);
+    return createKlipyService(fetcher);
+  });
+  ipcMain.handle('klipy:consent',async(e,v)=>{if(!klipyOwner(e))return false;klipyOwnerId=e.sender.id;(await klipy()).setConsent(v===true);return true});
+  ipcMain.handle('klipy:key',async(e,v)=>klipyOwner(e)?(await klipy()).setKey(v):false);
+  ipcMain.handle('klipy:clear-key',async(e)=>{if(klipyOwner(e))(await klipy()).clearKey()});
+  ipcMain.handle('klipy:request',async(e,o)=>klipyOwner(e)?(await klipy()).request(o):{ok:false});
+  ipcMain.on('klipy:cancel',async(e,id)=>{if(klipyOwner(e))(await klipy()).cancel(id)});
+  app.on('web-contents-created',(_e,wc)=>{
+    const id=wc.id;const reset=()=>{if(id===klipyOwnerId){klipyOwnerId=null;klipyService?.then(s=>s.setConsent(false))}};
+    wc.on('render-process-gone',reset);wc.on('did-start-navigation',(_event,details)=>{if(typeof details==='object'?details.isMainFrame:true)reset()});
+    wc.on('destroyed',reset);
+  });
   ipcMain.handle('secret:get', () => { const r = vault.get(); mainLog('чтение секрета: ' + (r.value ? 'прочитан (' + r.source + ')' : 'нет данных')); return r.value; });
   ipcMain.handle('secret:set', (_e, o) => vault.set(o));
   ipcMain.handle('secret:clear', () => { mainLog('секрет удалён (выход из аккаунта)'); return vault.clear(); });
@@ -178,6 +199,28 @@ function setupIpc() {
     const r = await dialog.showSaveDialog(win, { defaultPath: path.basename(String(name || 'file')) });
     if (r.canceled || !r.filePath) return false;
     await fs.promises.writeFile(r.filePath, Buffer.from(bytes)); return true;
+  });
+  // Open only a verified passive media container from the trusted main frame,
+  // after a native Save dialog. No arbitrary path IPC or silent temp export.
+  ipcMain.handle('file:save-open-media', async (e, name, bytes, mime) => {
+    try {
+      if(!win||win.isDestroyed()||e.sender!==win.webContents||!e.senderFrame||e.senderFrame.routingId!==win.webContents.mainFrame.routingId||
+          e.senderFrame.processId!==win.webContents.mainFrame.processId||!e.senderFrame.url.startsWith('app://bag/ui/')) return {ok:false,error:'Недопустимый источник запроса'};
+      const policy=await import('./src/core/media-policy.js');
+      if(!(bytes instanceof ArrayBuffer)&&!ArrayBuffer.isView(bytes))return {ok:false,error:'Некорректный файл'};
+      const raw=Buffer.from(bytes instanceof ArrayBuffer?bytes:bytes.buffer,bytes.byteOffset||0,bytes.byteLength);
+      if(raw.length<=0||raw.length>policy.MEDIA_LIMIT)return {ok:false,error:'Недопустимый размер файла'};
+      const media=policy.sniffMedia(raw.subarray(0,4096),name,mime);
+      if(!media)return {ok:false,error:'Формат не разрешён для открытия в другой программе'};
+      const r=await dialog.showSaveDialog(win,{title:'Сохранить и открыть медиа',defaultPath:policy.safeMediaName(name,media),
+        filters:[{name:media.kind==='image'?'Изображение':'Видео',extensions:media.extensions}]});
+      if(r.canceled||!r.filePath)return {ok:false,canceled:true};
+      if(!policy.permitsMediaExtension(path.basename(r.filePath),media))return {ok:false,error:'Укажите безопасное расширение файла: '+media.extensions.join(', ')};
+      // The native dialog is the user's chosen destination, not a peer path.
+      await fs.promises.writeFile(r.filePath,raw);
+      const failure=await shell.openPath(r.filePath);
+      return failure?{ok:false,error:'Файл сохранён, но открыть его не удалось'}:{ok:true};
+    }catch{return {ok:false,error:'Не удалось сохранить и открыть файл'};}
   });
   ipcMain.handle('file:open', async (_e, opts) => {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: opts?.filters });
