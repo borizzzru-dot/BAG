@@ -9,6 +9,7 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.SystemClock
 import android.widget.ImageView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Gif
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -70,7 +72,10 @@ else "KLIPY временно недоступен. Проверьте досту
 
 /** The online pane is the first GIF-tab content; local GIFs remain a separate section. */
 @Composable
-internal fun KlipyGifPanel(modifier: Modifier = Modifier, onSend: (KlipyReference) -> Unit) {
+internal fun KlipyGifPanel(
+    modifier: Modifier = Modifier, onSend: (KlipyReference) -> Unit,
+    onResultsChanged: (Boolean) -> Unit = {},
+) {
     val context = LocalContext.current
     val repo = LocalRepo.current
     val state by repo.state.collectAsStateWithLifecycle()
@@ -139,6 +144,16 @@ internal fun KlipyGifPanel(modifier: Modifier = Modifier, onSend: (KlipyReferenc
         requestJob?.cancel(); requestJob = null; loading = false
         inResults = false; results = emptyList(); page = 0; next = false; query = ""; error = null
         keyboard?.hide()
+    }
+    // This is inside the sheet's dialog composition: consume the inner
+    // navigation before the dialog or the activity can close. The parent also
+    // disables Material3's own back-to-dismiss while this destination is open.
+    val nestedBack = inResults && consent && key != null
+    val resultsChanged by rememberUpdatedState(onResultsChanged)
+    SideEffect { resultsChanged(nestedBack) }
+    DisposableEffect(Unit) { onDispose { resultsChanged(false) } }
+    BackHandler(enabled = nestedBack && reportItem == null) {
+        if (!sending) resetToCategories()
     }
     fun load(q: String, p: Int) {
         val auth = key ?: return
@@ -307,9 +322,22 @@ private fun KlipyCategoryTile(api: KlipyClient, category: KlipyCategory, canLoad
         val format = category.format
         if (url != null && format != null) KlipyImage(api, url, format, Modifier.fillMaxSize(), canLoad,
             category = true, crop = true, thumbnailOnly = true)
+        else KlipyCategoryPlaceholder()
         Box(Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = .60f)).padding(6.dp)) {
             Text(category.title, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
         }
+    }
+}
+
+/** A missing category cover does not mean its GIF collection is unavailable. */
+@Composable
+private fun KlipyCategoryPlaceholder() {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.secondaryContainer).padding(bottom = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Icon(Icons.Default.Gif, contentDescription = null, modifier = Modifier.size(32.dp),
+            tint = MaterialTheme.colorScheme.onSecondaryContainer)
+        Text("Открыть подборку", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -473,12 +501,14 @@ private fun KlipyImage(
                 withContext(Dispatchers.Default) {
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                    require(opts.outWidth in 1..1024 && opts.outHeight in 1..1024)
+                    val maxDimension = if (category) KlipyProtocol.MAX_CATEGORY_DIMENSION else 1024
+                    require(opts.outWidth in 1..maxDimension && opts.outHeight in 1..maxDimension)
                     val mime = when (format) {
                         "jpg", "jpeg" -> "image/jpeg"; "png" -> "image/png"
                         "webp" -> "image/webp"; else -> "image/gif"
                     }
-                    require(opts.outMimeType == mime)
+                    if (category) require(opts.outMimeType in KlipyProtocol.categoryImageMimeTypes)
+                    else require(opts.outMimeType == mime)
                     val drawable = if (Build.VERSION.SDK_INT >= 28) {
                         ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
                             val size = info.size
@@ -513,14 +543,14 @@ private fun KlipyImage(
                     modifier = Modifier.fillMaxSize(), update = { view ->
                         if (view.drawable !== drawable) {
                             view.setImageDrawable(drawable)
-                            if (Build.VERSION.SDK_INT >= 28 && animated && owner.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                            if (Build.VERSION.SDK_INT >= 28 && (animated || category) && owner.currentState.isAtLeast(Lifecycle.State.RESUMED))
                                 (drawable as? AnimatedImageDrawable)?.start()
                         }
                     })
                 DisposableEffect(drawable, owner) {
                     val watcher = LifecycleEventObserver { _, event ->
                         if (Build.VERSION.SDK_INT >= 28 && drawable is AnimatedImageDrawable) {
-                            if (event == Lifecycle.Event.ON_RESUME && animated) drawable.start()
+                            if (event == Lifecycle.Event.ON_RESUME && (animated || category)) drawable.start()
                             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) drawable.stop()
                         }
                     }
@@ -530,8 +560,11 @@ private fun KlipyImage(
                 if (animated && Build.VERSION.SDK_INT < 28 && !thumbnailOnly) Text("Первый кадр", Modifier.align(Alignment.TopEnd)
                     .background(Color.Black.copy(alpha = .65f)).padding(4.dp), color = Color.White, style = MaterialTheme.typography.labelSmall)
             }
-            state.failed -> if (thumbnailOnly) Text("Недоступно", style = MaterialTheme.typography.labelSmall)
-                else TextButton({ retry++ }) { Text("Повторить") }
+            state.failed -> when {
+                category -> KlipyCategoryPlaceholder()
+                thumbnailOnly -> Text("Недоступно", style = MaterialTheme.typography.labelSmall)
+                else -> TextButton({ retry++ }) { Text("Повторить") }
+            }
             else -> CircularProgressIndicator(Modifier.size(if (thumbnailOnly) 20.dp else 28.dp))
         }
     }

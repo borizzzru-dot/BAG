@@ -262,6 +262,7 @@ private fun LocalThumb(att: Attachment, modifier: Modifier, order: Int, onClick:
 private fun StablePickerSheet(
     onDismiss: () -> Unit,
     heightFraction: Float,
+    interceptBack: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -277,6 +278,7 @@ private fun StablePickerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         sheetGesturesEnabled = false,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !interceptBack),
         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
         contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
@@ -605,6 +607,7 @@ internal fun GardenMediaSheet(
     var managed by remember { mutableStateOf<CustomBagArt?>(null) }
     var tab by remember { mutableStateOf("emoji") }
     var gifOnline by remember { mutableStateOf(true) }
+    var klipyResults by remember { mutableStateOf(false) }
     var filter by remember(tab) { mutableStateOf(if (tab == "emoji") "Лица" else "Коллекция") }
     var query by remember(tab) { mutableStateOf("") }
     var emojiPulse by remember(tab, filter) { mutableStateOf<Pair<String, Int>?>(null) }
@@ -618,7 +621,7 @@ internal fun GardenMediaSheet(
         text = { Text("Стикеры: Microsoft Fluent Emoji, © Microsoft Corporation, MIT.\nhttps://github.com/microsoft/fluentui-emoji\n\nGIF: Animated Noto Emoji, © Google LLC, CC BY 4.0. Изображения уменьшены и преобразованы для BAG.\nhttps://googlefonts.github.io/noto-emoji-animation/\nhttps://creativecommons.org/licenses/by/4.0/") },
         confirmButton = { TextButton({ showLicenses = false }) { Text("Закрыть") } },
     )
-    StablePickerSheet(onDismiss, .78f) {
+    StablePickerSheet(onDismiss, .78f, interceptBack = tab == "gif" && gifOnline && klipyResults) {
         MediaDraftBar(draft, onDraftChange, onSendDraft, draftContext)
         val heading = mediaTabs.first { it.key == tab }.label
         SheetHeading(heading, onDismiss) {
@@ -637,7 +640,7 @@ internal fun GardenMediaSheet(
             }
         }
         if (tab == "gif" && gifOnline && onKlipy != null) {
-            KlipyGifPanel(Modifier.weight(1f), onSend = onKlipy)
+            KlipyGifPanel(Modifier.weight(1f), onSend = onKlipy, onResultsChanged = { klipyResults = it })
         } else {
         PickerSearch(query, { query = it }, if (tab == "emoji") "Поиск категории или эмодзи" else "Поиск по названию")
         val categories = listOf("Мои", "Недавние", "Избранное") + if (tab == "emoji") listOf("Живые эмодзи") + emojiGroups.keys.toList() else listOf("Коллекция") + bagArt.filter { it.gif == (tab == "gif") }.map { it.category }.filterNot { it == "Коллекция" }.distinct()

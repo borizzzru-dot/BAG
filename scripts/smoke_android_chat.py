@@ -606,7 +606,40 @@ def main():
             find("Популярные")
             find("Hello")
             find("Lol")
+
+            # A 1200x800 PNG served under .jpg must render the actual teal
+            # cover. A 404 preview must still open its working collection.
+            hx1,hy1,hx2,hy2 = bounds("Hello")
+            for attempt in range(20):
+                color = tuple(frame_pixel(raw_frame(), ((hx1+hx2)//2, (hy1+hy2)//2)))
+                if color[1] > 90 and color[2] > 90 and color[0] < 45:
+                    break
+                time.sleep(.3)
+            else: raise AssertionError(f"Category cover was not decoded: {color}")
+            find("Открыть подборку")
+            assert not any(n.get("text") == "Недоступно" for n in nodes()), "A missing cover incorrectly disables a category"
             capture("klipy-categories")
+            tap("Lol")
+            find("Fixture GIF wide")
+            back()
+            find("Hello")
+            find("Lol")
+            assert not any(n.get("text") == "‹ Категории" for n in nodes()), "Back did not return to categories"
+            capture("klipy-back-to-categories")
+            back()
+            find("Прикрепить")
+            assert not any(n.get("text") == "Search KLIPY" or n.get("content-desc") == "Search KLIPY" for n in nodes()), "Second Back did not close media pane"
+            tap("Эмодзи")
+            tap_media_tab("GIF")
+            find("Hello")
+            # Search submission opens the same nested results destination.
+            tap("Search KLIPY")
+            shell("input", "text", "hello")
+            tap("Найти GIF")
+            find("Fixture GIF wide")
+            back()
+            find("Hello")
+            assert not any(n.get("text") == "‹ Категории" for n in nodes()), "Search Back did not return to categories"
             tap("Hello")
             # Match exact content description only after the actual thumbnail
             # has decoded, not the loading placeholder with a similar label.

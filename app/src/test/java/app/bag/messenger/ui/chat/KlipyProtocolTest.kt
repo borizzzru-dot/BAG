@@ -199,6 +199,29 @@ class KlipyProtocolTest {
         assertEquals(2, requests.size)
     }
 
+    @Test fun categoryArtworkUsesSeparateBoundedImageTypesAndLimits() = runBlocking {
+        val path = "https://api.klipy.com/assets/images/category/test.jpg"
+        var size = KlipyProtocol.MAX_THUMB + 1
+        var type = "image/png"
+        val requests = mutableListOf<Request>()
+        val client = KlipyClient(OkHttpClient.Builder().addInterceptor { chain ->
+            requests += chain.request()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("Fixture")
+                .body(ByteArray(size).toResponseBody(type.toMediaType())).build()
+        }.build())
+        assertEquals(size, client.categoryMedia(path, "jpg").size)
+        assertEquals(path, requests.single().url.toString())
+        assertEquals("no-store", requests.single().header("Cache-Control"))
+        type = "text/html"
+        assertTrue(runCatching { client.categoryMedia(path, "jpg") }.isFailure)
+        type = "image/png"
+        size = KlipyProtocol.MAX_CATEGORY_IMAGE + 1
+        assertTrue(runCatching { client.categoryMedia(path, "jpg") }.isFailure)
+        val before = requests.size
+        assertTrue(runCatching { client.categoryMedia("https://evil.test/test.jpg", "jpg") }.isFailure)
+        assertEquals(before, requests.size)
+    }
+
     @Test fun consentIsExplicitAccountScopedAndRequiredForMediaRequests() {
         assertFalse(mayLoadKlipyMedia(false, true))
         assertFalse(mayLoadKlipyMedia(true, false))
