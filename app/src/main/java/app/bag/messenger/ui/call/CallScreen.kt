@@ -97,7 +97,7 @@ private val Green = Color(0xFF2EBD6B)
 private val Red = Color(0xFFE5484D)
 
 @Composable
-fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
+fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = onMinimize) {
     val calls = LocalCalls.current
     val repo = LocalRepo.current
     val actions = LocalActions.current
@@ -354,6 +354,9 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit) {
                     }
                     Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, "Громкая связь", s.speakerOn) { calls.toggleSpeaker() }
                     RoundButton(Icons.Default.CallEnd, "Завершить", Red) { calls.hangUp() }
+                }
+                if (s.phase == Phase.ACTIVE) androidx.compose.material3.TextButton(onOpenChat) {
+                    Text("Открыть чат", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

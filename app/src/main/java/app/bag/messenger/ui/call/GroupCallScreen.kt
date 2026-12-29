@@ -119,6 +119,16 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
         else -> "Соединение…"
     }
 
+    val pip by app.bag.messenger.PipState.active.collectAsStateWithLifecycle()
+    if (pip) {
+        val peer = s.peers.firstOrNull { it.video != null }
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            if (s.video && peer?.video != null) VideoView(peer.video, gcalls.eglBase,
+                shouldMirrorPreview(remoteVideoContent(peer.sharing), cfg.vidMirrorSelf, cfg.vidMirrorRemote), Modifier.fillMaxSize())
+            else Avatar(title, s.gid, 72.dp)
+        }
+        return
+    }
     BackHandler { onMinimize() }
 
     Box(

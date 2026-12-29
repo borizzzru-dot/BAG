@@ -72,6 +72,14 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.bag.messenger.ui.call.LocalCallCompanion
+import app.bag.messenger.ui.call.LocalCallCompanionViewer
+import app.bag.messenger.ui.call.CallCompanionStrip
+import app.bag.messenger.ui.call.AttachmentSoundPolicy
+import app.bag.messenger.ui.call.attachmentSoundPolicy
+import app.bag.messenger.ui.common.LocalCalls
+import app.bag.messenger.ui.common.LocalGroupCalls
 import app.bag.messenger.data.Attachment
 import app.bag.messenger.data.AttachmentDownloadState
 import app.bag.messenger.data.BoundedImages
@@ -97,6 +105,15 @@ internal fun AttachmentViewer(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val companion = LocalCallCompanion.current
+    val companionViewer = LocalCallCompanionViewer.current
+    val singleCall by LocalCalls.current.session.collectAsStateWithLifecycle()
+    val groupCall by LocalGroupCalls.current.session.collectAsStateWithLifecycle()
+    val callInProgress = singleCall != null || groupCall != null
+    DisposableEffect(companion != null) {
+        if (companion != null) companionViewer(true)
+        onDispose { if (companion != null) companionViewer(false) }
+    }
     val result by produceState<AttachmentPresentation?>(null, file?.path, a.kind, a.name, a.mime) {
         value = null
         value = if (file == null) null else withContext(Dispatchers.IO) {
@@ -105,6 +122,7 @@ internal fun AttachmentViewer(
     }
     val presentation = result
     val pending = download?.loading == true
+    val externalPlaybackAllowed = !callInProgress || presentation?.kind !in setOf(AttachmentPreviewKind.VIDEO, AttachmentPreviewKind.AUDIO)
     var saving by remember(file?.path) { mutableStateOf(false) }
     var saved by remember(file?.path) { mutableStateOf<Uri?>(null) }
     val mime = presentation?.mime ?: safeExternalMime(a.mime)
@@ -146,6 +164,9 @@ internal fun AttachmentViewer(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
     ) {
+        Column(Modifier.fillMaxSize().background(Color.Black)) {
+            if (companion != null) CallCompanionStrip(companion) { onDismiss(); companion.returnToCall() }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
         val localMedia = file != null && file.isFile && !pending && presentation != null &&
             !presentation.active && presentation.mime != "image/gif" && presentation.kind in setOf(AttachmentPreviewKind.IMAGE, AttachmentPreviewKind.VIDEO)
         if (mediaInfo != null && localMedia && file != null && presentation != null) {
@@ -155,6 +176,7 @@ internal fun AttachmentViewer(
                 onShare = { openExternal(ctx, a, file, presentation, share = true, toast = toast) },
                 onOpenSaved = { saved?.let { openSaved(ctx, it, presentation, toast) } },
                 onOpenExternal = { openExternal(ctx, a, file, presentation, share = false, toast = toast) },
+                externalPlaybackAllowed = externalPlaybackAllowed,
             ) }
         } else Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize()) {
@@ -218,7 +240,7 @@ internal fun AttachmentViewer(
                     ) {
                         if (!presentation.active) TextButton(
                             { openExternal(ctx, a, file, presentation, share = false, toast = toast) },
-                            Modifier.weight(1.2f),
+                            Modifier.weight(1.2f), enabled = externalPlaybackAllowed,
                         ) { Text("Открыть в другом приложении", maxLines = 3) }
                         TextButton(
                             { save() }, Modifier.weight(1.1f), enabled = !saving && saved == null,
@@ -229,10 +251,12 @@ internal fun AttachmentViewer(
                     }
                     if (saved != null && !presentation.active) TextButton(
                         { saved?.let { openSaved(ctx, it, presentation, toast) } },
-                        Modifier.fillMaxWidth(),
+                        Modifier.fillMaxWidth(), enabled = externalPlaybackAllowed,
                     ) { Text("Открыть сохранённый файл") }
 
                 }
+            }
+        }
             }
         }
     }
@@ -245,6 +269,7 @@ private fun ChatMediaViewer(
     info: ChatMediaInfo, file: File, presentation: AttachmentPresentation,
     onDismiss: () -> Unit, saving: Boolean, saved: Boolean,
     onSave: () -> Unit, onShare: () -> Unit, onOpenSaved: () -> Unit, onOpenExternal: () -> Unit,
+    externalPlaybackAllowed: Boolean,
 ) {
     val ctx = LocalContext.current
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -294,9 +319,9 @@ private fun ChatMediaViewer(
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text(if (saving) "Сохраняю…" else "Сохранить в галерею") },
                             enabled = !saving && !saved, onClick = { menu = false; onSave() })
-                        if (saved) DropdownMenuItem(text = { Text("Открыть сохранённый файл") }, onClick = { menu = false; onOpenSaved() })
+                        if (saved) DropdownMenuItem(text = { Text("Открыть сохранённый файл") }, enabled = externalPlaybackAllowed, onClick = { menu = false; onOpenSaved() })
                         DropdownMenuItem(text = { Text("Поделиться") }, onClick = { menu = false; onShare() })
-                        DropdownMenuItem(text = { Text("Открыть в другом приложении") }, onClick = { menu = false; onOpenExternal() })
+                        DropdownMenuItem(text = { Text("Открыть в другом приложении") }, enabled = externalPlaybackAllowed, onClick = { menu = false; onOpenExternal() })
                     }
                 }
             }
@@ -663,9 +688,18 @@ private fun durationLabel(ms: Int): String {
 
 /** Platform local player. Video starts only after an explicit user-open; audio stays paused. */
 @Composable
-private fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = false, controls: Boolean = true) {
+internal fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = false, controls: Boolean = true, autoPlay: Boolean = true) {
     val ctx = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
+    val calls = LocalCalls.current
+    val groupCalls = LocalGroupCalls.current
+    val activeCall by calls.session.collectAsStateWithLifecycle()
+    val activeGroupCall by groupCalls.session.collectAsStateWithLifecycle()
+    val callInProgress = activeCall != null || activeGroupCall != null
+    val soundPolicy = attachmentSoundPolicy(callInProgress, video)
+    // Audio callbacks can arrive before Compose observes a session update;
+    // check the live manager state at the point where focus/volume is changed.
+    fun currentSoundPolicy() = attachmentSoundPolicy(calls.session.value != null || groupCalls.session.value != null, video)
     val manager = remember(ctx) { ctx.getSystemService(AudioManager::class.java) }
     val mediaAttributes = remember { AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(if (video) AudioAttributes.CONTENT_TYPE_MOVIE else AudioAttributes.CONTENT_TYPE_MUSIC).build() }
@@ -683,6 +717,7 @@ private fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fal
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var focusDenied by remember(file.path) { mutableStateOf(false) }
     var autoStarted by remember(file.path) { mutableStateOf(false) }
+    var wasProtected by remember(file.path) { mutableStateOf(callInProgress) }
     var videoScale by remember(file.path) { mutableFloatStateOf(1f) }
     var videoOffset by remember(file.path) { mutableStateOf(Offset.Zero) }
     var videoBounds by remember(file.path) { mutableStateOf(IntSize.Zero) }
@@ -724,6 +759,7 @@ private fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fal
             player = p
             try {
                 p.setAudioAttributes(mediaAttributes)
+                if (currentSoundPolicy() != AttachmentSoundPolicy.NORMAL_FOCUS) p.setVolume(0f, 0f)
                 if (video) p.setSurface(surface?.takeIf { it.isValid })
                 file.inputStream().use { p.setDataSource(it.fd) }
                 p.setOnPreparedListener { prepared ->
@@ -733,6 +769,7 @@ private fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fal
                         if (video) runCatching { prepared.setSurface(surface?.takeIf { it.isValid }) }
                         duration = runCatching { prepared.duration }.getOrDefault(0).coerceAtLeast(0)
                         ready = true
+                        if (video && !autoPlay) runCatching { prepared.seekTo(1) }
                     }
                 }
                 p.setOnVideoSizeChangedListener { _, w, h ->
@@ -784,13 +821,26 @@ private fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fal
         if (playing || resumeOnFocusGain) { stopSound(); return }
         if (!resumed || (video && surface?.isValid != true)) return
         abandonFocus()
+        when (currentSoundPolicy()) {
+            AttachmentSoundPolicy.BLOCK_AUDIO -> return
+            AttachmentSoundPolicy.MUTED_VIDEO -> {
+                runCatching { p.setVolume(0f, 0f); p.start(); playing = true }
+                    .onFailure { error = true; ready = false }
+                return
+            }
+            AttachmentSoundPolicy.NORMAL_FOCUS -> Unit
+        }
         lateinit var request: AudioFocusRequest
         request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(mediaAttributes)
             .setOnAudioFocusChangeListener { change ->
                 // AudioManager can deliver callbacks after abandon/reacquire.
                 if (audioFocus === request && player === p) {
-                    when (change) {
+                    if (currentSoundPolicy() != AttachmentSoundPolicy.NORMAL_FOCUS) {
+                        runCatching { p.setVolume(0f, 0f) }
+                        abandonFocus()
+                        if (!video) stopSound()
+                    } else when (change) {
                         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
                             runCatching { p.setVolume(.2f, .2f) }
                         AudioManager.AUDIOFOCUS_GAIN -> {
@@ -819,14 +869,38 @@ private fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fal
         val granted = runCatching { manager?.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }
             .getOrDefault(false)
         if (!granted) { abandonFocus(); focusDenied = true; return }
+        if (currentSoundPolicy() != AttachmentSoundPolicy.NORMAL_FOCUS) {
+            abandonFocus()
+            if (!video) return
+            runCatching { p.setVolume(0f, 0f); p.start(); playing = true }
+                .onFailure { error = true; ready = false }
+            return
+        }
         runCatching { p.setVolume(1f, 1f); p.start(); playing = true }
             .onFailure { error = true; ready = false; abandonFocus() }
+    }
+
+    // A call taking priority over existing local playback must release media
+    // focus and silence the player. After a call ends, require explicit playback
+    // before audio is restored; never surprise the user with an unmute.
+    LaunchedEffect(soundPolicy, player, ready) {
+        if (soundPolicy != AttachmentSoundPolicy.NORMAL_FOCUS) {
+            wasProtected = true
+            runCatching { player?.setVolume(0f, 0f) }
+            resumeOnFocusGain = false
+            abandonFocus()
+            if (soundPolicy == AttachmentSoundPolicy.BLOCK_AUDIO) stopSound()
+        } else if (wasProtected) {
+            wasProtected = false
+            autoStarted = true
+            stopSound()
+        }
     }
 
     // This screen is only reached through a direct attachment tap or its
     // verified download completion. Never start audio from background state.
     LaunchedEffect(ready, player, video, surface, resumed) {
-        if (video && ready && !autoStarted && resumed && surface?.isValid == true) {
+        if (autoPlay && video && ready && !autoStarted && resumed && surface?.isValid == true) {
             autoStarted = true
             togglePlayback()
         }
@@ -892,6 +966,11 @@ private fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fal
             if (error) Text("Не удалось воспроизвести файл", Modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp),
                 color = MaterialTheme.colorScheme.onSurface)
         }
+        if (soundPolicy != AttachmentSoundPolicy.NORMAL_FOCUS) Text(
+            if (video) "Видео без звука во время звонка" else "Аудио доступно после звонка",
+            Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            color = if (immersive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         if (!immersive || controls || error || focusDenied) {
         if (!immersive || error || focusDenied || resumeOnFocusGain) Text(
             if (error) "Файл не поддерживается или повреждён"
@@ -920,7 +999,7 @@ private fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fal
             Text(durationLabel(position), modifier = Modifier.semantics {
                 contentDescription = "Позиция воспроизведения: " + durationLabel(position)
             }, style = MaterialTheme.typography.bodySmall, color = if (immersive) Color.White else LocalContentColor.current)
-            if (!immersive) FilledIconButton(onClick = ::togglePlayback, enabled = ready && resumed && (!video || surface?.isValid == true), modifier = Modifier.size(54.dp)) {
+            if (!immersive) FilledIconButton(onClick = ::togglePlayback, enabled = ready && resumed && soundPolicy != AttachmentSoundPolicy.BLOCK_AUDIO && (!video || surface?.isValid == true), modifier = Modifier.size(54.dp)) {
                 Icon(if (playing || resumeOnFocusGain) Icons.Default.Pause else Icons.Default.PlayArrow,
                     if (playing || resumeOnFocusGain) "Пауза" else "Воспроизвести", Modifier.size(28.dp))
             }
