@@ -23,6 +23,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
@@ -31,6 +34,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.MusicNote
@@ -45,9 +51,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.Lifecycle
@@ -82,6 +93,7 @@ import kotlin.math.min
 internal fun AttachmentViewer(
     a: Attachment, file: File?, onDismiss: () -> Unit, toast: (String) -> Unit,
     download: AttachmentDownloadState? = null, onDownload: (() -> Unit)? = null,
+    mediaInfo: ChatMediaInfo? = null,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -134,7 +146,17 @@ internal fun AttachmentViewer(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
     ) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        val localMedia = file != null && file.isFile && !pending && presentation != null &&
+            !presentation.active && presentation.mime != "image/gif" && presentation.kind in setOf(AttachmentPreviewKind.IMAGE, AttachmentPreviewKind.VIDEO)
+        if (mediaInfo != null && localMedia && file != null && presentation != null) {
+            MaterialTheme(colorScheme = darkColorScheme()) { ChatMediaViewer(
+                mediaInfo, file, presentation, onDismiss, saving, saved != null,
+                onSave = ::save,
+                onShare = { openExternal(ctx, a, file, presentation, share = true, toast = toast) },
+                onOpenSaved = { saved?.let { openSaved(ctx, it, presentation, toast) } },
+                onOpenExternal = { openExternal(ctx, a, file, presentation, share = false, toast = toast) },
+            ) }
+        } else Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 16.dp),
@@ -210,6 +232,120 @@ internal fun AttachmentViewer(
                         Modifier.fillMaxWidth(),
                     ) { Text("Открыть сохранённый файл") }
 
+                }
+            }
+        }
+    }
+}
+
+/** Gallery chrome is always black, independent of the surrounding chat palette.
+ * No thumbnail, title or navigation path reads from another conversation. */
+@Composable
+private fun ChatMediaViewer(
+    info: ChatMediaInfo, file: File, presentation: AttachmentPresentation,
+    onDismiss: () -> Unit, saving: Boolean, saved: Boolean,
+    onSave: () -> Unit, onShare: () -> Unit, onOpenSaved: () -> Unit, onOpenExternal: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+    DisposableEffect(window) {
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        val oldStatus = window?.statusBarColor
+        val oldNav = window?.navigationBarColor
+        val oldLightStatus = controller?.isAppearanceLightStatusBars
+        val oldLightNav = controller?.isAppearanceLightNavigationBars
+        window?.statusBarColor = android.graphics.Color.BLACK
+        window?.navigationBarColor = android.graphics.Color.BLACK
+        controller?.isAppearanceLightStatusBars = false
+        controller?.isAppearanceLightNavigationBars = false
+        onDispose {
+            oldStatus?.let { window?.statusBarColor = it }
+            oldNav?.let { window?.navigationBarColor = it }
+            oldLightStatus?.let { controller?.isAppearanceLightStatusBars = it }
+            oldLightNav?.let { controller?.isAppearanceLightNavigationBars = it }
+        }
+    }
+    var controls by remember(file.path) { mutableStateOf(true) }
+    var zoomed by remember(file.path) { mutableStateOf(false) }
+    var menu by remember(file.path) { mutableStateOf(false) }
+    val prev by rememberUpdatedState(info.previous)
+    val next by rememberUpdatedState(info.next)
+    val isZoomed by rememberUpdatedState(zoomed)
+    LaunchedEffect(file.path) { AttachmentHistory.markOpened(ctx, file.path) }
+    Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            if (controls) Row(
+                Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Закрыть просмотр", tint = Color.White) }
+                Column(Modifier.weight(1f)) {
+                    Text(info.sender.ifBlank { info.chat }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium, color = Color.White,
+                        modifier = Modifier.semantics { contentDescription = "Просмотр файла: " + info.sender })
+                    val subtitle = if (info.sender == info.chat) info.date else "${info.chat} · ${info.date}"
+                    Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .75f))
+                }
+                if (info.count > 0) Text("${info.index + 1}/${info.count}", color = Color.White,
+                    modifier = Modifier.padding(horizontal = 8.dp))
+                Box {
+                    IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Действия с медиа", tint = Color.White) }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text(if (saving) "Сохраняю…" else "Сохранить в галерею") },
+                            enabled = !saving && !saved, onClick = { menu = false; onSave() })
+                        if (saved) DropdownMenuItem(text = { Text("Открыть сохранённый файл") }, onClick = { menu = false; onOpenSaved() })
+                        DropdownMenuItem(text = { Text("Поделиться") }, onClick = { menu = false; onShare() })
+                        DropdownMenuItem(text = { Text("Открыть в другом приложении") }, onClick = { menu = false; onOpenExternal() })
+                    }
+                }
+            }
+            Box(
+                Modifier.weight(1f).fillMaxWidth()
+                    .semantics {
+                        onClick(label = if (controls) "Скрыть элементы управления" else "Показать элементы управления") {
+                            controls = !controls
+                            true
+                        }
+                    }
+                    .pointerInput(file.path) { detectTapGestures { controls = !controls } }
+                    .pointerInput(file.path, zoomed) {
+                        if (zoomed) return@pointerInput
+                        var dx = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { dx = 0f },
+                            onDragCancel = { dx = 0f },
+                            onDragEnd = {
+                                if (!isZoomed) {
+                                    if (dx > 64.dp.toPx()) prev?.invoke()
+                                    else if (dx < -64.dp.toPx()) next?.invoke()
+                                }
+                                dx = 0f
+                            },
+                        ) { _, amount -> if (!isZoomed) dx += amount }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (presentation.kind == AttachmentPreviewKind.VIDEO)
+                    PlaybackPreview(file, video = true, immersive = true, controls = controls)
+                else ImageFilePreview(file, presentation.mime) { zoomed = it }
+            }
+            if (controls && info.caption.isNotBlank()) Text(
+                info.caption, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium, color = Color.White,
+                maxLines = 3, overflow = TextOverflow.Ellipsis,
+            )
+            if (controls && (info.previous != null || info.next != null)) Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { info.previous?.invoke() }, enabled = info.previous != null) {
+                    Icon(Icons.Default.KeyboardArrowLeft, "Предыдущее медиа", tint = Color.White.copy(alpha = if (info.previous != null) 1f else .3f))
+                }
+                Text("${info.index + 1} из ${info.count}", color = Color.White.copy(alpha = .82f))
+                IconButton(onClick = { info.next?.invoke() }, enabled = info.next != null) {
+                    Icon(Icons.Default.KeyboardArrowRight, "Следующее медиа", tint = Color.White.copy(alpha = if (info.next != null) 1f else .3f))
                 }
             }
         }
@@ -310,14 +446,14 @@ private fun readOrientedImage(file: File): Bitmap? {
 }
 
 @Composable
-private fun ImageFilePreview(file: File, mime: String) {
+private fun ImageFilePreview(file: File, mime: String, onZoomChanged: (Boolean) -> Unit = {}) {
     if (Build.VERSION.SDK_INT >= 28 && mime in setOf("image/gif", "image/webp", "image/avif")) {
-        AnimatedImageFilePreview(file)
-    } else StaticImageFilePreview(file, mime == "image/gif" && Build.VERSION.SDK_INT < 28)
+        AnimatedImageFilePreview(file, onZoomChanged)
+    } else StaticImageFilePreview(file, mime == "image/gif" && Build.VERSION.SDK_INT < 28, onZoomChanged)
 }
 
 @Composable
-private fun StaticImageFilePreview(file: File, stillOnly: Boolean = false) {
+private fun StaticImageFilePreview(file: File, stillOnly: Boolean = false, onZoomChanged: (Boolean) -> Unit = {}) {
     val decoded by produceState<LoadResult<Bitmap>?>(null, file.path) {
         value = withContext(Dispatchers.IO) { LoadResult(runCatching { readOrientedImage(file) }.getOrNull()) }
     }
@@ -328,7 +464,7 @@ private fun StaticImageFilePreview(file: File, stillOnly: Boolean = false) {
         else -> {
             val bitmap = remember(result) { result.value.asImageBitmap() }
             Box(Modifier.fillMaxSize()) {
-                ZoomableImage(bitmap, "Просмотр изображения", Modifier.fillMaxSize(), dark = true)
+                ZoomableImage(bitmap, "Просмотр изображения", Modifier.fillMaxSize(), dark = true, onZoomChanged = onZoomChanged)
                 if (stillOnly) Text("Показан первый кадр. Анимация доступна в другом приложении.",
                     Modifier.align(Alignment.BottomCenter).background(Color.Black.copy(alpha = .7f)).padding(10.dp), color = Color.White)
             }
@@ -338,7 +474,7 @@ private fun StaticImageFilePreview(file: File, stillOnly: Boolean = false) {
 
 @androidx.annotation.RequiresApi(28)
 @Composable
-private fun AnimatedImageFilePreview(file: File) {
+private fun AnimatedImageFilePreview(file: File, onZoomChanged: (Boolean) -> Unit = {}) {
     val result by produceState<LoadResult<android.graphics.drawable.Drawable>?>(null, file.path) {
         value = withContext(Dispatchers.IO) {
             LoadResult(runCatching {
@@ -356,7 +492,7 @@ private fun AnimatedImageFilePreview(file: File) {
     val loaded = result
     val drawable = loaded?.value
     if (loaded == null) { PreviewLoading(); return }
-    if (drawable == null) { StaticImageFilePreview(file, stillOnly = true); return }
+    if (drawable == null) { StaticImageFilePreview(file, stillOnly = true, onZoomChanged = onZoomChanged); return }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val animated = drawable as? AnimatedImageDrawable
     var scale by remember(drawable) { mutableFloatStateOf(1f) }
@@ -375,6 +511,7 @@ private fun AnimatedImageFilePreview(file: File) {
         val next = (scale * zoom).coerceIn(1f, 5f)
         offset = clamp(offset * (next / scale) + pan, next)
         scale = next
+        onZoomChanged(next > 1.01f)
     }
     DisposableEffect(drawable, lifecycle) {
         val watcher = LifecycleEventObserver { _, event ->
@@ -388,7 +525,7 @@ private fun AnimatedImageFilePreview(file: File) {
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) animated?.start()
         onDispose { lifecycle.removeObserver(watcher); animated?.stop() }
     }
-    Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds().onSizeChanged { bounds = it; offset = clamp(offset, scale) }.transformable(zoomState)) {
+    Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds().onSizeChanged { bounds = it; offset = clamp(offset, scale) }.transformable(zoomState, canPan = { scale > 1.01f })) {
         AndroidView(
             factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Просмотр изображения" } },
             update = { view ->
@@ -402,13 +539,13 @@ private fun AnimatedImageFilePreview(file: File) {
             },
         )
         if (scale > 1.01f) Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = MaterialTheme.shapes.medium) {
-            TextButton({ scale = 1f; offset = Offset.Zero }) { Text("Сбросить масштаб") }
+            TextButton({ scale = 1f; offset = Offset.Zero; onZoomChanged(false) }) { Text("Сбросить масштаб") }
         }
     }
 }
 
 @Composable
-private fun ZoomableImage(bitmap: ImageBitmap, label: String, modifier: Modifier, dark: Boolean) {
+private fun ZoomableImage(bitmap: ImageBitmap, label: String, modifier: Modifier, dark: Boolean, onZoomChanged: (Boolean) -> Unit = {}) {
     var scale by remember(bitmap) { mutableFloatStateOf(1f) }
     var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
     var bounds by remember(bitmap) { mutableStateOf(IntSize.Zero) }
@@ -423,12 +560,13 @@ private fun ZoomableImage(bitmap: ImageBitmap, label: String, modifier: Modifier
         val next = (scale * zoom).coerceIn(1f, 5f)
         offset = clamped(offset * (next / scale) + pan, next)
         scale = next
+        onZoomChanged(next > 1.01f)
     }
     Box(modifier.background(if (dark) Color.Black else MaterialTheme.colorScheme.surface).clipToBounds()) {
         Image(
             bitmap, label,
             Modifier.fillMaxSize().onSizeChanged { bounds = it; offset = clamped(offset, scale) }
-                .transformable(transformer)
+                .transformable(transformer, canPan = { scale > 1.01f })
                 .graphicsLayer {
                     scaleX = scale; scaleY = scale
                     translationX = offset.x; translationY = offset.y
@@ -439,7 +577,7 @@ private fun ZoomableImage(bitmap: ImageBitmap, label: String, modifier: Modifier
             Modifier.align(Alignment.TopEnd).padding(8.dp),
             shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
-            TextButton({ scale = 1f; offset = Offset.Zero }) { Text("Сбросить масштаб") }
+            TextButton({ scale = 1f; offset = Offset.Zero; onZoomChanged(false) }) { Text("Сбросить масштаб") }
         }
     }
 }
@@ -525,7 +663,7 @@ private fun durationLabel(ms: Int): String {
 
 /** Platform local player. Video starts only after an explicit user-open; audio stays paused. */
 @Composable
-private fun PlaybackPreview(file: File, video: Boolean) {
+private fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = false, controls: Boolean = true) {
     val ctx = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
     val manager = remember(ctx) { ctx.getSystemService(AudioManager::class.java) }
@@ -697,7 +835,7 @@ private fun PlaybackPreview(file: File, video: Boolean) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         BoxWithConstraints(
             Modifier.weight(1f).fillMaxWidth().background(if (video) Color.Black else MaterialTheme.colorScheme.surface)
-                .then(if (video) Modifier.clipToBounds().onSizeChanged { videoBounds = it; videoOffset = clampVideo(videoOffset, videoScale) }.transformable(videoZoom) else Modifier),
+                .then(if (video && !immersive) Modifier.clipToBounds().onSizeChanged { videoBounds = it; videoOffset = clampVideo(videoOffset, videoScale) }.transformable(videoZoom) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             if (video) {
@@ -739,18 +877,30 @@ private fun PlaybackPreview(file: File, video: Boolean) {
                     TextButton({ videoScale = 1f; videoOffset = Offset.Zero }) { Text("Сбросить масштаб") }
                 }
             } else Icon(Icons.Outlined.MusicNote, "Аудиофайл", Modifier.size(108.dp), tint = MaterialTheme.colorScheme.primary)
+            if (immersive && controls && ready && !error) {
+                FilledIconButton(
+                    onClick = ::togglePlayback,
+                    enabled = resumed && surface?.isValid == true,
+                    modifier = Modifier.size(72.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.Black.copy(alpha = .62f), contentColor = Color.White),
+                ) {
+                    Icon(if (playing || resumeOnFocusGain) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        if (playing || resumeOnFocusGain) "Пауза" else "Воспроизвести", Modifier.size(40.dp))
+                }
+            }
             if (!ready && !error) CircularProgressIndicator()
             if (error) Text("Не удалось воспроизвести файл", Modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp),
                 color = MaterialTheme.colorScheme.onSurface)
         }
-        Text(
+        if (!immersive || controls || error || focusDenied) {
+        if (!immersive || error || focusDenied || resumeOnFocusGain) Text(
             if (error) "Файл не поддерживается или повреждён"
             else if (!ready) "Открываю вложение…"
             else if (focusDenied) "Не удалось начать воспроизведение: аудио занято"
             else if (resumeOnFocusGain) "Воспроизведение временно приостановлено"
             else if (video) { if (playing) "Видео воспроизводится" else "Видео готово" }
             else { if (playing) "Аудио воспроизводится" else "Аудио готово" },
-            Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Modifier.padding(top = 8.dp), color = if (immersive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Slider(
             value = position.toFloat().coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
@@ -761,19 +911,23 @@ private fun PlaybackPreview(file: File, video: Boolean) {
             },
             valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
             enabled = ready && duration > 0,
+            colors = if (immersive) SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White,
+                inactiveTrackColor = Color.White.copy(alpha = .35f)) else SliderDefaults.colors(),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
         )
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(durationLabel(position), modifier = Modifier.semantics {
                 contentDescription = "Позиция воспроизведения: " + durationLabel(position)
-            }, style = MaterialTheme.typography.bodySmall)
-            FilledIconButton(onClick = ::togglePlayback, enabled = ready && resumed && (!video || surface?.isValid == true), modifier = Modifier.size(54.dp)) {
+            }, style = MaterialTheme.typography.bodySmall, color = if (immersive) Color.White else LocalContentColor.current)
+            if (!immersive) FilledIconButton(onClick = ::togglePlayback, enabled = ready && resumed && (!video || surface?.isValid == true), modifier = Modifier.size(54.dp)) {
                 Icon(if (playing || resumeOnFocusGain) Icons.Default.Pause else Icons.Default.PlayArrow,
                     if (playing || resumeOnFocusGain) "Пауза" else "Воспроизвести", Modifier.size(28.dp))
             }
-            Text(durationLabel(duration), style = MaterialTheme.typography.bodySmall)
+            Text(durationLabel(duration), style = MaterialTheme.typography.bodySmall,
+                color = if (immersive) Color.White else LocalContentColor.current)
         }
         Spacer(Modifier.height(8.dp))
+        }
     }
 }

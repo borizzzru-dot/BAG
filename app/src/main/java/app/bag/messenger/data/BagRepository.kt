@@ -1802,18 +1802,22 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     /** Фото из галереи. Возвращает false, если не удалось подготовить файл. */
-    fun sendPhoto(peer: String, uri: android.net.Uri, caption: String = ""): Boolean {
+    fun sendPhoto(peer: String, uri: android.net.Uri, caption: String = "", canSend: () -> Boolean = { true }): Boolean {
+        if (!canSend()) return false
         val id = UUID.randomUUID().toString()
         val a = attachments.importPhoto(id, uri) ?: return false
+        if (!canSend()) { attachments.fileOf(a)?.delete(); return false }
         sendMessage(peer, caption, null, a, id)
         return true
     }
 
     /** Файл или музыка (до 100 МиБ). Возвращает false, если файл слишком большой или не читается. */
-    fun sendFile(peer: String, uri: android.net.Uri, kind: String): Boolean {
+    fun sendFile(peer: String, uri: android.net.Uri, kind: String, caption: String = "", mimeOverride: String? = null, canSend: () -> Boolean = { true }): Boolean {
+        if (!canSend()) return false
         val id = UUID.randomUUID().toString()
-        val a = attachments.importFile(id, uri, kind) ?: return false
-        sendMessage(peer, "", null, a, id)
+        val a = attachments.importFile(id, uri, kind, mimeOverride) ?: return false
+        if (!canSend()) { attachments.fileOf(a)?.delete(); return false }
+        sendMessage(peer, caption, null, a, id)
         return true
     }
 

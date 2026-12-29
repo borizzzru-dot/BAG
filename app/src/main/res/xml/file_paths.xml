@@ -3,4 +3,5 @@
     <files-path name="att" path="att/" />
     <cache-path name="chat_camera" path="camera/" />
     <cache-path name="share_inbox" path="shared_inbox/" />
+    <cache-path name="send_preview" path="send_preview/" />
 </paths>
