@@ -2,6 +2,7 @@ import { h, clear, avatar, fmtLastSeen, fmtSize } from './util.js';
 import { renderProfile, renderStoryPrivacy } from './social-ui.js';
 import { ico } from './icons.js';
 import { CallManager } from '../core/call.js';
+import { distinctOutputRoutes } from '../core/endpoint-route.js';
 import { FILTERS, searchChat } from './search.js';
 import { ctx, savePrefs, applyTheme, toast, errText, open } from './ctx.js';
 import { glassSettings } from './glass-settings.js';
@@ -132,7 +133,7 @@ export async function openSettings(tab = 'profile') {
         h('h3', null, 'Показ экрана'),
         h('label', { class: 'field' }, h('span', null, 'Качество'), h('select', { class: 'inp', onchange: (e) => live('shareRes')(e.target.value) }, [['720', '720p'], ['1080', '1080p'], ['native', 'Исходное разрешение']].map(([v, l]) => h('option', { value: v, selected: ctx.prefs.shareRes === v }, l)))),
         h('label', { class: 'field' }, h('span', null, 'Частота кадров'), h('select', { class: 'inp', onchange: (e) => live('shareFps')(Number(e.target.value)) }, [15, 30, 60].map((v) => h('option', { value: v, selected: Number(ctx.prefs.shareFps) === v }, v + ' к/с')))),
-        setrow('Передавать звук компьютера', 'Звук без самого звонка: собеседник не слышит себя. Нужна Windows 11 или новее, иначе звук не передаётся', sw(ctx.prefs.shareAudio, live('shareAudio'))),
+        setrow('Передавать звук компьютера', 'Без звука звонка: Windows 11, либо Windows 10 с двумя отдельными подтверждёнными аудиовыходами', sw(ctx.prefs.shareAudio, live('shareAudio'))),
 ],
       general: [
         h('h3', null, 'Поведение звонков'),
@@ -320,13 +321,19 @@ export function openContactPicker(peer) {
 /** Выбор источника показа экрана (свой диалог вместо системного, чтобы был выбор «со звуком»). */
 export async function pickScreen() {
   const items = await ctx.native.listScreens();
+  const capability=await ctx.native.screenAudioCapability?.().catch(()=>({mode:'none'}))||{mode:'none'};
+  const endpointMode=capability.mode==='endpoint'&&ctx.calls.s?.phase==='active';
+  const routes=endpointMode&&typeof AudioContext.prototype.setSinkId==='function'?distinctOutputRoutes(await navigator.mediaDevices.enumerateDevices().catch(()=>[])):[];
   return new Promise((res) => {
-    let sel = items.find((s) => s.screen)?.id || items[0]?.id, audio = ctx.prefs.shareAudio, done = false;
+    let sel = items.find((s) => s.screen)?.id || items[0]?.id, audio = ctx.prefs.shareAudio, done = false, route='';
     const fin = (v) => { if (!done) { done = true; res(v); } };
     const grid = h('div', { class: 'shots' });
     const draw = () => { clear(grid); items.forEach((s) => grid.append(h('div', { class: 'shot' + (s.id === sel ? ' on' : ''), onclick: () => { sel = s.id; draw(); }, ondblclick: () => { sel = s.id; go(); } }, s.thumb ? h('img', { src: s.thumb }) : h('div', { style: { aspectRatio: '16/10' } }), h('span', null, (s.screen ? '🖥 ' : '') + s.name)))); };
-    const go = () => { if (!sel) return; fin({ id: sel, audio }); mm.close(); };
-    const mm = modal('Что показать?', h('div', null, grid, setrow('Передавать звук компьютера', 'Без звука самого звонка (Windows 11 и новее)', sw(audio, (v) => { audio = v; ctx.prefs.shareAudio = v; savePrefs(); })), h('p', { class: 'hint' }, 'Для звука лучше выбирать экран целиком. Голос собеседника и звуки программы в показ не попадают. Если Windows не умеет их отделять (версия старше Windows 11), звук компьютера не передаётся — чтобы собеседник не слышал себя.')),
+    const go = () => { if (!sel) return; fin({ id: sel, audio: endpointMode ? !!route : audio, ...(endpointMode&&route?{route}: {}) }); mm.close(); };
+    const mm = modal('Что показать?', h('div', null, grid, endpointMode?h('div',null,
+      h('label',{class:'field'},h('span',null,'Звук экрана (Windows 10)'),h('select',{class:'inp','aria-label':'Устройство для голоса собеседника',onchange:e=>{route=e.target.value;}},h('option',{value:''},'Только экран, без системного звука'),routes.map(d=>h('option',{value:d.id},'Голос звонка: '+d.label)))),
+      h('p',{class:'hint'},routes.length?'Системный звук будет захватываться с устройства Windows по умолчанию: '+routes[0].defaultLabel+'. Выберите другое устройство для голоса собеседника (например USB-гарнитуру). При смене или отключении аудиоустройства передача системного звука остановится.':'Для передачи системного звука без эха на Windows 10 нужны два подтверждённо разных аудиовыхода. Выберите отдельную гарнитуру и повторите показ. Пока доступен показ без звука.'))
+      :h('div',null,setrow('Передавать звук компьютера','Без звука самого звонка (Windows 11 и новее)',sw(audio,(v)=>{audio=v;ctx.prefs.shareAudio=v;savePrefs();})),h('p',{class:'hint'},capability.mode==='process'?'Для звука лучше выбирать экран целиком. Голос собеседника в показ не попадает.':'Без безопасного захвата системного звука доступен только показ изображения.'))),
       { cls: 'lg', onClose: () => fin(null), buttons: [{ label: 'Отмена' }, { label: 'Показать', cls: 'primary', onclick: () => { go(); return false; } }] });
     draw();
   });

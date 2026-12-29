@@ -5,6 +5,7 @@ import { pickScreen } from './dialogs.js';
 import { dlog } from './diag.js';
 import { fmtWhen } from './later.js';
 import { callVideoTransform } from './video-orientation.js';
+import {openEndpointOutput} from '../core/endpoint-route.js';
 import { captionInset } from './caption-style.js';
 
 let overlay = null, incoming = null, timer = null, popEl = null;
@@ -23,20 +24,45 @@ export function initCallUI() {
   const calls = ctx.calls, c = ctx.client;
   // каждая входящая звуковая дорожка (голос, звук компьютера собеседника) играет в своём элементе — Chromium иначе воспроизводит только первую
   const auds = new Map();
+  let isolated=null;
+  const routeVol=t=>((calls.remoteAudioRole(t)==='sys'?ctx.prefs.volSys:ctx.prefs.vol)??100)/100;
   const volOf = (a) => ((a.dataset.k === 'sys' ? ctx.prefs.volSys : ctx.prefs.vol) ?? 100) / 100;
-  els.setVolume = () => auds.forEach((a) => { a.volume = volOf(a); });
+  els.setVolume = () => { auds.forEach((a) => { a.volume = volOf(a); });isolated?.sync(calls.remote.getAudioTracks(),routeVol); };
   window.addEventListener('bag-prefs', () => { els.setVolume(); if (overlay) refreshVideos(); });
-  const applySink = () => { const id = ctx.prefs.spk; auds.forEach((a) => a.setSinkId && a.setSinkId(id || '').catch(() => {})); };
+  const applySink = () => {
+    if(isolated){calls.stopSystemShareAudio('Устройство вывода изменено — передача звука экрана остановлена');}
+    const id = ctx.prefs.spk; auds.forEach((a) => a.setSinkId && a.setSinkId(id || '').catch(() => {}));
+  };
   window.addEventListener('bag-sink', applySink);
   const syncAudio = (st) => {
     const live = st.getAudioTracks();
     for (const t of live) if (!auds.has(t.id)) {
-      const a = h('audio', { autoplay: true }); a.dataset.k = calls.remoteAudioRole(t); a.srcObject = new MediaStream([t]); document.body.append(a); auds.set(t.id, a);
+      const a = h('audio', { autoplay: !isolated, muted: !!isolated }); a.dataset.k = calls.remoteAudioRole(t); a.srcObject = new MediaStream([t]); document.body.append(a); auds.set(t.id, a);
       a.volume = volOf(a); if (ctx.prefs.spk && a.setSinkId) a.setSinkId(ctx.prefs.spk).catch(() => {});
-      a.play().catch(() => {}); dlog('звонок', 'входящая звуковая дорожка ' + (auds.size));
+      if(!isolated)a.play().catch(() => {}); dlog('звонок', 'входящая звуковая дорожка ' + (auds.size));
     }
-    for (const t of live) { const a = auds.get(t.id); if (a?.paused && !t.muted) a.play().catch(() => {}); }
+    for (const t of live) { const a = auds.get(t.id); if(!a)continue;
+      if(isolated){a.muted=true;a.autoplay=false;a.pause();}
+      else{a.muted=false;a.autoplay=true;if(a.paused&&!t.muted)a.play().catch(()=>{});}
+    }
+    if(isolated)isolated.sync(live,routeVol);
     for (const [id, a] of auds) if (!live.some((t) => t.id === id)) { a.pause(); a.srcObject = null; a.remove(); auds.delete(id); }
+  };
+  calls.prepareShareAudioRoute=async selected=>{
+    let raw;
+    try{
+      raw=await openEndpointOutput({AC:window.AudioContext,mediaDevices:navigator.mediaDevices,selected,
+        beforeResume:out=>{isolated=out;syncAudio(calls.remote);},
+        onLost:()=>calls.stopSystemShareAudio('Изменились аудиоустройства — передача звука экрана остановлена во избежание эха')
+      });
+      return {
+        valid:raw.valid,
+        close(){raw.close();if(isolated===raw){isolated=null;syncAudio(calls.remote);}}
+      };
+    }catch(e){
+      if(isolated){isolated.close();isolated=null;syncAudio(calls.remote);}
+      throw e;
+    }
   };
   els.audio = { get volume() { return 1; }, set volume(v) { auds.forEach((a) => { if (a.dataset.k !== 'sys') a.volume = v; }); } };
 

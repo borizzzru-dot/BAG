@@ -63,6 +63,13 @@ function registerProtocol() {
 const camWins = new Map();
 let autoPipBounds = null, autoPipFit = 'contain', callCaptureActive = false;
 const autoPipEnabled = () => process.platform === 'win32' || (!app.isPackaged && process.argv.includes('--bag-pip-test'));
+const shareAudioCapability=()=>{
+  const build=Number(require('os').release().split('.')[2]);const [major,minor]=process.versions.electron.split('.').map(Number);
+  if(process.platform!=='win32')return {mode:'none'};
+  if(build>=20348&&(major>43||major===43&&minor>=4))return {mode:'process'};
+  if(build>=19041&&build<20348)return {mode:'endpoint'};
+  return {mode:'none'};
+};
 const captureExcludeSupported = () => process.platform === 'win32' && Number(require('os').release().split('.')[2]) >= 19041;
 const mainHidden = () => !!win && !win.isDestroyed() && (win.isMinimized() || !win.isVisible());
 const callWindowState = () => ({ enabled: autoPipEnabled(), hidden: mainHidden(), exclude: captureExcludeSupported() });
@@ -204,8 +211,8 @@ function createTray() {
 function setupSession() {
   const ses = session.defaultSession;
   const ours = (wc) => wc && win && wc === win.webContents;
-  ses.setPermissionRequestHandler((wc, perm, cb) => cb(ours(wc) && ['media', 'notifications', 'display-capture', 'clipboard-sanitized-write', 'fullscreen', 'audioCapture', 'videoCapture'].includes(perm)));
-  ses.setPermissionCheckHandler((wc, perm) => ['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen', 'audioCapture', 'videoCapture'].includes(perm) && (!wc || ours(wc)));
+  ses.setPermissionRequestHandler((wc, perm, cb) => cb(ours(wc) && ['media', 'notifications', 'display-capture', 'clipboard-sanitized-write', 'fullscreen', 'audioCapture', 'videoCapture', 'speaker-selection'].includes(perm)));
+  ses.setPermissionCheckHandler((wc, perm) => perm==='speaker-selection' ? !!ours(wc) : ['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen', 'audioCapture', 'videoCapture'].includes(perm) && (!wc || ours(wc)));
   // показ экрана: источник выбрал пользователь в нашем диалоге; звук системы — через loopback (WASAPI).
   // Окно просит getDisplayMedia с restrictOwnAudio:true — Electron 43.4+ тогда подставляет «loopback без звука приложения»,
   // и голос собеседника из самого звонка не попадает в показ (на Windows 11+); проверка — в core/shareaudio.js
@@ -287,13 +294,13 @@ function setupIpc() {
     const list = (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true })).filter(src => !['BAG — видео собеседника','BAG — камера собеседника','BAG — моя камера'].includes(src.name));
     return list.map((s) => ({ id: s.id, name: s.name, screen: s.id.startsWith('screen:'), thumb: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(), icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '' }));
   });
-  ipcMain.handle('screens:choose', (e, id, audio) => {
-    trusted(e);
-    const build = Number(require('os').release().split('.')[2]);
-    const [major, minor] = process.versions.electron.split('.').map(Number);
-    const excluded = process.platform === 'win32' && build >= 20348 && (major > 43 || major === 43 && minor >= 4);
-    pendingShare = { id: String(id), audio: !!audio && excluded, until: Date.now() + 15000 };
-    return { audioAllowed: pendingShare.audio, excluded: pendingShare.audio };
+  sensitive('screens:audio-capability',()=>shareAudioCapability());
+  ipcMain.handle('screens:choose', (e, id, audio, separateVerified) => {
+    trusted(e);const capability=shareAudioCapability();
+    const excluded = capability.mode === 'process';
+    const endpoint = capability.mode === 'endpoint' && separateVerified === true;
+    pendingShare = { id: String(id), audio: audio===true && (excluded||endpoint), until: Date.now() + 15000 };
+    return { audioAllowed: pendingShare.audio, excluded: pendingShare.audio&&excluded, endpoint:pendingShare.audio&&endpoint };
   });
 
   ipcMain.on('notify', (_e, o) => {

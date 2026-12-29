@@ -316,26 +316,48 @@ export class CallManager extends Emitter {
   }
   remoteAudioRole(track) { return this.remoteAudioRoles.get(track.id) || 'voice'; }
   setShareAudioVolume(value) { if (this.sysAudio) this.sysAudio.gain.gain.value = shareVolume(value) / 100; }
-  #disposeShareAudio() { const a = this.sysAudio; this.sysAudio = null; if (a) { a.source.onended = null; a.source.stop(); a.close(); } }
+  #releaseShareAudioRoute() { const route=this.screenAudioRoute;this.screenAudioRoute=null;try{route?.close();}catch{} }
+  #disposeShareAudio() { const a = this.sysAudio; this.sysAudio = null; if (a) { a.source.onended = null; a.source.stop(); a.close(); } this.#releaseShareAudioRoute(); }
+  stopSystemShareAudio(note) {
+    // Stop the capture synchronously before release() restores normal playback onto the default endpoint.
+    for(const t of this.screen?.getAudioTracks()||[]){t.onended=null;t.stop();this.screen.removeTrack(t);}
+    this.sysSender?.replaceTrack(null).catch(()=>{});
+    this.#disposeShareAudio();
+    if(this.s?.sharing)this.#set({shareAudio:false});
+    if(note)this.emit('notice',note);
+  }
   #videoSender() { return this.pc?.getSenders().find((x) => x.track?.kind === 'video') || this.pc?.getTransceivers().find((t) => t.receiver.track?.kind === 'video' && t.currentDirection !== 'stopped' && t.direction !== 'recvonly')?.sender || null; }
   #videoTransceiver() { return this.pc?.getTransceivers().find((t) => t.receiver.track?.kind === 'video') || null; }
 
   /** Показ экрана. opts: {id, audio}; качество и кадры берутся из настроек. */
-  async startShare({ id, audio }) {
+  async startShare({ id, audio, route }) {
     const s = this.s, pc = this.pc; if (!s || !pc || s.phase !== 'active' || s.sharing || this.sharePreparing) return false;
     const ticket={};this.sharePreparing=ticket;
     try {
     await this.prepareShareVisuals?.(ticket);
     if(this.pc!==pc||!this.s)return false;
     const p = this.getPrefs(), native = this.env.native;
-    const grant = await native?.chooseScreen(id, !!(audio && p.shareAudio !== false));
-    const wantAudio = !!(audio && p.shareAudio !== false && grant?.audioAllowed !== false);
+    const capability=await native?.screenAudioCapability?.();
+    const audioConsent=!!(audio&&(p.shareAudio!==false||route));
+    if(audioConsent&&route&&capability?.mode==='endpoint'){
+      try {
+        const isolated=await this.prepareShareAudioRoute?.(route);
+        if(this.pc!==pc||this.sharePreparing!==ticket){isolated?.close();return false;}
+        if(isolated&&await isolated.valid())this.screenAudioRoute=isolated;else isolated?.close();
+      } catch(e){this.#log('Отдельный аудиовыход: '+e?.message);}
+      if(!this.screenAudioRoute)this.emit('notice','Не удалось подтвердить отдельный аудиовыход для голоса — показываем экран без звука');
+    }
+    const routeGuard=this.screenAudioRoute;
+    const routeVerified=!!routeGuard&&await routeGuard.valid();
+    const grant = await native?.chooseScreen(id, audioConsent, routeVerified);
+    const legacy = grant?.endpoint===true && routeVerified;
+    const wantAudio = !!(audioConsent && grant?.audioAllowed !== false && (!grant?.endpoint || legacy));
     const hq = p.shareRes === '720' ? { width: { max: 1280 }, height: { max: 720 } } : p.shareRes === 'native' ? {} : { width: { max: 1920 }, height: { max: 1080 } };
     const video = { ...hq, frameRate: { ideal: Number(p.shareFps) || 30, max: Number(p.shareFps) || 30 } };
     let stream = null;
     // Звук просим только с исключением звука самого приложения (иначе собеседник услышит в показе самого себя).
     // Попытки «без исключения» нет намеренно: обычная петля системного звука содержит голос из звонка.
-    const tries = wantAudio ? [{ ...SHARE_AUDIO_CONSTRAINTS }, false] : [false];
+    const tries = wantAudio ? [{ ...SHARE_AUDIO_CONSTRAINTS, ...(legacy?{restrictOwnAudio:false}:{}) }, false] : [false];
     for (let i = 0; i < tries.length && !stream; i++) {
       try {
         if (i > 0) await native?.chooseScreen(id, !!tries[i]);
@@ -354,13 +376,15 @@ export class CallManager extends Emitter {
     let at = stream.getAudioTracks()[0] || null;
     if (at) {
       this.#log('Показ экрана: звук компьютера — ' + describeShareAudio(at));
-      if (!wantAudio || !ownAudioExcluded(at, grant?.excluded)) {
+      const isolatedSafe=legacy&&this.screenAudioRoute===routeGuard&&await routeGuard.valid();
+      if (!wantAudio || !(isolatedSafe||ownAudioExcluded(at, grant?.excluded))) {
         // ОС не смогла отделить звук звонка от системного — отправка вернула бы собеседнику его же голос
         this.#log('Показ экрана: звук компьютера не передаётся — захват не исключает звук звонка (нужна Windows 11 или новее)');
         stream.removeTrack(at); at.onended = null; at.stop(); at = null;
         this.emit('notice', 'Звук компьютера не передаётся: эта версия Windows не может отделить звук звонка, собеседник слышал бы себя. Показываем только экран');
       }
     } else if (audio) this.emit('notice', 'Звук компьютера захватить не удалось — показываем только экран');
+    if(!at&&routeGuard)this.#releaseShareAudioRoute();
     // 1) видео: подменяем дорожку камеры (без пересогласования) или добавляем новую
     const sender = this.#videoSender();
     await this.#sendSignal({ type: 'call-sdp', to: s.peer, share: true });
@@ -371,13 +395,11 @@ export class CallManager extends Emitter {
       try {
         const processed = await createShareAudio(this.env.AudioContext, at, p.shareSendVolume);
         if (this.pc !== pc || this.screen !== stream) { processed.close(); at.stop(); return false; }
+        if(legacy&&(this.screenAudioRoute!==routeGuard||!await routeGuard.valid())){processed.close();throw Error('Аудиоустройства изменились');}
         this.sysAudio = processed;
         at.onended = () => {
           if (this.sysAudio !== processed) return;
-          this.sysSender?.replaceTrack(null).catch(() => {});
-          this.#disposeShareAudio();
-          this.#set({ shareAudio: false });
-          this.emit('notice', 'Захват звука экрана завершён');
+          this.stopSystemShareAudio('Захват звука экрана завершён');
         };
         if (this.sysSender) await this.sysSender.replaceTrack(processed.out);
         else this.sysSender = pc.addTrack(processed.out, new MediaStream([processed.out]));
@@ -385,7 +407,7 @@ export class CallManager extends Emitter {
         const sp = this.sysSender.getParameters(); if (!sp.encodings?.length) sp.encodings = [{}];
         sp.encodings[0].maxBitrate = Number(p.shareAudioBps) || 192000; await this.sysSender.setParameters(sp).catch(() => {});
         this.#log('Показ экрана: звук компьютера передаётся отдельной дорожкой');
-      } catch (e) { this.#disposeShareAudio(); at.stop(); at = null; this.#log('Показ экрана: не удалось передать звук — ' + e?.message); this.emit('notice', 'Не удалось передать звук компьютера'); }
+      } catch (e) { at.stop(); this.#disposeShareAudio(); at = null; this.#log('Показ экрана: не удалось передать звук — ' + e?.message); this.emit('notice', 'Не удалось передать звук компьютера'); }
     }
     if(this.pc!==pc||this.screen!==stream||vt.readyState==='ended')return false;
     this.#set({ sharing: true, video: true, shareAudio: !!(at && this.sysAudio && this.sysSender?.track) });
@@ -393,6 +415,7 @@ export class CallManager extends Emitter {
     return true;
     } finally {
       if(this.sharePreparing===ticket){
+        if(!this.s?.sharing&&!this.screen)this.#releaseShareAudioRoute();
         if(this.pc===pc&&this.screen&&!this.s?.sharing){const failed=this.screen;this.screen=null;this.#disposeShareAudio();try{await this.sysSender?.replaceTrack(null);}catch{};try{await this.#videoSender()?.replaceTrack(this.cam||null);}catch{};failed.getTracks().forEach(t=>{t.onended=null;t.stop();});this.#sendSignal({type:'call-sdp',to:s.peer,share:false}).catch(()=>{});}
         this.sharePreparing=null;this.emit('share-prepared',ticket);
       }
@@ -566,8 +589,8 @@ export class CallManager extends Emitter {
   #stopLocal() {
     this.sharePreparing=null;
     [this.mic, this.cam].forEach((t) => t?.stop()); this.mic = this.cam = null;
-    this.#disposeShareAudio();
     this.screen?.getTracks().forEach((t) => { t.onended = null; t.stop(); }); this.screen = null;
+    this.#disposeShareAudio();
     if (this.mix) { try { this.mix.sysTrack.stop(); this.mix.ctx.close(); } catch {} this.mix = null; }
     this.ls = null;
   }

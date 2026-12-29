@@ -122,6 +122,35 @@ test('видеозвонок между двумя окнами Electron: сое
   await b.until(`!document.querySelector('.call.sharing-view')`);
   await a.ev(`__shareTone.osc.stop();__shareTone.ac.close();__bag.calls.env.native=__shareOriginal.oldNative;__bag.calls.env.mediaDevices=__shareOriginal.oldMedia;`);
   await b.ev(`__shareMeter.ac.close()`);
+  // Windows 10 with two distinct endpoints, simulated OS only: real screen capture, media tracks and call UI.
+  // The fake explicit sink routes into a WebAudio destination (no real speaker / no fake claim of native WASAPI coverage).
+  await a.ev(`(()=>{const c=__bag.calls,oldNative=__bag.native,oldEnvNative=c.env.native,oldMedia=c.env.mediaDevices,OldAC=window.AudioContext,md=navigator.mediaDevices,enumerate=md.enumerateDevices;
+    const ac=new OldAC(),osc=ac.createOscillator(),dst=ac.createMediaStreamDestination();osc.frequency.value=660;osc.connect(dst);osc.start();ac.resume();
+    const t=dst.stream.getAudioTracks()[0];t.getSettings=()=>({restrictOwnAudio:false});
+    const devices=[{deviceId:'default',groupId:'speakers',label:'Default speakers'},{deviceId:'real-speakers',groupId:'speakers',label:'Speakers'},{deviceId:'real-headphones',groupId:'headphones',label:'USB Headphones'}].map(x=>({...x,kind:'audiooutput'}));
+    class SimSink extends EventTarget { constructor(opts){super();this.ac=new OldAC();this.destination=this.ac.createMediaStreamDestination();this.sinkId=opts.sinkId;}get state(){return this.ac.state;} async setSinkId(id){this.sinkId=id;}resume(){return this.ac.resume();}close(){return this.ac.close();}createMediaStreamSource(st){return this.ac.createMediaStreamSource(st);}createGain(){return this.ac.createGain();} }
+    window.__win10={oldNative,oldEnvNative,oldMedia,OldAC,enumerate,ac,osc,t,verified:false};
+    window.AudioContext=SimSink;md.enumerateDevices=async()=>devices;
+    __bag.native={...oldNative,screenAudioCapability:async()=>({mode:'endpoint'})};
+    c.env.native={...oldEnvNative,screenAudioCapability:async()=>({mode:'endpoint'}),chooseScreen:async(id,audio,verified)=>{window.__win10.verified=verified;await oldEnvNative.chooseScreen(id,false);return {audioAllowed:!!verified,endpoint:!!verified};}};
+    c.env.mediaDevices={getDisplayMedia:async(constraints)=>{window.__win10.constraints=constraints;const video=await oldMedia.getDisplayMedia({video:constraints.video,audio:false});return new MediaStream([...video.getVideoTracks(),t]);}};
+  })()`);
+  await a.ev(`document.querySelector('.call .cbtn[title="Ещё"]').click();document.querySelector('.moremenu .mi[title="Показать экран"]').click()`);
+  await a.until(`!!document.querySelector('.dlg select[aria-label="Устройство для голоса собеседника"]')`);
+  assert.equal(await a.ev(`[...document.querySelector('.dlg select[aria-label="Устройство для голоса собеседника"]').options].map(o=>o.value).join('|')`),'|real-headphones');
+  await a.ev(`(()=>{const sel=document.querySelector('.dlg select[aria-label="Устройство для голоса собеседника"]');sel.value='real-headphones';sel.dispatchEvent(new Event('change',{bubbles:true}));[...document.querySelectorAll('.dlg .btn.primary')].pop().click();})()`);
+  await a.until(`__bag.calls.s.shareAudio&&__bag.calls.screenAudioRoute&&__win10.verified&&__win10.constraints.audio.restrictOwnAudio===false`,20000);
+  assert.equal(await a.ev(`[...document.querySelectorAll('audio')].every(x=>x.muted&&x.paused)&&__bag.calls.mic.enabled===false`),true);
+  await b.until(`__bag.calls.remote.getAudioTracks().some(t=>__bag.calls.remoteAudioRole(t)==='sys'&&!t.muted)`,20000);
+  await b.ev(`(()=>{const c=__bag.calls,t=c.remote.getAudioTracks().find(t=>c.remoteAudioRole(t)==='sys'),ac=new AudioContext(),n=ac.createAnalyser();ac.createMediaStreamSource(new MediaStream([t])).connect(n);ac.resume();window.__shareMeter={ac,n};window.__shareRms=()=>{const x=new Float32Array(n.fftSize);n.getFloatTimeDomainData(x);return Math.sqrt(x.reduce((s,v)=>s+v*v,0)/x.length)}})()`);
+  await b.until(`__shareRms()>0.05`,20000);
+  await a.ev(`navigator.mediaDevices.dispatchEvent(new Event('devicechange'))`);
+  await a.until(`__bag.calls.s.sharing&&!__bag.calls.s.shareAudio&&!__bag.calls.screenAudioRoute&&__win10.t.readyState==='ended'&&[...document.querySelectorAll('audio')].every(x=>!x.muted)`,10000);
+  await b.until(`__shareRms()<0.005`,15000);
+  await a.ev(`(document.querySelector('.call .cbtn[title="Ещё"]').click(),document.querySelector('.moremenu .mi[title="Остановить показ экрана"]').click())`);
+  await a.until(`!__bag.calls.s.sharing`);
+  await a.ev(`(()=>{const t=__win10,c=__bag.calls;t.osc.stop();t.ac.close();__bag.native=t.oldNative;c.env.native=t.oldEnvNative;c.env.mediaDevices=t.oldMedia;window.AudioContext=t.OldAC;navigator.mediaDevices.enumerateDevices=t.enumerate;})()`);
+  await b.ev(`__shareMeter.ac.close()`);
   await a.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
   await a.until(`!document.querySelector('.call')`); await b.until(`!document.querySelector('.call')`, 10000);
 });
