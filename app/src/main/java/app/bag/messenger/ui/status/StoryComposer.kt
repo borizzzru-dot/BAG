@@ -9,7 +9,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,9 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -155,47 +157,34 @@ internal fun ComposeStory(onDismiss: () -> Unit) {
         onDispose { cameraPath?.let { File(it).delete() } }
     }
 
-    // Keep the dimmed chat visible above the editor. Only the rounded sheet
-    // is opaque, so the controls stay readable even in Liquid Glass.
+    // Full-height, opaque editor: the chat is visible only while the editor
+    // rises into view, never through the content in Liquid Glass. Insets are
+    // applied inside the surface so it also covers the system-bar areas.
     val editorSurface = MaterialTheme.colorScheme.surface.copy(alpha = 1f)
     val editorForeground = MaterialTheme.colorScheme.onSurface
     Dialog(
         onDismissRequest = close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-            val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-            // Portrait opens at half height. Expand into the available room
-            // while typing or on short/landscape screens, never under the IME.
-            val panelHeight = if (keyboardVisible || maxHeight < 540.dp) maxHeight else maxHeight * .5f
-            if (maxHeight > panelHeight) {
-                Box(
-                    Modifier.fillMaxWidth().height(maxHeight - panelHeight).align(Alignment.TopCenter)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = close,
-                        ).semantics { contentDescription = "Закрыть историю" },
-                )
-            }
+        val reveal = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            reveal.animateTo(1f, animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing))
+        }
+        Box(Modifier.fillMaxSize()) {
             Surface(
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(panelHeight),
-                shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    translationY = size.height * (1f - reveal.value)
+                },
                 color = editorSurface,
                 contentColor = editorForeground,
-                shadowElevation = 8.dp,
             ) {
                 Scaffold(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().statusBarsPadding().imePadding(),
                     containerColor = editorSurface,
                     contentColor = editorForeground,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     topBar = {
                         Column(Modifier.fillMaxWidth().background(editorSurface)) {
-                            Box(Modifier.fillMaxWidth().height(16.dp), contentAlignment = Alignment.Center) {
-                                Box(Modifier.width(36.dp).height(4.dp)
-                                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .45f), CircleShape))
-                            }
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,

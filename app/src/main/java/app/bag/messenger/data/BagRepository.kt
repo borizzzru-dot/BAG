@@ -4,6 +4,7 @@ import android.content.Context
 import app.bag.messenger.BuildConfig
 import app.bag.messenger.net.ConnState
 import app.bag.messenger.net.Signaling
+import app.bag.messenger.net.FrameSendResult
 import app.bag.messenger.Notifier
 import app.bag.messenger.crypto.Crypto
 import app.bag.messenger.crypto.KeyVault
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -63,6 +65,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     private val _online = MutableStateFlow<Set<String>>(emptySet())
     val online: StateFlow<Set<String>> = _online.asStateFlow()
+    private val presenceAwaiting = mutableSetOf<String>()
+    private var presenceExpiry: Job? = null
 
     private val _typing = MutableStateFlow<Set<String>>(emptySet())
     val typing: StateFlow<Set<String>> = _typing.asStateFlow()
@@ -102,6 +106,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private val callOutgoing = Channel<JSONObject>(256)
     private val lastSend = mutableMapOf<String, Long>()
     private val acceptanceWatchdog = AcceptanceWatchdog()
+    private val largeResendMutex = Mutex()
     private var incomingReplayJob: Job? = null
     private var drainingOps = false
     private var helloWaiter: CompletableDeferred<String?>? = null
@@ -152,7 +157,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 delay(10_000)
                 if (signaling.state.value == ConnState.ONLINE) {
                     val unsent = _state.value.messages.values.flatten().filter { it.fromMe && it.status == MsgStatus.SENDING }
-                    if (acceptanceWatchdog.expired(unsent.map { it.chatId to it.id }.toSet(), android.os.SystemClock.elapsedRealtime())) {
+                    if (acceptanceWatchdog.expired(unsent.map { it.chatId to it.id }.toSet(), android.os.SystemClock.elapsedRealtime()) && !signaling.hasQueuedFrames) {
                         acceptanceWatchdog.clear()
                         reconnect() // stable ids and local encrypted queue survive reconnect
                         continue
@@ -285,6 +290,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val s = _state.value
         val p = s.profile ?: return
         if (signaling.state.value != ConnState.OFFLINE || s.settings.serverUrl.isBlank()) return
+        // An existing Signaling session already has its own reconnect job.
+        if (signaling.hasSession) return
         ensureAccountKeys(p)?.let { startSignaling(s.settings.serverUrl, it) }
     }
 
@@ -298,6 +305,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             return
         }
         _storyPolicyConfirmed.value = null
+        if (signaling.hasSession) markPresenceStale()
         signaling.start(url, p.id, p.name, p.token, deviceName(), p.pub, app.bag.messenger.push.Push.token(ctx), _state.value.settings.hideOnline, _state.value.settings.storyViews, _state.value.settings.storyAudience, _state.value.contacts.map { it.id })
     }
 
@@ -319,7 +327,36 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun sendPushToken(t: String) { signaling.updatePushToken(t) }
 
-    fun disconnect() { signaling.stop(); _storyPolicyConfirmed.value = null; _online.value = emptySet() }
+    // Briefly retain only the last confirmed set during handover, and
+    // expire contacts not re-confirmed by the next server snapshot. Explicit
+    // disconnect/logout clears immediately. A new retry cannot extend expiry.
+    private fun markPresenceStale() {
+        presenceAwaiting += _online.value
+        if (presenceAwaiting.isEmpty() || presenceExpiry?.isActive == true) return
+        presenceExpiry = scope.launch {
+            delay(4500L)
+            val stale = presenceAwaiting.toSet()
+            presenceAwaiting.clear()
+            _online.update { it - stale }
+        }
+    }
+
+    private fun clearPresence() {
+        presenceExpiry?.cancel()
+        presenceExpiry = null
+        presenceAwaiting.clear()
+        _online.value = emptySet()
+    }
+
+    fun disconnect() { signaling.stop(); _storyPolicyConfirmed.value = null; clearPresence() }
+
+    fun onNetworkAvailable(changed: Boolean) {
+        when (signaling.state.value) {
+            ConnState.OFFLINE -> if (signaling.hasSession) signaling.retryPendingConnection() else connectIfReady()
+            ConnState.ONLINE -> if (changed) reconnect()
+            ConnState.CONNECTING -> Unit
+        }
+    }
 
     fun reconnect() {
         val s = _state.value
@@ -742,12 +779,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 acceptanceWatchdog.clear()
                 incomingReplayJob?.cancel()
                 _storyPolicyConfirmed.value = null
-                _online.value = emptySet()
+                markPresenceStale()
                 helloWaiter?.complete("network")
                 joinWaiter?.complete(null)
             }
             "presence" -> {
                 val id = m.getString("id")
+                presenceAwaiting.remove(id)
                 _online.update { if (m.optBoolean("online")) it + id else it - id }
             }
             "lookup-result" -> {
@@ -818,7 +856,10 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     val target = m.optString("to")
                     val mid = m.optString("id")
                     val chat = _state.value.chats.firstOrNull { it.isGroup && target in it.members && _state.value.messages[it.id].orEmpty().any { x -> x.id == mid && x.fromMe } }
+                    acceptanceWatchdog.forget((chat?.id ?: target) to mid)
                     setStatus(chat?.id ?: target, mid, MsgStatus.FAILED)
+                    if (m.optString("reason") == "recipient-update-required" && appInForeground)
+                        android.widget.Toast.makeText(ctx, "Для большого файла обновите BAG на устройствах получателя и повторите отправку.", android.widget.Toast.LENGTH_LONG).show()
                 }
                 else if (kind == "ack" || kind == "vote") {}
                 else if (kind.startsWith("call") || kind == "ice") scope.launch { _callSignals.emit(m) }
@@ -948,6 +989,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         // действия принимаем только от участников группы
         if (gidB != null && (gidB in _state.value.departedGroups || _state.value.chats.find { it.id == gidB }?.members?.contains(from) != true)) return true
         if (body.optString("x") == "typing") { if (gidB != null) onGroupTyping(gidB, from); return true }
+        if (!body.has("x")) body.put("_legacyAt", m.optLong("ts", System.currentTimeMillis()))
+            .put("_legacyRev", m.optString("opId").ifBlank { "legacy-${m.optString("enc").hashCode()}" }.take(128))
         applyOrDefer(gidB ?: from, from, id, body)
         return true
     }
@@ -968,7 +1011,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             return
         }
         if (b.has("x")) applyAction(chat, who, mid, b)
-        else updateMessage(chat, mid) { msg -> applyVote(msg, who, b.optInt("opt", -1)) }
+        else updateMessage(chat, mid) { msg -> applyLegacyPollVote(msg, who, b) }
     }
 
     private fun applyDeferred(chat: String, mid: String) {
@@ -977,7 +1020,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         for (entry in entries) runCatching {
             val body = JSONObject(entry.body)
             if (body.has("x")) applyAction(chat, entry.who, mid, body)
-            else updateMessage(chat, mid) { msg -> applyVote(msg, entry.who, body.optInt("opt", -1)) }
+            else updateMessage(chat, mid) { msg -> applyLegacyPollVote(msg, entry.who, body) }
         }
         mutate { s -> s.copy(deferredActions = s.deferredActions.filterNot { it.chat == chat && it.mid == mid }) }
     }
@@ -1003,6 +1046,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     if (c.id != chat) c else if (on) c.copy(pinMsg = mid) else if (c.pinMsg == mid) c.copy(pinMsg = "") else c
                 })
             }
+            "poll-ballot" -> updateMessage(chat, mid) { m -> modifyPoll(m) { Polls.applyBallotBody(it, who, b) } }
+            "poll-option" -> updateMessage(chat, mid) { m -> modifyPoll(m) { Polls.applyProposal(it, who, b.optString("id"), b.optString("label"), b.optLong("at")) } }
             "rsvp" -> updateMessage(chat, mid) { m -> applyRsvp(m, who, b.optString("a")) }
             "tag" -> mutate { s ->
                 val t = b.optString("t").trim().take(20)
@@ -1126,7 +1171,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val att = m.att?.let { a ->
             if (a.kind == "poll" || a.kind == "event") {
                 val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
-                o?.put(if (a.kind == "poll") "votes" else "rsvp", JSONObject())
+                o?.let { if (a.kind == "poll") Polls.reset(it) else it.put("rsvp", JSONObject()) }
                 a.copy(extra = o?.toString() ?: a.extra)
             } else a
         }
@@ -1155,11 +1200,16 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (m.optString("from").lowercase() != me) return true
         val key = keyFor(me) ?: return false
         val sid = m.optString("id")
-        val p = runCatching { JSONObject(Crypto.openText(key, aad("sync", me, me, sid), m.optString("enc")) ?: return true) }.getOrNull() ?: return true
+        val p = withContext(Dispatchers.Default) {
+            runCatching { JSONObject(Crypto.openText(key, aad("sync", me, me, sid), m.optString("enc")) ?: return@runCatching null) }.getOrNull()
+        } ?: return true
         val peer = p.optString("peer").lowercase().ifBlank { return true }
         val mid = p.optString("mid")
         when (p.optString("k")) {
-            "act", "vote" -> applyOrDefer(peer, me, mid, p)
+            "act", "vote" -> {
+                if (!p.has("x")) p.put("_legacyAt", m.optLong("ts", System.currentTimeMillis())).put("_legacyRev", sid.take(128))
+                applyOrDefer(peer, me, mid, p)
+            }
             "msg" -> {
                 if (!validMessageId(mid) || peer in _state.value.departedGroups || _state.value.messages[peer].orEmpty().any { it.id == mid }) return true
                 val att = withContext(Dispatchers.IO) { parseAtt("$me:$peer:$mid", p.optJSONObject("att")) }
@@ -1198,16 +1248,16 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         return msg.copy(att = a.copy(extra = o.toString()))
     }
 
-    private fun applyVote(msg: Message, voter: String, opt: Int): Message {
+    private fun modifyPoll(msg: Message, change: (JSONObject) -> Boolean): Message {
         val a = msg.att ?: return msg
         if (a.kind != "poll") return msg
         val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull() ?: return msg
-        val n = o.optJSONArray("opts")?.length() ?: 0
-        if (opt !in 0 until n) return msg
-        val votes = o.optJSONObject("votes") ?: JSONObject().also { o.put("votes", it) }
-        votes.put(voter, opt)
-        return msg.copy(att = a.copy(extra = o.toString()))
+        return if (runCatching { change(o) }.getOrDefault(false)) msg.copy(att = a.copy(extra = o.toString())) else msg
     }
+
+    private fun applyLegacyPollVote(msg: Message, voter: String, b: JSONObject): Message =
+        modifyPoll(msg) { Polls.applyLegacy(it, voter, b.optInt("opt", -1),
+            b.optLong("_legacyAt", System.currentTimeMillis()), b.optString("_legacyRev", "legacy")) }
 
     private fun updateMessage(chat: String, id: String, f: (Message) -> Message) = mutate { s ->
         val list = s.messages[chat] ?: return@mutate s
@@ -1402,7 +1452,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         return true
     }
 
-    /** Файл или музыка (до 2 МБ). Возвращает false, если файл слишком большой или не читается. */
+    /** Файл или музыка (до 5 МиБ). Возвращает false, если файл слишком большой или не читается. */
     fun sendFile(peer: String, uri: android.net.Uri, kind: String): Boolean {
         val id = UUID.randomUUID().toString()
         val a = attachments.importFile(id, uri, kind) ?: return false
@@ -1432,8 +1482,55 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     fun sendPoll(peer: String, question: String, options: List<String>) {
-        val o = JSONObject().put("q", question.trim()).put("opts", JSONArray(options.map { it.trim() })).put("votes", JSONObject())
+        sendPoll(peer, question, "", options.map { Polls.DraftOption(it) }, Polls.Config())
+    }
+
+    internal fun sendPoll(peer: String, question: String, description: String, options: List<Polls.DraftOption>,
+                          config: Polls.Config, questionPhoto: String? = null): Boolean {
+        if (myId == null || peer in _state.value.departedGroups) return false
+        val o = Polls.create(question, description, options, config, questionPhoto) ?: return false
         sendMessage(peer, "", null, Attachment("poll", extra = o.toString()))
+        return true
+    }
+
+    internal fun votePoll(chat: String, msgId: String, ids: Set<String>): Boolean {
+        if (chat in _state.value.departedGroups) return false
+        val me = myId ?: return false
+        val a = _state.value.messages[chat].orEmpty().find { it.id == msgId }?.att ?: return false
+        if (a.kind != "poll") return false
+        val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull() ?: return false
+        val now = System.currentTimeMillis()
+        val cfg = Polls.cfg(o)
+        if (Polls.closed(o,now) || ids.any { id -> Polls.options(o).none { it.id == id } } ||
+            (!cfg.changing && Polls.ballot(o,me).isNotEmpty()) || Polls.ballot(o,me)==ids) return false
+        if (!Polls.isExtended(o)) {
+            val opt = ids.singleOrNull()?.removePrefix("o_")?.toIntOrNull() ?: return false
+            vote(chat,msgId,opt)
+            return true
+        }
+        val body = JSONObject().put("x","poll-ballot").put("ids", JSONArray(ids.sorted()))
+            .put("at",now).put("rev",UUID.randomUUID().toString())
+        if (!Polls.applyBallotBody(o,me,body)) return false
+        applyAction(chat,me,msgId,body)
+        sendAction(chat,msgId,body)
+        return true
+    }
+
+    internal fun proposePollOption(chat: String, msgId: String, label: String): Boolean {
+        val me = myId ?: return false
+        if (chat in _state.value.departedGroups) return false
+        val a = _state.value.messages[chat].orEmpty().find { it.id == msgId }?.att ?: return false
+        if (a.kind != "poll") return false
+        val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull() ?: return false
+        val now = System.currentTimeMillis()
+        if (Polls.closed(o,now) || Polls.options(o).size >= Polls.MAX_OPTIONS ||
+            Polls.options(o).any { it.label.equals(label.trim(),ignoreCase=true) }) return false
+        val body = JSONObject().put("x","poll-option").put("id","n_"+UUID.randomUUID())
+            .put("label",label.trim()).put("at",now)
+        if (!Polls.applyProposal(o,me,body.optString("id"),label,now)) return false
+        applyAction(chat,me,msgId,body)
+        sendAction(chat,msgId,body)
+        return true
     }
 
     /** Событие: название, время и место; участники отвечают «Приду / Возможно / Не смогу». */
@@ -1463,7 +1560,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun vote(chat: String, msgId: String, opt: Int) {
         if (chat in _state.value.departedGroups) return
         val me = myId ?: return
-        updateMessage(chat, msgId) { applyVote(it, me, opt) }
+        updateMessage(chat, msgId) { applyLegacyPollVote(it, me, JSONObject().put("opt",opt).put("_legacyAt",System.currentTimeMillis()).put("_legacyRev","local-"+UUID.randomUUID())) }
         val ops = mutableListOf(op("sync", me, UUID.randomUUID().toString(),
             JSONObject().put("k", "vote").put("peer", chat).put("mid", msgId).put("opt", opt)))
         val members = if (chat.startsWith("g-")) groupMembersExceptMe(chat) else listOf(chat).filter { it != me }
@@ -1541,7 +1638,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     /** Отправка в группу: каждому участнику отдельно (ключи попарные), плюс копия на мои устройства. */
-    private fun resendGroup(m: Message) {
+    private suspend fun resendGroup(m: Message) {
         val me = myId ?: return
         val chat = _state.value.chats.find { it.id == m.chatId } ?: return
         if (me !in chat.members || m.chatId in _state.value.departedGroups) return
@@ -1562,7 +1659,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             val ao = JSONObject().put("kind", a.kind)
             when (a.kind) {
                 "photo", "file", "music", "voice", "vnote" -> {
-                    val data = attachments.base64(a)
+                    val data = withContext(Dispatchers.IO) { attachments.base64(a) }
                     if (data == null) { setStatus(m.chatId, m.id, MsgStatus.FAILED); return }
                     ao.put("name", a.name).put("mime", a.mime).put("data", data)
                 }
@@ -1571,17 +1668,20 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             payload.put("att", ao)
         }
         var ok = true
+        val plain = withContext(Dispatchers.Default) { payload.toString() }
         for (to in others) {
             val key = keyFor(to) ?: continue
-            val enc = Crypto.sealText(key, aad("msg", me, to, m.id), payload.toString())
-            if (!signaling.send(JSONObject().put("type", "msg").put("to", to).put("id", m.id).put("enc", enc))) ok = false
-            else if (signaling.durableAck) acceptanceWatchdog.note(m.chatId to m.id, android.os.SystemClock.elapsedRealtime())
+            val enc = withContext(Dispatchers.Default) { Crypto.sealText(key, aad("msg", me, to, m.id), plain) }
+            if (!sendMessageFrame(m, JSONObject().put("type", "msg").put("to", to).put("id", m.id).put("enc", enc))) { ok = false; break }
+            else if (signaling.durableAck) noteAcceptance(m)
         }
         if (ok) keyFor(me)?.let { own ->
             val sid = "s-" + m.id
-            val body = JSONObject(payload.toString()).put("k", "msg").put("peer", m.chatId).put("mid", m.id).put("ts", m.time)
-            ok = signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid)
-                .put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
+            val enc = withContext(Dispatchers.Default) {
+                val body = JSONObject(plain).put("k", "msg").put("peer", m.chatId).put("mid", m.id).put("ts", m.time)
+                Crypto.sealText(own, aad("sync", me, me, sid), body.toString())
+            }
+            ok = sendMessageFrame(m, JSONObject().put("type", "sync").put("to", me).put("id", sid).put("enc", enc), reportOversize = false)
         }
         if (ok && !signaling.durableAck) setStatus(m.chatId, m.id, MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
         else if (m.status != MsgStatus.SENDING) setStatus(m.chatId, m.id, MsgStatus.SENDING)
@@ -1591,13 +1691,40 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         // Group notices use the persistent encrypted operation queue, not regular message replay.
         if (_state.value.pendingOps.any { it.type == "msg" && it.targetId == m.id }) return
         scope.launch {
-            if (withContext(Dispatchers.IO) { writeState() }) {
-                _state.value.messages[m.chatId].orEmpty().find { it.id == m.id && it.status == MsgStatus.SENDING }?.let { resendNow(it) }
+            val large = isLargeAttachment(m)
+            // Only one expensive file payload at a time. Other queued files
+            // will be picked up by the existing 10 s durable resend loop.
+            if (large && !largeResendMutex.tryLock()) return@launch
+            try {
+                if (large && !m.chatId.startsWith("g-") && acceptanceWatchdog.pending(m.chatId to m.id)) return@launch
+                if (withContext(Dispatchers.IO) { writeState() }) {
+                    _state.value.messages[m.chatId].orEmpty().find { it.id == m.id && it.status == MsgStatus.SENDING }?.let { resendNow(it) }
+                }
+            } finally { if (large) largeResendMutex.unlock() }
+        }
+    }
+
+    private fun isLargeAttachment(m: Message) = (m.att?.size ?: 0L) > 2_000_000L
+
+    private fun noteAcceptance(m: Message) =
+        acceptanceWatchdog.note(m.chatId to m.id, android.os.SystemClock.elapsedRealtime(), if (isLargeAttachment(m)) 180_000L else 30_000L)
+
+    private suspend fun sendMessageFrame(m: Message, packet: JSONObject, reportOversize: Boolean = true): Boolean {
+        return when (signaling.sendAwait(packet)) {
+            FrameSendResult.SENT -> true
+            FrameSendResult.RETRY -> false
+            FrameSendResult.TOO_LARGE -> {
+                if (reportOversize) {
+                    setStatus(m.chatId, m.id, MsgStatus.FAILED, MsgStatus.SENDING)
+                    if (appInForeground)
+                        android.widget.Toast.makeText(ctx, "Сервер не поддерживает такой размер файла. Обновите сервер и повторите отправку.", android.widget.Toast.LENGTH_LONG).show()
+                }
+                false
             }
         }
     }
 
-    private fun resendNow(m: Message) {
+    private suspend fun resendNow(m: Message) {
         if (signaling.state.value != ConnState.ONLINE) return
         val me = myId ?: return
         if (m.chatId.startsWith("g-")) { resendGroup(m); return }
@@ -1621,7 +1748,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             val ao = JSONObject().put("kind", a.kind)
             when (a.kind) {
                 "photo", "file", "music", "voice", "vnote" -> {
-                    val data = attachments.base64(a)
+                    val data = withContext(Dispatchers.IO) { attachments.base64(a) }
                     if (data == null) { setStatus(m.chatId, m.id, MsgStatus.FAILED); return }
                     ao.put("name", a.name).put("mime", a.mime).put("data", data)
                 }
@@ -1630,18 +1757,22 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             payload.put("att", ao)
         }
         var ok = true
+        val plain = withContext(Dispatchers.Default) { payload.toString() }
         if (!self) {
-            val enc = Crypto.sealText(key, aad("msg", me, m.chatId, m.id), payload.toString())
-            ok = signaling.send(JSONObject().put("type", "msg").put("to", m.chatId).put("id", m.id).put("enc", enc))
-            if (ok && signaling.durableAck) acceptanceWatchdog.note(m.chatId to m.id, android.os.SystemClock.elapsedRealtime())
+            val enc = withContext(Dispatchers.Default) { Crypto.sealText(key, aad("msg", me, m.chatId, m.id), plain) }
+            ok = sendMessageFrame(m, JSONObject().put("type", "msg").put("to", m.chatId).put("id", m.id).put("enc", enc))
+            if (ok && signaling.durableAck) noteAcceptance(m)
         }
         if (ok) {
-            // копия для моих остальных устройств
+            // копия для моих остальных устройств; wait for socket capacity so
+            // a 9 MB encrypted file plus its self-sync cannot overflow OkHttp.
             keyFor(me)?.let { own ->
                 val sid = "s-" + m.id
-                val body = JSONObject(payload.toString()).put("k", "msg").put("peer", m.chatId).put("mid", m.id).put("ts", m.time)
-                ok = signaling.send(JSONObject().put("type", "sync").put("to", me).put("id", sid)
-                    .put("enc", Crypto.sealText(own, aad("sync", me, me, sid), body.toString())))
+                val enc = withContext(Dispatchers.Default) {
+                    val body = JSONObject(plain).put("k", "msg").put("peer", m.chatId).put("mid", m.id).put("ts", m.time)
+                    Crypto.sealText(own, aad("sync", me, me, sid), body.toString())
+                }
+                ok = sendMessageFrame(m, JSONObject().put("type", "sync").put("to", me).put("id", sid).put("enc", enc), reportOversize = self)
             }
         }
         if (ok && (self || !signaling.durableAck)) setStatus(m.chatId, m.id, if (self) MsgStatus.DELIVERED else MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
@@ -1649,6 +1780,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     fun retry(m: Message) {
+        acceptanceWatchdog.forget(m.chatId to m.id)
         setStatus(m.chatId, m.id, MsgStatus.SENDING)
         resend(m.copy(status = MsgStatus.SENDING))
     }
@@ -1751,7 +1883,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         vault.clear(); privB64 = null; keyCache.clear(); strangerPubs.clear(); _devices.value = emptyList()
         Transcriber.clearAll(ctx)
         synchronized(saveLock) { atomicState.delete(); pendingRegistration.delete() }
-        _online.value = emptySet(); _typing.value = emptySet()
+        clearPresence(); _typing.value = emptySet()
         _state.value = AppState(settings = Settings(serverUrl = BuildConfig.DEFAULT_SERVER))
         _persistenceError.value = null
     }

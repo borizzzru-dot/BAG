@@ -138,18 +138,26 @@ def find_tab(label, timeout=8):
     raise AssertionError(f"Bottom dock tab not visible: {label}")
 
 def tap_tab(label, current):
-    try:
-        node = find_tab(label, timeout=4)
-    except AssertionError:
-        cur = find_tab(current)
-        x1, y1, x2, y2 = map(int, re.findall(r"\d+", cur.attrib["bounds"]))
-        y = (y1 + y2) // 2
-        width = int(re.findall(r"(\d+)x(\d+)", shell("wm", "size"))[-1][0])
-        shell("input", "swipe", str(width * 9 // 10), str(y),
-              str(width // 5), str(y), "350")
-        node = find_tab(label)
-    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
-    shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+    order=["Галерея","Файл","Геопозиция","Статья","Опрос","Событие","Контакт","Музыка","Задачи"]
+    forward=order.index(label)>=order.index(current) if label in order and current in order else True
+    for attempt in range(5):
+        try:
+            node = find_tab(label, timeout=3)
+            break
+        except AssertionError:
+            visible = []
+            for n in nodes():
+                if any(n.get("text")==v or n.get("content-desc")==v for v in order):
+                    bs=tuple(map(int,re.findall(r"\d+",n.attrib["bounds"])))
+                    if bs[2]-bs[0]>=24 and bs[3]-bs[1]>=24: visible.append(bs)
+            assert visible, "No visible dock tabs"
+            y=min(max(b[1] for b in visible)+25,max(b[3] for b in visible)-15)
+            width=int(re.findall(r"(\d+)x(\d+)",shell("wm","size"))[-1][0])
+            start,end= (width*9//10,width//5) if forward else (width//10,width*4//5)
+            shell("input","swipe",str(start),str(y),str(end),str(y),"350")
+    else: raise AssertionError(f"Cannot scroll to dock tab: {label}")
+    x1,y1,x2,y2=map(int,re.findall(r"\d+",node.attrib["bounds"]))
+    shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
 
 def raw_frame():
     raw = adb("exec-out", "screencap")
@@ -162,6 +170,32 @@ def frame_pixel(frame, x, y):
     x=min(w-1,max(0,x)); y=min(h-1,max(0,y))
     pos=offset+(y*w+x)*4
     return raw[pos:pos+3]
+
+def scroll_find(label, forward=True):
+    _,w,h,_=raw_frame()
+    for _ in range(5):
+        try:
+            return find(label, timeout=3)
+        except AssertionError:
+            y1,y2=(h*3//4,h//3) if forward else (h//3,h*3//4)
+            shell("input","swipe",str(w//2),str(y1),str(w//2),str(y2),"350")
+    raise AssertionError(f"Unable to scroll to {label}")
+
+def assert_sheet_positions():
+    _,w,h,_=raw_frame()
+    h0=bounds("Развернуть панель до 100%")
+    cy=(h0[1]+h0[3])//2
+    assert .35*h<=cy<=.52*h, f"Expected initial 60% panel: {h0}, screen {h}"
+    x=(h0[0]+h0[2])//2
+    shell("input","swipe",str(x),str(cy),str(x),str(max(10,h//15)),"400")
+    h1=bounds("Свернуть панель до 60%")
+    cy1=(h1[1]+h1[3])//2
+    assert cy1 < h*.16, f"Expected expanded panel: {h1}"
+    capture("attachments-full")
+    shell("input","swipe",str(x),str(cy1),str(x),str(h//2),"400")
+    h2=bounds("Развернуть панель до 100%")
+    assert abs(h2[1]-h0[1])<h*.04, f"Sheet returned to wrong anchor: {h0},{h2}"
+    capture("attachments-60")
 
 def assert_file_sheet_stable():
     # Swipe in the File tab's scrollable body, not the dedicated dismiss handle.
@@ -206,14 +240,13 @@ def top_title_geometry(label):
     return (y1,y2-y1)
 
 def assert_story_editor_opaque():
-    # The editor is a bottom panel (not a full-screen opaque page). Its
-    # own gutter must cover the dimmed screen while the upper half remains visible.
+    # Fullscreen editor must cover the chat, keeping controls and footer readable.
     control_bounds = [bounds(label) for label in ("Текст","Галерея","Камера","Текст истории")]
     frame = raw_frame()
     _, w, h, _ = frame
     header = bounds("Новая история")
     publish = bounds("Опубликовать")
-    assert h*.45 <= header[1] <= h*.65, f"Story editor did not open at half height: {header}, height {h}"
+    assert 0 <= header[1] <= h*.20, f"Story editor did not open fullscreen: {header}, height {h}"
     assert publish[3] >= h*.86, f"Story publish button is not anchored at the bottom: {publish}"
     assert all(header[3] < c[1] < c[3] <= publish[1] for c in control_bounds), "Story controls overlap header/footer"
     ys = [(b[1]+b[3])//2 for b in control_bounds]
@@ -247,9 +280,9 @@ def main():
     if shell("getprop", "ro.kernel.qemu").strip() != "1":
         raise SystemExit("Refusing to modify a non-emulator device")
     if len(sys.argv) not in (2, 3):
-        raise SystemExit("Specify debug APK path and optional phase: garden or glass")
+        raise SystemExit("Specify debug APK path and optional phase: garden, glass or features")
     phase = sys.argv[2] if len(sys.argv) == 3 else "all"
-    assert phase in ("all", "garden", "glass"), phase
+    assert phase in ("all", "garden", "glass", "features"), phase
     adb("install", "-r", sys.argv[1])
     shell("am", "force-stop", PACKAGE)
     shell("pm", "clear", PACKAGE)
@@ -296,6 +329,8 @@ def main():
     # Synthetic camera/audio access on a disposable emulator only.
     shell("pm", "grant", PACKAGE, "android.permission.CAMERA")
     shell("pm", "grant", PACKAGE, "android.permission.RECORD_AUDIO")
+    shell("pm", "grant", PACKAGE, "android.permission.READ_MEDIA_IMAGES")
+    shell("pm", "grant", PACKAGE, "android.permission.READ_MEDIA_VIDEO")
     adb("logcat", "-c")
     print(shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", "--es", "chat", "smoke_peer"), flush=True)
     try:
@@ -308,6 +343,70 @@ def main():
             tap("Close app")
             find("Smoke incoming", timeout=30)
         find("Smoke outgoing")
+        if phase == "features":
+            # Long-press on the bubble padding instead of on the text.
+            x1,y1,x2,y2=bounds("Smoke incoming")
+            x=max(1,x1-10); y=(y1+y2)//2
+            shell("input","swipe",str(x),str(y),str(x),str(y),"700")
+            find("Выбрано: 1")
+            tap("Сообщение: Smoke outgoing")
+            find("Выбрано: 2")
+            capture("multi-selection")
+            tap("Удалить выбранные")
+            find("Удалить сообщения?")
+            find("Только у меня")
+            assert not any(n.get("text")=="У всех участников" for n in nodes()), "Mixed incoming/outgoing selection must not offer remote deletion"
+            tap("Отмена")
+            # Wait until the confirmation Dialog has left the window before
+            # pressing system Back; otherwise Android consumes Back in the closing dialog.
+            deadline=time.monotonic()+8
+            while time.monotonic()<deadline:
+                if not any(n.get("text")=="Удалить сообщения?" for n in nodes()): break
+                time.sleep(.2)
+            else: raise AssertionError("Delete confirmation did not close")
+            find("Выбрано: 2")
+            time.sleep(.5)
+            back()
+            find("Прикрепить", timeout=12)
+            find("Smoke incoming")
+            find("Smoke outgoing")
+            tap("Эмодзи")
+            tap("Живые эмодзи")
+            capture("animated-emoji-picker")
+            # Close picker without adding a message; animation classification
+            # and bounded motion are also covered by JVM tests.
+            back()
+            find("Прикрепить")
+            tap("Прикрепить")
+            assert_sheet_positions()
+            tap_tab("Опрос","Галерея")
+            find("Новый опрос")
+            capture("poll-in-sheet")
+            x1,y1,x2,y2=bounds("Развернуть панель до 100%")
+            shell("input","swipe",str((x1+x2)//2),str((y1+y2)//2),str((x1+x2)//2),str(max(10,y1//7)),"400")
+            find("Свернуть панель до 60%")
+            tap("Задайте вопрос")
+            shell("input","text","SmokePoll")
+            back()
+            # Scroll the editor body, not its fixed header/dock.
+            _,w,h,_=raw_frame()
+            scroll_find("Ответ 1")
+            capture("poll-editor")
+            tap("Ответ 1")
+            shell("input","text","Yes")
+            back()
+            scroll_find("Ответ 2")
+            tap("Ответ 2")
+            shell("input","text","No")
+            back()
+            tap("Создать")
+            find("SmokePoll", timeout=25)
+            find("Yes")
+            find("No")
+            capture("poll-created")
+            tap("Yes")
+            find("Голосов: 1", timeout=15)
+            capture("poll-voted")
         if phase in ("all", "garden"):
             capture("chat")
             tap("Прикрепить")
@@ -447,6 +546,8 @@ def main():
             capture("glass-attachments")
             tap("Файл")
             find("Внутреннее хранилище")
+            find("Недавние файлы")
+            assert_sheet_positions()
             assert_file_sheet_stable()
             back()
             find("Прикрепить")
@@ -503,31 +604,13 @@ def main():
             tap("Чаты")
             tap("Smoke Peer")
             tap("Прикрепить")
-            find("До 10 фото и видео")
-            tap("Открыть галерею")
-            time.sleep(1)
-            capture("gallery-system-picker")
-            deadline = time.monotonic() + 20
-            selected_video = False
-            while time.monotonic() < deadline and not selected_video:
-                for n in nodes():
-                    label = " ".join([n.get("text", ""), n.get("content-desc", "")])
-                    # System Picker describes video items via media type/duration.
-                    if ("bag-smoke-video" in label.lower() or re.search(r"(?i)video.{0,140}(?:0:0[0123]|[0123] seconds|[0123] sec)", label)):
-                        x1,y1,x2,y2 = map(int,re.findall(r"\d+",n.attrib["bounds"]))
-                        if x2-x1 > 24 and y2-y1 > 24:
-                            shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
-                            selected_video = True
-                            break
-                if not selected_video:
-                    time.sleep(.5)
-            if not selected_video:
-                print([(n.get("text"), n.get("content-desc"), n.get("resource-id"), n.get("bounds")) for n in nodes()], flush=True)
-            assert selected_video, "The video item is not selectable in the gallery"
+            find("BAG-smoke-video.mp4", timeout=30)
+            capture("gallery-direct-grid")
+            tap("BAG-smoke-video.mp4")
+            find("Отправить · 1")
             capture("gallery-selected-video")
-            tap("Add (1)")
-            # The Android privacy-preserving picker may replace DISPLAY_NAME with
-            # its numeric media id. Verify the actual attachment and unchanged bytes.
+            tap("Отправить · 1")
+            # Direct MediaStore selection must retain the actual video bytes.
             find(".mp4", timeout=25)
             capture("gallery-video-message")
             stored = [name for name in shell("run-as", PACKAGE, "ls", "files/att").splitlines() if name.endswith(".mp4")]
@@ -547,7 +630,7 @@ def main():
         except subprocess.CalledProcessError:
             pass
         raise
-    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "story editor opacity, attachment swipe stability, matching toolbars, optical Liquid Glass modes/geometry and gallery video"))
+    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "multi-selection, animated emoji picker, poll composer and voting" if phase=="features" else "fullscreen story editor, attachment sheet size/scroll, matching toolbars, optical Liquid Glass and direct gallery video"))
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":

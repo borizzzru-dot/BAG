@@ -19,6 +19,17 @@ class AcceptanceWatchdogTest {
         assertFalse(w.expired(emptySet(),40_000L))
         assertFalse(w.expired(setOf(id),60_000L))
     }
+    @Test fun largeAttachmentHasBoundedLongerDeadlineAndManualRetryResetsIt() {
+        val w = AcceptanceWatchdog()
+        w.note(id, 0L, 180_000L)
+        assertTrue(w.pending(id))
+        assertFalse(w.expired(setOf(id), 60_000L))
+        w.note(id, 150_000L, 180_000L)
+        assertTrue(w.expired(setOf(id), 180_000L))
+        w.forget(id)
+        assertFalse(w.pending(id))
+        assertFalse(w.expired(setOf(id), 200_000L))
+    }
     @Test fun reconnectStartsNewDeadlineWithoutChangingMessageIdentity() {
         val w=AcceptanceWatchdog()
         w.note(id,0L)

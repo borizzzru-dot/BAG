@@ -123,6 +123,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -192,6 +196,15 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val departed = isGroup && peerId in state.departedGroups
     val name = repo.nameOf(peerId)
     val msgs = state.messages[peerId].orEmpty()
+    var selectedIds by remember(peerId) { mutableStateOf<Set<String>>(emptySet()) }
+    val selectionItems = selectedMessages(msgs, selectedIds)
+    val selectionMode = selectionItems.isNotEmpty()
+    var deleteSelection by remember(peerId) { mutableStateOf<DeleteSelection?>(null) }
+    val selectionClipboard = LocalClipboardManager.current
+    fun clearSelection() { selectedIds = emptySet() }
+    LaunchedEffect(peerId, msgs) {
+        selectedIds = selectedIds.intersect(msgs.map { it.id }.toSet())
+    }
     val pendingCount = msgs.count { it.fromMe && it.status == MsgStatus.SENDING }
     val chat = state.chats.find { it.id == peerId }
     val contact = state.contacts.find { it.id == peerId }
@@ -199,7 +212,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var text by remember(peerId) { mutableStateOf(state.chats.find { it.id == peerId }?.draft.orEmpty()) }
     var reply by remember { mutableStateOf<Message?>(null) }
     var editing by remember { mutableStateOf<Message?>(null) }
-    var forwarding by remember { mutableStateOf<Message?>(null) }
+    var forwarding by remember(peerId) { mutableStateOf<List<Message>?>(null) }
     var remindMsg by remember { mutableStateOf<Message?>(null) }
     var attach by remember { mutableStateOf(false) }
     var mediaPicker by remember { mutableStateOf(false) }
@@ -272,7 +285,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     fun sendAsync(job: () -> Boolean) {
         scope.launch {
             val ok = withContext(Dispatchers.IO) { job() }
-            if (!ok) actions.toast("Не удалось отправить: файл больше 2 МБ или недоступен")
+            if (!ok) actions.toast("Не удалось отправить: файл больше 5 МБ или недоступен")
         }
     }
     // ---- запись голоса и видеокружков (по удержанию кнопки) ----
@@ -388,6 +401,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     androidx.activity.compose.BackHandler(enabled = recMode != null) {
         if (vctl != null) cancelRoundVideo() else finishVoice(true)
     }
+    androidx.activity.compose.BackHandler(enabled = selectionMode) { clearSelection() }
     LaunchedEffect(activeCall != null, activeGroupCall != null) {
         if (recMode != null && (activeCall != null || activeGroupCall != null)) {
             if (vctl != null) cancelRoundVideo() else finishVoice(true)
@@ -432,7 +446,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 }
                 if (ok) sent++ else if (mediaFile) rejectedMedia++
             }
-            if (rejectedMedia > 0) actions.toast("Отправлено $sent из ${chosen.size}. Видео отправляются в исходном виде: до 2 МБ на файл; проверьте размер и доступность.")
+            if (rejectedMedia > 0) actions.toast("Отправлено $sent из ${chosen.size}. Видео отправляются в исходном виде: до 5 МБ на файл; проверьте размер и доступность.")
             else if (sent != chosen.size) actions.toast("Отправлено $sent из ${chosen.size}: проверьте доступность и размер файлов")
             if (uris.size > 10) actions.toast("За один раз отправляются не более 10 файлов")
         }
@@ -443,11 +457,18 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { mediaPicker = false; sendAsync { repo.sendFile(peerId, uri, "file") } }
     }
-    val recentAttachments by androidx.compose.runtime.produceState<List<Attachment>>(emptyList(), state.messages) {
+    val recentAttachments by androidx.compose.runtime.produceState<List<Attachment>>(emptyList(), state.messages, attach) {
         value = withContext(Dispatchers.IO) {
-            state.messages.values.asSequence().flatMap { list -> list.asReversed().asSequence().filter { it.att?.path != null }.take(30) }
-                .sortedByDescending { it.time }.take(100).mapNotNull { it.att }.distinctBy { it.path }
-                .filter { it.path?.let { path -> java.io.File(path).isFile } == true }.toList()
+            val opened = AttachmentHistory.snapshot(ctx)
+            state.messages.values.asSequence().flatMap { list ->
+                val newest = list.asReversed().asSequence().filter { it.att?.path != null }.take(30)
+                val explicit = if (opened.isEmpty()) emptySequence() else list.asSequence().filter { msg ->
+                    msg.att?.path?.let { it in opened } == true
+                }
+                newest + explicit
+            }.sortedByDescending { msg -> maxOf(msg.time, msg.att?.path?.let { opened[it] } ?: 0L) }
+                .mapNotNull { it.att }.distinctBy { it.path }
+                .filter { it.path?.let { path -> java.io.File(path).isFile } == true }.take(100).toList()
         }
     }
     fun sendRecent(a: Attachment) {
@@ -469,12 +490,28 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val shown = if (searching && (query.isNotBlank() || kind != "all")) listBase.filter { kindOk(it) && (query.isBlank() || (it.preview() + " " + it.text).contains(query.trim(), ignoreCase = true)) } else listBase
     val rev = shown.asReversed()
     val listState = rememberLazyListState()
-    LaunchedEffect(msgs.size) { if (!searching) listState.animateScrollToItem(0) }
+    LaunchedEffect(msgs.size) { if (!searching && !selectionMode) listState.animateScrollToItem(0) }
 
     Scaffold(
         containerColor = if (garden) Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = {
-            if (searching) GlassTopAppBar(
+            if (selectionMode) MessageSelectionBar(
+                messages = selectionItems, departed = departed, pinnedId = chat?.pinMsg,
+                onClose = ::clearSelection,
+                onCopy = {
+                    selectionClipboard.setText(AnnotatedString(selectionItems.joinToString("\n\n") { it.text.ifBlank { it.preview() } }))
+                    actions.toast("Скопировано: ${selectionItems.size}")
+                    clearSelection()
+                },
+                onForward = { forwarding = selectionItems.toList() },
+                onDelete = { deleteSelection = DeleteSelection(selectionItems.map { it.id }.toSet()) },
+                onReply = { reply = it; clearSelection() },
+                onEdit = { editing = it; reply = null; text = it.text; clearSelection() },
+                onRetry = { repo.retry(it); clearSelection() },
+                onPin = { repo.pinMessage(peerId, it.id, chat?.pinMsg != it.id); clearSelection() },
+                onRemind = { remindMsg = it; dialog = "remind"; clearSelection() },
+                onReact = { m, e -> repo.react(peerId, m.id, e); clearSelection() },
+            ) else if (searching) GlassTopAppBar(
                 navigationIcon = { IconButton({ searching = false; query = ""; kind = "all" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                 title = {
                     TextField(query, { query = it }, singleLine = true, placeholder = { Text("Поиск в чате") },
@@ -547,7 +584,10 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         },
         bottomBar = {
             val glassOn = app.bag.messenger.ui.theme.LocalGlass.current != null
-            if (departed) {
+            if (selectionMode) {
+                // Hide the composer without changing its draft while messages are selected.
+                Spacer(Modifier.navigationBarsPadding())
+            } else if (departed) {
                 Text("Вы покинули группу. История доступна для чтения.", Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else Column(
                 Modifier.imePadding().navigationBarsPadding().then(
@@ -769,7 +809,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         if (state.settings.wall != "custom") androidx.compose.runtime.key(wallRev) { app.bag.messenger.ui.theme.ChatWallpaper(state.settings.wall) }
         Column(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).clipToBounds()) {
           val pinnedMsg = chat?.pinMsg?.takeIf { it.isNotEmpty() }?.let { id -> msgs.find { it.id == id } }
-          if (pinnedMsg != null && !searching && !favList && vctl == null) {
+          if (pinnedMsg != null && !searching && !favList && vctl == null && !selectionMode) {
             Row(
                 Modifier.padding(horizontal = 12.dp, vertical = 5.dp).fillMaxWidth()
                     .then(if (glassUnder) Modifier.glassPanel(RoundedCornerShape(22.dp)) else Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(22.dp)))
@@ -787,7 +827,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 IconButton({ repo.pinMessage(peerId, pinnedMsg.id, false) }, Modifier.size(42.dp)) { Icon(Icons.Default.Close, "Открепить", Modifier.size(20.dp)) }
             }
           }
-          if (self && !favList && !searching && (favFilter != "all" || favAsChats) && vctl == null) Row(
+          if (self && !favList && !searching && (favFilter != "all" || favAsChats) && vctl == null && !selectionMode) Row(
               Modifier.align(Alignment.CenterHorizontally).padding(vertical = 5.dp)
                   .then(if (glassUnder) Modifier.glassPanel(RoundedCornerShape(20.dp)) else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(20.dp)))
                   .clickable { favFilter = "all"; favList = favAsChats }.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -796,7 +836,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
               Text("Показано: " + savedTitle(favFilter), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
               Icon(Icons.Default.Close, "Показать всё", Modifier.padding(start = 6.dp).size(18.dp))
           }
-          if (searching && vctl == null) androidx.compose.foundation.lazy.LazyRow(
+          if (searching && vctl == null && !selectionMode) androidx.compose.foundation.lazy.LazyRow(
               Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth(),
           ) {
               val kinds = listOf("all" to "Всё", "photo" to "Фото", "file" to "Файлы", "music" to "Музыка", "voice" to "Голосовые", "link" to "Ссылки")
@@ -831,16 +871,24 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                             }
                         }
                         Spacer(Modifier.height(if (older != null && older.fromMe != m.fromMe) 9.dp else 3.dp))
-                        Bubble(m, scale, state.contacts.any { it.id == peerId || it.id == contactIdOf(m) }, onReply = { reply = m }, onRetry = { repo.retry(m) }, onDelete = { repo.deleteMessage(peerId, m.id) },
+                        Bubble(m, scale, state.contacts.any { it.id == peerId || it.id == contactIdOf(m) }, onReply = { reply = m }, onRetry = { repo.retry(m) }, onDelete = { deleteSelection = DeleteSelection(setOf(m.id)) },
                             myId = repo.myId.orEmpty(), onReact = { e -> repo.react(peerId, m.id, e) },
-                            onEdit = { editing = m; reply = null; text = m.text }, onDeleteAll = { repo.deleteForEveryone(peerId, m.id) },
-                            pinned = chat?.pinMsg == m.id, onPin = { repo.pinMessage(peerId, m.id, chat?.pinMsg != m.id) }, onForward = { forwarding = m }, onRemind = { remindMsg = m; dialog = "remind" },
-                            onVote = { opt -> repo.vote(peerId, m.id, opt) }, onRsvp = { a -> repo.rsvp(peerId, m.id, a) }, tag = chat?.tags?.get(m.from).orEmpty(), onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") })
+                            onEdit = { editing = m; reply = null; text = m.text }, onDeleteAll = { deleteSelection = DeleteSelection(setOf(m.id), preferEveryone = true) },
+                            pinned = chat?.pinMsg == m.id, onPin = { repo.pinMessage(peerId, m.id, chat?.pinMsg != m.id) }, onForward = { forwarding = listOf(m) }, onRemind = { remindMsg = m; dialog = "remind" },
+                            onVote = { opt -> repo.vote(peerId, m.id, opt) }, onRsvp = { a -> repo.rsvp(peerId, m.id, a) }, tag = chat?.tags?.get(m.from).orEmpty(), onAddContact = { id, n -> repo.addContact(id, n); actions.toast("Контакт добавлен") },
+                            selectionEnabled = recMode == null, selectionMode = selectionMode, selectedMessage = m.id in selectedIds,
+                            onSelect = {
+                                if (recMode == null) {
+                                    keyboard?.hide(); focusManager.clearFocus(); menu = false
+                                    selectedIds = selectedIds + m.id
+                                }
+                            },
+                            onToggleSelection = { selectedIds = toggleSelectedMessage(selectedIds, m.id) })
                     }
                 }
             }
             val showDown by remember { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220 } }
-            if (showDown && !favList && vctl == null) Surface(
+            if (showDown && !favList && vctl == null && !selectionMode) Surface(
                 onClick = { scope.launch { listState.animateScrollToItem(0) } },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).size(50.dp),
                 shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 4.dp,
@@ -862,16 +910,20 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     }
 
     forwarding?.let { fm ->
-        val targets = (state.chats.map { it.id } + state.contacts.map { it.id }).distinct()
+        val targets = (state.chats.map { it.id } + state.contacts.map { it.id }).distinct().filterNot { it in state.departedGroups }
         AlertDialog(
             onDismissRequest = { forwarding = null },
-            title = { Text("Переслать в…") },
+            title = { Text(if (fm.size == 1) "Переслать в…" else "Переслать сообщения (${fm.size}) в…") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(targets) { id ->
                         Text(
                             if (id == repo.myId) "Избранное" else repo.nameOf(id),
-                            Modifier.fillMaxWidth().clickable { repo.forwardMessage(id, fm); forwarding = null; actions.toast("Переслано") }.padding(vertical = 12.dp),
+                            Modifier.fillMaxWidth().clickable {
+                                fm.forEach { repo.forwardMessage(id, it) }
+                                forwarding = null; clearSelection()
+                                actions.toast("Переслано: ${fm.size}")
+                            }.padding(vertical = 12.dp),
                         )
                     }
                 }
@@ -880,17 +932,16 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         )
     }
     if (attach && !departed) GardenAttachmentSheet(
-        recentAttachments, state.contacts.filter { it.id != peerId }, onDismiss = { attach = false },
+        peerId, recentAttachments, state.contacts.filter { it.id != peerId }, onDismiss = { attach = false },
         onGallery = { attach = false; photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+        onGalleryUris = { sendPicked(it, "gallery") },
         onOriginalImage = { attach = false; filePicker.launch(arrayOf("image/*", "video/*")) },
         onFile = { attach = false; filePicker.launch(arrayOf("*/*")) },
         onMusic = { attach = false; musicPicker.launch(arrayOf("audio/*")) },
         onPhone = { attach = false; phonePicker.launch(Intent(Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) },
         onRecent = { selected -> selected.take(10).forEach { sendRecent(it) } }, onContact = { repo.sendContact(peerId, it); attach = false },
         onText = { repo.sendMessage(peerId, it); attach = false },
-        onPoll = { attach = false; dialog = "poll" }, onEvent = { attach = false; dialog = "event" },
-        onVoice = { attach = false; startLockedVoice() },
-        onVideo = { attach = false; startRoundVideo(true) },
+        onEvent = { title, at, place -> repo.sendEvent(peerId, title, at, place); attach = false },
     )
     if (mediaPicker && !departed) GardenMediaSheet(
         recentAttachments.filter { it.mime.equals("image/gif", true) },
@@ -935,11 +986,33 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             onCancelScheduled = { repo.cancelScheduled(it) }, onCancelReminder = { repo.cancelReminder(it) }, onDismiss = { dialog = null },
         )
         "event" -> EventDialog(onDismiss = { dialog = null }, onCreate = { t, at, place -> repo.sendEvent(peerId, t, at, place); dialog = null })
-        "poll" -> PollDialog(onDismiss = { dialog = null }, onCreate = { q, o -> repo.sendPoll(peerId, q, o); dialog = null })
+        "poll" -> PollFullDialog(peerId,onDismiss = { dialog = null })
         "contact" -> ContactPickDialog(
             contacts = state.contacts.filter { it.id != peerId }.map { it.id to it.name },
             onDismiss = { dialog = null }, onPick = { repo.sendContact(peerId, it); dialog = null },
             onPhone = { dialog = null; phonePicker.launch(Intent(Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) },
+        )
+    }
+
+    deleteSelection?.let { request ->
+        // Resolve again against live messages; remote deletion is permitted only
+        // for an entirely eligible selection (my own accepted messages).
+        val targets = selectedMessages(msgs, request.ids)
+        DeleteSelectedDialog(targets, departed, request.preferEveryone,
+            onDismiss = { deleteSelection = null },
+            onDelete = { everyone ->
+                val live = selectedMessages(repo.state.value.messages[peerId].orEmpty(), request.ids)
+                if (!everyone || canDeleteSelectionForEveryone(live, departed)) {
+                    live.forEach { m ->
+                        if (everyone) repo.deleteForEveryone(peerId, m.id) else repo.deleteMessage(peerId, m.id)
+                    }
+                    val removed = live.map { it.id }.toSet()
+                    if (reply?.id?.let { it in removed } == true) reply = null
+                    if (editing?.id?.let { it in removed } == true) { editing = null; text = "" }
+                    selectedIds = selectedIds - removed
+                } else actions.toast("Не все сообщения можно удалить у всех")
+                deleteSelection = null
+            },
         )
     }
 
@@ -985,27 +1058,6 @@ private fun NotifyDialog(current: String, onPick: (String) -> Unit, onDismiss: (
 }
 
 @Composable
-private fun PollDialog(onDismiss: () -> Unit, onCreate: (String, List<String>) -> Unit) {
-    var q by remember { mutableStateOf("") }
-    val opts = remember { mutableStateListOf("", "") }
-    val ok = q.isNotBlank() && opts.count { it.isNotBlank() } >= 2
-    AlertDialog(
-        onDismissRequest = onDismiss, title = { Text("Новый опрос") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(q, { q = it.take(120) }, label = { Text("Вопрос") }, modifier = Modifier.fillMaxWidth())
-                opts.forEachIndexed { i, v ->
-                    OutlinedTextField(v, { opts[i] = it.take(60) }, label = { Text("Вариант ${i + 1}") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
-                if (opts.size < 6) TextButton({ opts.add("") }) { Text("Добавить вариант") }
-            }
-        },
-        confirmButton = { TextButton({ onCreate(q.trim(), opts.filter { it.isNotBlank() }) }, enabled = ok) { Text("Отправить") } },
-        dismissButton = { TextButton(onDismiss) { Text("Отмена") } },
-    )
-}
-
-@Composable
 private fun ContactPickDialog(contacts: List<Pair<String, String>>, onDismiss: () -> Unit, onPick: (String) -> Unit, onPhone: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text("Отправить контакт") },
@@ -1041,6 +1093,7 @@ private fun openAttachment(ctx: android.content.Context, a: Attachment, toast: (
         val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, a.mime.ifBlank { "*/*" }).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         ctx.startActivity(Intent.createChooser(i, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        AttachmentHistory.markOpened(ctx, a.path)
     }.onFailure { toast("Нет приложения для открытия файла") }
 }
 
@@ -1133,28 +1186,7 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
                 }, contentPadding = PaddingValues(0.dp)) { Text("Напомнить за час") }
             }
         }
-        "poll" -> {
-            val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
-            val opts = o?.optJSONArray("opts")?.let { arr -> List(arr.length()) { arr.getString(it) } }.orEmpty()
-            val votes = o?.optJSONObject("votes")
-            val mine = votes?.optInt(repo.myId.orEmpty(), -1) ?: -1
-            val total = votes?.length() ?: 0
-            Column(Modifier.widthIn(min = 220.dp)) {
-                Text(o?.optString("q").orEmpty(), fontWeight = FontWeight.SemiBold)
-                opts.forEachIndexed { i, label ->
-                    val count = votes?.keys()?.asSequence()?.count { votes.optInt(it, -1) == i } ?: 0
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onVote(i) }.padding(vertical = 4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(mine == i, { onVote(i) }, Modifier.size(32.dp))
-                            Text(label, Modifier.weight(1f))
-                            Text("$count", style = MaterialTheme.typography.labelMedium)
-                        }
-                        LinearProgressIndicator(progress = { if (total == 0) 0f else count / total.toFloat() }, Modifier.fillMaxWidth().padding(start = 32.dp))
-                    }
-                }
-                Text("Голосов: $total", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-            }
-        }
+        "poll" -> PollContent(m,a,onLong=onLong)
     }
 }
 
@@ -1190,6 +1222,8 @@ private fun Bubble(
     onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit = {}, tag: String = "",
     myId: String = "", onReact: (String) -> Unit = {}, onEdit: () -> Unit = {}, onDeleteAll: () -> Unit = {},
     pinned: Boolean = false, onPin: () -> Unit = {}, onForward: () -> Unit = {}, onRemind: () -> Unit = {},
+    selectionEnabled: Boolean = true, selectionMode: Boolean = false, selectedMessage: Boolean = false,
+    onSelect: () -> Unit = {}, onToggleSelection: () -> Unit = {},
 ) {
     val clip = LocalClipboardManager.current
     val density = LocalDensity.current
@@ -1197,7 +1231,8 @@ private fun Bubble(
     var dx by remember { mutableFloatStateOf(0f) }
     val threshold = with(density) { 72.dp.toPx() }
     val mine = m.fromMe
-    val canEdit = mine && m.status != MsgStatus.FAILED && m.status != MsgStatus.SENDING && m.text.isNotBlank() && (m.att == null || m.att.kind == "photo")
+    val canEdit = canEditSelectedMessage(m)
+    LaunchedEffect(selectionMode) { if (selectionMode) { menu = false; dx = 0f } }
     val cc = app.bag.messenger.ui.theme.LocalChatColors.current
     val bg = cc?.let { if (mine) it.outBubble else it.inBubble } ?: if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
     val glassOn = app.bag.messenger.ui.theme.LocalGlass.current != null
@@ -1208,17 +1243,25 @@ private fun Bubble(
     // кружок без подписи показывается без пузыря: время и галочки лежат прямо на кружке
     val bare = m.att?.kind == "vnote" && m.text.isBlank() && m.status != MsgStatus.FAILED
 
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    BoxWithConstraints(Modifier.fillMaxWidth()
+        .then(if (selectedMessage) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = .16f), RoundedCornerShape(12.dp)) else Modifier)
+        .then(if (selectionMode) Modifier.clearAndSetSemantics {
+            contentDescription = "Сообщение: " + m.preview().ifBlank { "Без текста" }.take(180)
+            selected = selectedMessage
+            onClick(label = if (selectedMessage) "Снять выделение" else "Выделить") { onToggleSelection(); true }
+        } else Modifier)
+    ) {
     val cap = minOf((maxWidth - 10.dp).coerceAtLeast(0.dp) * (if (bare) .80f else .84f), if (bare) 320.dp else 430.dp)
     Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), horizontalArrangement = if (mine) androidx.compose.foundation.layout.Arrangement.End else androidx.compose.foundation.layout.Arrangement.Start) {
         Box(
             Modifier.padding(bottom = if (m.reacts.isNotEmpty()) 14.dp else 0.dp).offset { IntOffset(dx.roundToInt(), 0) }
-                .pointerInput(m.id) {
+                .messageLongPress(selectionEnabled && !selectionMode, onSelect)
+                .then(if (selectionMode) Modifier else Modifier.pointerInput(m.id) {
                     detectHorizontalDragGestures(
                         onDragEnd = { if (dx > threshold) onReply(); dx = 0f },
                         onDragCancel = { dx = 0f },
                     ) { _, d -> dx = (dx + d).coerceIn(0f, threshold * 1.4f) }
-                }
+                })
         ) {
             Column(
                 Modifier.widthIn(max = cap).then(
@@ -1242,10 +1285,12 @@ private fun Bubble(
                     .combinedClickable(
                         onClick = {
                             // нажатие на своё текстовое сообщение — сразу правка; на неотправленное — меню повтора
-                            if (m.status == MsgStatus.FAILED) menu = true
-                            else if (canEdit) onEdit()
+                            if (!selectionMode && selectionEnabled) {
+                                if (m.status == MsgStatus.FAILED) menu = true
+                                else if (canEdit) onEdit()
+                            }
                         },
-                        onLongClick = { menu = true },
+                        onLongClick = { if (selectionEnabled) onSelect() },
                     )
                     .then(if (bare) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
             ) {
@@ -1264,10 +1309,21 @@ private fun Bubble(
                         Text(it, Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onLong = { menu = true }) }
+                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onLong = { if (selectionEnabled) onSelect() }) }
                 if (m.text.isNotBlank()) {
                     val st = MaterialTheme.typography.bodyLarge
-                    Text(m.text, style = st.copy(fontSize = st.fontSize * scale, lineHeight = st.lineHeight * scale), modifier = Modifier.padding(top = if (m.att != null) 4.dp else 0.dp))
+                    val emojiCount = remember(m.text, m.att) { if (m.att == null) animatedEmojiCount(m.text) else 0 }
+                    if (emojiCount > 0) {
+                        AnimatedEmojiGlyph(
+                            value = m.text,
+                            messageKey = "${m.chatId}:${m.id}",
+                            modifier = Modifier.padding(vertical = 3.dp),
+                            style = st.copy(
+                                fontSize = (if (emojiCount == 1) 40.sp else 32.sp) * scale,
+                                lineHeight = (if (emojiCount == 1) 50.sp else 42.sp) * scale,
+                            ),
+                        )
+                    } else Text(m.text, style = st.copy(fontSize = st.fontSize * scale, lineHeight = st.lineHeight * scale), modifier = Modifier.padding(top = if (m.att != null) 4.dp else 0.dp))
                     if (m.text.startsWith("📍 Геопозиция") || m.text.startsWith("📝 ")) {
                         val link = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE).find(m.text)?.value
                         if (link != null) {
@@ -1293,7 +1349,7 @@ private fun Bubble(
                     }
                 }
             }
-            DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            DropdownMenu(menu && !selectionMode, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 if (m.status != MsgStatus.FAILED) Row(Modifier.padding(horizontal = 8.dp)) {
                     listOf("👍", "❤️", "😂", "😮", "😢", "🙏").forEach { e ->
                         Text(
@@ -1328,6 +1384,25 @@ private fun Bubble(
                     }
                 }
             }
+        }
+    }
+    if (selectionMode) {
+        // Topmost hit target spans the whole message row, including media and
+        // whitespace. It prevents votes, playback, reply swipes and file opens
+        // from consuming a selection tap. Normal media interactions return
+        // unchanged when the user leaves selection mode.
+        Box(Modifier.matchParentSize().clickable(onClick = onToggleSelection))
+        Box(
+            Modifier.align(if (mine) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(horizontal = 5.dp).size(24.dp)
+                .background(
+                    if (selectedMessage) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selectedMessage) Icon(Icons.Default.Done, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onPrimary)
+            else Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.outlineVariant, CircleShape))
         }
     }
 }

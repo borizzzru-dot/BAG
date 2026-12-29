@@ -137,19 +137,15 @@ fun SettingsHomeScreen(onOpen: (String) -> Unit) {
                 }
             }
             sections.forEach { sec ->
-                SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button) { onOpen(sec.key) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val glass = LocalGlass.current != null
-                        Box(Modifier.size(40.dp).clip(RoundedCornerShape(15.dp))
-                            .background(if (glass) MaterialTheme.colorScheme.primary.copy(alpha = .10f) else MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-                            Icon(sec.icon, null, tint = if (glass) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(22.dp))
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Text(sec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button) { onOpen(sec.key) }
+                    .padding(horizontal = 24.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(sec.icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(16.dp))
+                    Text(sec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                HorizontalDivider(Modifier.padding(start = 64.dp, end = 24.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
             }
             Text(
                 "BAG — Blocked Access Guard", Modifier.fillMaxWidth().padding(top = 28.dp),

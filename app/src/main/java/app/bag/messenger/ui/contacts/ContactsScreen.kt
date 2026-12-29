@@ -36,6 +36,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -114,12 +115,12 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
         LazyColumn(
             Modifier.padding(pad).fillMaxSize().clipToBounds(),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             if (!searching) {
                 state.profile?.let { me ->
                     item(key = "invite") {
-                        ActionTile(Icons.Default.Share, "Пригласить друзей", "Ваш BAG ID: @${me.id}") {
+                        ActionTile(Icons.Default.Share, "Пригласить друзей", "Ваш BAG ID: @${me.id}", Modifier.padding(bottom = 8.dp)) {
                             actions.share("Я в BAG — напишите мне! Мой BAG ID: @${me.id}")
                         }
                     }
@@ -131,7 +132,7 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(favs, key = { it.id }) { c ->
                                 Column(
-                                    Modifier.width(tileWidth).bagTile().clickable { onOpenChat(c.id) }
+                                    Modifier.width(tileWidth).clickable { onOpenChat(c.id) }
                                         .defaultMinSize(minHeight = 108.dp).padding(horizontal = 8.dp, vertical = 12.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -159,9 +160,9 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
                     item(key = "header:$l") { TileSectionTitle(l) }
                 }
                 item(key = "contact:${c.id}") {
-                    Box {
+                    Column {
                         Row(
-                            Modifier.fillMaxWidth().bagTile().defaultMinSize(minHeight = 76.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                            Modifier.fillMaxWidth().defaultMinSize(minHeight = 72.dp).padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
@@ -181,10 +182,9 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
                                         color = if (c.id in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            TileIconAction(Icons.AutoMirrored.Filled.Chat, "Написать ${c.name}", { onOpenChat(c.id) })
+                            IconButton({ onOpenChat(c.id) }) { Icon(Icons.AutoMirrored.Filled.Chat, "Написать ${c.name}", tint = MaterialTheme.colorScheme.primary) }
                             Box {
-                                TileIconAction(Icons.Default.MoreVert, "Действия с контактом ${c.name}", { menuFor = c },
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                IconButton({ menuFor = c }) { Icon(Icons.Default.MoreVert, "Действия с контактом ${c.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                                 DropdownMenu(menuFor?.id == c.id, { menuFor = null }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                                     DropdownMenuItem({ Text("Написать") }, { menuFor = null; onOpenChat(c.id) })
                                     DropdownMenuItem({ Text("Позвонить") }, { menuFor = null; actions.startCall(c.id, false) })
@@ -194,6 +194,8 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
                                 }
                             }
                         }
+                        HorizontalDivider(Modifier.padding(start = 68.dp, end = 4.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
                     }
                 }
             }
