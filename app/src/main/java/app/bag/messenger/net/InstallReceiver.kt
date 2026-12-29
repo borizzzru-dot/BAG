@@ -25,6 +25,7 @@ class InstallReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_SUCCESS -> updater.installed()
             PackageInstaller.STATUS_FAILURE_ABORTED -> updater.fail("Установка отменена")
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> updater.fail("Android заблокировал установку. Не отключайте защиту и не продолжайте установку до проверки причины")
             else -> updater.fail(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
         }
     }

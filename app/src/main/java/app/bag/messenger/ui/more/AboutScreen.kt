@@ -99,7 +99,8 @@ fun AboutScreen(onBack: () -> Unit) {
                 }
                 is UpdateState.Installing -> UpdateCard(s.info) {
                     CircularProgressIndicator()
-                    Text("APK проверен. Подтвердите установку в Android.")
+                    Text("Подпись и целостность APK проверены. Решение о безопасности принимает Android и Google Play Защита.")
+                    Text("Если защита предупреждает об угрозе, отмените установку и сообщите разработчику.", style = MaterialTheme.typography.bodySmall)
                     if (s.confirmAvailable) OutlinedButton({ updater.openConfirmation() }) { Text("Открыть установщик") }
                 }
                 UpdateState.Idle -> {}
