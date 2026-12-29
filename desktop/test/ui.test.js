@@ -59,6 +59,9 @@ test('видеозвонок между двумя окнами Electron: сое
   // у обоих пошёл поток видео
   await a.until(`(()=>{const v=document.querySelector('.call video.remote');return v&&v.srcObject&&v.videoWidth>0})()`, 20000);
   await b.until(`(()=>{const v=document.querySelector('.call video.remote');return v&&v.srcObject&&v.videoWidth>0})()`, 20000);
+  assert.equal(await a.ev(`__bag.calls.s.dualVideo&&__bag.calls.s.enc&&__bag.calls.s.peerCamOn`),true);
+  assert.equal(await b.ev(`__bag.calls.s.dualVideo&&__bag.calls.s.enc&&__bag.calls.s.peerCamOn`),true);
+  await a.ev(`window.__cameraSender=__bag.calls.cameraTx.sender;window.__cameraTrack=__cameraSender.track;`);
   // Настоящее сворачивание BrowserWindow: видео собеседника переиспользуется без второй аудиодорожки.
   try{
   await a.ev(`window.__callPc=__bag.calls.pc;window.__audioCount=document.querySelectorAll('audio').length;native.minimizeCallWindow()`);
@@ -102,9 +105,32 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.until(`/Вы показываете экран/.test(document.querySelector('.call .share-badge')?.textContent||'') && getComputedStyle(document.querySelector('.call .share-badge')).display!=='none'`, 20000);
   await b.until(`document.querySelector('.call.sharing-view')`, 15000);
   assert.equal(await a.ev(`document.querySelector('.call video.remote').srcObject===null`),true,'кадр собеседника не должен попасть в захват своего экрана');
+  // Both real peer video feeds arrive through the same encrypted call, neither is the local preview.
+  await b.until(`(()=>{const c=document.querySelector('.call'),big=c.querySelector('video.remote'),small=c.querySelector('.pip video');return c.dataset.mainRole==='screen'&&c.dataset.secondaryRole==='camera'&&big.videoWidth>0&&small.videoWidth>0&&big.srcObject.getVideoTracks()[0].id!==small.srcObject.getVideoTracks()[0].id&&__bag.calls.remoteVideoRole(big.srcObject.getVideoTracks()[0])==='screen'&&__bag.calls.remoteVideoRole(small.srcObject.getVideoTracks()[0])==='camera';})()`,20000);
+  assert.equal(await a.ev(`__bag.calls.cameraTx.sender===__cameraSender&&__cameraSender.track===__cameraTrack&&__bag.calls.shareTx.sender.track!==__cameraTrack&&__cameraTrack.enabled`),true);
+  assert.equal(await b.ev(`document.querySelector('.call .feed-label').textContent+'|'+document.querySelector('.call .pip .lbl').textContent`),'Экран собеседника|Камера собеседника');
+  await rclick(b,'.call .pip');
+  await b.until(`document.querySelector('.call').dataset.mainRole==='camera'&&document.querySelector('.call').dataset.secondaryRole==='screen'`);
+  assert.equal(await b.ev(`document.querySelector('.call .feed-label').textContent+'|'+document.querySelector('.call .pip .lbl').textContent`),'Камера собеседника|Экран собеседника');
+  await rclick(b,'.call .pip');
+  await b.until(`document.querySelector('.call').dataset.mainRole==='screen'`);
+  // The receiver's native floating window follows the remote camera, never the shared screen.
+  await b.ev(`native.minimizeCallWindow()`);
+  await b.until(`native.callPipState().then(s=>s.open&&s.visible&&s.top)`,15000);
+  await b.until(`(()=>{const w=window.open('','bag-cam-auto');const v=w?.document.querySelector('video');return v?.videoWidth>0&&__bag.calls.remoteVideoRole(__bag.calls.remote.getVideoTracks().find(t=>t.id===v.srcObject.getVideoTracks()[0].id))==='camera'})()`,15000);
+  await b.ev(`native.show()`);await b.until(`native.callPipState().then(s=>!s.open)`);
+  // Camera toggle while sharing sends no replacement of the screen or microphone track.
+  await a.ev(`window.__screenTrack=__bag.calls.shareTx.sender.track;document.querySelector('.call .cbtn[title="Камера"]').click()`);
+  await b.until(`!__bag.calls.s.peerCamOn&&document.querySelector('.call').dataset.mainRole==='screen'&&document.querySelector('.call').dataset.secondaryRole===''`);
+  assert.equal(await a.ev(`__bag.calls.s.sharing&&__bag.calls.shareTx.sender.track===__screenTrack&&!__cameraTrack.enabled&&__bag.calls.mic.enabled===false`),true);
+  await a.ev(`document.querySelector('.call .cbtn[title="Камера"]').click()`);
+  await b.until(`__bag.calls.s.peerCamOn&&document.querySelector('.call').dataset.mainRole==='screen'&&document.querySelector('.call').dataset.secondaryRole==='camera'`);
+  assert.equal(await a.ev(`__bag.calls.s.enc&&__bag.calls.xStats().enc>0`),true);
+  assert.equal(await b.ev(`__bag.calls.s.enc&&__bag.calls.xStats().dec>0`),true);
+
   await a.ev(`(document.querySelector('.call .cbtn[title="Ещё"]').click(), document.querySelector('.moremenu .mi[title="Остановить показ экрана"]').click())`);
   await b.until(`!document.querySelector('.call.sharing-view')`, 15000);
-  await a.until(`document.querySelector('.call video.remote').srcObject===__bag.calls.remote`);
+  await a.until(`document.querySelector('.call video.remote').srcObject===__bag.calls.remoteVideoStream('camera')&&__bag.calls.shareTx.sender.track===null&&__cameraSender.track===__cameraTrack`);
   // Синтетический звук вместо недоступного Linux WASAPI: настоящий WebAudio, WebRTC, E2EE и интерфейс выбора экрана.
   await a.ev(`(()=>{const c=__bag.calls, env=c.env, oldNative=env.native, oldMedia=env.mediaDevices;
     window.__shareOriginal={oldNative,oldMedia};
@@ -120,6 +146,7 @@ test('видеозвонок между двумя окнами Electron: сое
   await b.until(`__bag.calls.remote.getAudioTracks().some(t=>__bag.calls.remoteAudioRole(t)==='sys' && !t.muted)`,20000);
   await b.ev(`(()=>{const c=__bag.calls,t=c.remote.getAudioTracks().find(t=>c.remoteAudioRole(t)==='sys'),ac=new AudioContext(),n=ac.createAnalyser();ac.createMediaStreamSource(new MediaStream([t])).connect(n);ac.resume();window.__shareMeter={ac,n};window.__shareRms=()=>{const x=new Float32Array(n.fftSize);n.getFloatTimeDomainData(x);return Math.sqrt(x.reduce((s,v)=>s+v*v,0)/x.length)}})()`);
   await b.until(`__shareRms()>0.05`,20000);
+  await b.until(`document.querySelector('.call').dataset.mainRole==='screen'&&document.querySelector('.call').dataset.secondaryRole==='camera'`);
   await a.ev(`(()=>{const r=document.querySelector('.share-badge input');r.value=0;r.dispatchEvent(new Event('input',{bubbles:true}))})()`);
   await b.until(`__shareRms()<0.005`,15000);
   assert.equal(await a.ev(`__bag.calls.mic.enabled`),false);

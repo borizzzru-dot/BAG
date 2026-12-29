@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CallManager, defaultMediaPrefs } from '../src/core/call.js';
+import { CallManager, defaultMediaPrefs, validScreenMid } from '../src/core/call.js';
 import { ownAudioExcluded, SHARE_AUDIO_CONSTRAINTS, shareVolume } from '../src/core/shareaudio.js';
 import {distinctOutputRoutes,sameOutputRoute,openEndpointOutput} from '../src/core/endpoint-route.js';
 
@@ -135,4 +135,28 @@ test('Win10 route invalid after capture authorization: ordinary loopback is stop
   cm.prepareShareAudioRoute=async()=>({valid:async()=>++count<=2,close:()=>{closed++;}});
   assert.equal(await cm.startShare({id:'screen:0',audio:true,route:'headphones'}),true);
   assert.equal(sys.stopped,true);assert.equal(closed,1);assert.equal(added.length,0);assert.equal(cm.s.shareAudio,false);
+});
+
+test('dual video: explicit screen MID is a video SDP section, never arbitrary or audio MID',()=>{
+  const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=sendrecv\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:share2\r\na=sendonly\r\n';
+  assert.equal(validScreenMid(offer,'share2'),true);assert.equal(validScreenMid(offer,'0'),false);assert.equal(validScreenMid(offer,'absent'),false);assert.equal(validScreenMid(offer,'share2\r\na=sendonly'),false);assert.equal(validScreenMid(offer.replace('a=sendonly','a=recvonly'),'share2'),false);
+});
+test('dual-video sender preserves camera and microphone, reuses distinct screen sender, removes only screen',async()=>{
+  const v1=track('video'),v2=track('video'),cam=track('video'),{cm,videoSender,added}=setup([stream(v1),stream(v2)]);
+  videoSender.track=cam;cam.readyState='live';cam.muted=false;
+  cm.cam=cam;cm.s.dualVideo=true;cm.s.camOn=true;
+  const tx={sender:videoSender,receiver:{track:{kind:'video'}},mid:'1',direction:'sendrecv'};
+  cm.cameraTx=tx;
+  const trans=[tx];cm.pc.getTransceivers=()=>trans;
+  cm.pc.addTransceiver=(t,opts)=>{assert.equal(opts.direction,'sendonly');const sn=sender(t);added.push(sn);const x={sender:sn,receiver:{track:{kind:'video'}},mid:'2',direction:opts.direction};trans.push(x);return x;};
+  assert.equal(await cm.startShare({id:'screen:0',audio:false}),true);
+  assert.equal(videoSender.track,cam);assert.equal(cm.shareTx.sender.track,v1);assert.equal(cm.s.sharing,true);
+  await cm.toggleCam();assert.equal(cam.enabled,false);assert.equal(cm.shareTx.sender.track,v1);assert.equal(cm.s.sharing,true);
+  await cm.toggleCam();assert.equal(cam.enabled,true);
+  await cm.stopShare();assert.equal(cm.shareTx.sender.track,null);assert.equal(videoSender.track,cam);assert.equal(cam.stopped,false);assert.equal(cm.mic.stopped,false);
+  await cm.startShare({id:'screen:0',audio:false});assert.equal(added.length,1);assert.equal(cm.shareTx.sender.track,v2);await cm.stopShare();
+  const remoteCam={kind:'video',id:'cam',readyState:'live',muted:false},remoteScreen={kind:'video',id:'screen',readyState:'live',muted:false};
+  cm.remote.addTrack(remoteCam);cm.remote.addTrack(remoteScreen);trans[0].receiver.track=remoteCam;trans.push({mid:'9',receiver:{track:remoteScreen}});cm.remoteScreenMid='9';cm.s.peerSharing=true;
+  assert.equal(cm.remoteVideoRole(remoteCam),'camera');assert.equal(cm.remoteVideoRole(remoteScreen),'screen');
+  assert.deepEqual(cm.remoteVideoStream('camera').getTracks(),[remoteCam]);assert.deepEqual(cm.remoteVideoStream('screen').getTracks(),[remoteScreen]);
 });

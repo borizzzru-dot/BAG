@@ -106,34 +106,67 @@ export function initCallUI() {
 }
 
 function refreshVideos() {
-  const calls = ctx.calls; if (!overlay) return;
-  const st = calls.remote, hasV = st.getVideoTracks().some((t) => t.readyState === 'live');
-  const s = calls.s; if (!s) return;
-  const vm = ctx.prefs.view || {}, rMode = vm.remote || 'show', lMode = vm.local || 'show';
-  const swapped = overlay.classList.contains('swapped');
-  overlay.dataset.pip = ctx.prefs.pipSize || 'M'; overlay.dataset.corner = ctx.prefs.pipCorner || 'br';
-  overlay.classList.toggle('fit-cover', ctx.prefs.fit === 'cover');
-  const big = els.remote, small = els.local;
-  const remoteAll = hasV ? st : null;
-  const ls = calls.localStream(); const hasLocal = !s.sharing && ls.getVideoTracks().some((t) => t.readyState === 'live') && s.camOn;
-  const localAll = hasLocal ? ls : null;
-  els.srcs = { remote: remoteAll, local: localAll };
-  const remoteSrc = rMode === 'show' && !(sharingVisuals() && !s.peerSharing) ? remoteAll : null, localSrc = lMode === 'show' ? localAll : null;
-  const bigSrc = swapped ? localSrc : remoteSrc, smallSrc = swapped ? remoteSrc : localSrc;
-  if (big.srcObject !== bigSrc) big.srcObject = bigSrc; if (small.srcObject !== smallSrc) small.srcObject = smallSrc;
-  const mir = ctx.prefs.mirror !== false;
-  const fx = vfxCss(); big.style.filter = fx; small.style.filter = fx;
-  fitPip();
-  big.classList.toggle('noflip', !swapped); big.style.transform = callVideoTransform({ localCamera: swapped, mirrorSelf: mir });
-  small.classList.toggle('noflip', swapped || !mir);
-  els.who.style.display = bigSrc ? 'none' : 'grid';
-  if (!bigSrc && els.status && s.phase === 'active' && !s.peerSharing) els.status.textContent = sharingVisuals() && !s.peerSharing ? 'Камера скрыта из показа экрана' : rMode === 'pop' ? 'Камера собеседника — в отдельном окне' : rMode === 'off' ? 'Камера собеседника скрыта' : 'Нет видео';
-  const pipVisible = lMode === 'show' && (smallSrc || s.sharing);
-  els.pip.style.display = pipVisible ? 'block' : 'none';
-  els.pipLbl.style.display = !smallSrc && s.sharing ? 'grid' : 'none';
-  [big, small].forEach((v) => v.srcObject && v.play().catch(() => {}));
-  overlay.classList.toggle('sharing-view', !!s.peerSharing && !swapped);
+  const calls=ctx.calls;if(!overlay)return;
+  const st=calls.remote,s=calls.s;if(!s)return;
+  const vm=ctx.prefs.view||{},rMode=vm.remote||'show',lMode=vm.local||'show';
+  const dual=!!(s.dualVideo&&s.peerSharing);
+  const hideIncomingCamera=sharingVisuals(); // no camera frame enters our screen capture, even during mutual sharing
+  const remoteCamera=s.dualVideo?(s.peerCamOn!==false?calls.remoteVideoStream('camera'):null):(st.getVideoTracks().some(t=>t.readyState==='live')?st:null);
+  const remoteScreen=dual?calls.remoteVideoStream('screen'):null;
+  const cameraVisible=rMode==='show'&&!hideIncomingCamera?remoteCamera:null;
+  const local= calls.localStream(),hasLocal=!sharingVisuals()&&local.getVideoTracks().some(t=>t.readyState==='live')&&s.camOn;
+  const localAll=hasLocal?local:null,localSrc=lMode==='show'?localAll:null;
+  els.srcs={remote:remoteCamera,local:localAll};
+  let bigSrc,smallSrc,bigRole,smallRole;
+  const realDual=dual&&!!remoteScreen;
+  if(dual){
+    if(!remoteScreen||!cameraVisible)overlay.classList.remove('peer-swapped');
+    const swap=overlay.classList.contains('peer-swapped');
+    bigSrc=swap?cameraVisible:(remoteScreen||cameraVisible);
+    smallSrc=remoteScreen&&cameraVisible?(swap?remoteScreen:cameraVisible):null;
+    bigRole=swap?'camera':remoteScreen?'screen':'camera';
+    smallRole=smallSrc?(swap?'screen':'camera'):'';
+  }else{
+    overlay.classList.remove('peer-swapped');
+    const swap=overlay.classList.contains('swapped');
+    // Legacy peers publish one video stream, which is their screen while sharing.
+    const remoteSrc=rMode==='show'&&(!hideIncomingCamera||s.peerSharing)?remoteCamera:null;
+    bigSrc=swap?localSrc:remoteSrc;smallSrc=swap?remoteSrc:localSrc;
+    bigRole=swap?'self':s.peerSharing?'screen':'camera';
+    smallRole=swap?(s.peerSharing?'screen':'camera'):'self';
+  }
+  overlay.classList.toggle('dual-peer-share',dual);
+  overlay.classList.toggle('sharing-view',bigRole==='screen');
+  overlay.dataset.mainRole=bigSrc?bigRole:'';
+  overlay.dataset.secondaryRole=smallSrc?smallRole:'';
+  overlay.dataset.pip=ctx.prefs.pipSize||'M';overlay.dataset.corner=ctx.prefs.pipCorner||'br';
+  overlay.classList.toggle('fit-cover',ctx.prefs.fit==='cover');
+  const big=els.remote,small=els.local;
+  if(big.srcObject!==bigSrc)big.srcObject=bigSrc;if(small.srcObject!==smallSrc)small.srcObject=smallSrc;
+  const mir=ctx.prefs.mirror!==false,fx=vfxCss();
+  big.style.filter=fx;small.style.filter=fx;
+  fitPip();big.classList.toggle('noflip',bigRole!=='self');big.style.transform=callVideoTransform({localCamera:bigRole==='self',mirrorSelf:mir});
+  small.classList.toggle('noflip',smallRole!=='self'||!mir);
+  small.style.objectFit=dual?'contain':'';
+  els.who.style.display=bigSrc?'none':'grid';
+  if(!bigSrc&&els.status&&s.phase==='active')els.status.textContent=hideIncomingCamera&&!s.peerSharing?'Камера скрыта из показа экрана':dual?'Подключаем показ экрана…':rMode==='pop'?'Камера собеседника — в отдельном окне':rMode==='off'?'Камера собеседника скрыта':'Нет видео';
+  // In dual feed mode the small tile belongs to the peer, never the viewer's own camera.
+  els.pip.style.display=(dual?!!smallSrc:lMode==='show'&&(smallSrc||s.sharing))?'block':'none';
+  els.pipLbl.classList.toggle('dual-label',dual);
+  els.pipLbl.textContent=dual?(smallRole==='screen'?'Экран собеседника':'Камера собеседника'):'Вы показываете экран';
+  els.pipLbl.style.display=dual&&smallSrc?'grid':!dual&&!smallSrc&&s.sharing?'grid':'none';
+  els.mainLbl.textContent=bigRole==='screen'?'Экран собеседника':'Камера собеседника';
+  els.mainLbl.style.display=realDual&&bigSrc?'block':'none';
+  els.pip.title=dual?'Поменять местами экран и камеру собеседника':'Нажмите, чтобы поменять местами';
+  els.pip.setAttribute('aria-label',els.pip.title);
+  [big,small].forEach(v=>v.srcObject&&v.play().catch(()=>{}));
   updatePops();updateAutoPop();
+}
+function swapFeeds(){
+  if(!overlay)return;
+  if(overlay.classList.contains('dual-peer-share')){if(els.local.srcObject&&els.remote.srcObject)overlay.classList.toggle('peer-swapped');}
+  else overlay.classList.toggle('swapped');
+  refreshVideos();
 }
 
 function vfxCss() {
@@ -221,7 +254,7 @@ const remoteMenu = (e) => {
   e.preventDefault();
   const s = ctx.calls.s; if (!s) return;
   cmenu(document, e.clientX, e.clientY, [
-    { head: s.peerSharing ? 'Экран собеседника' : 'Собеседник' }, ...volItems(), { sep: true },
+    { head: overlay?.dataset.mainRole==='screen' ? 'Экран собеседника' : 'Собеседник' }, ...volItems(), { sep: true },
     { head: 'Масштаб' }, ...fitItems(), { sep: true }, ...imageItems(), { sep: true },
     { label: 'В отдельном окне поверх приложений', fn: () => setView('remote', 'pop') },
     { label: 'Сохранить снимок', fn: snapshot },
@@ -243,10 +276,11 @@ const shareMenu = (e) => {
 };
 const localMenu = (e) => {
   e.preventDefault(); e.stopPropagation();
+  if(overlay?.classList.contains('dual-peer-share')){cmenu(document,e.clientX,e.clientY,[{head:overlay.dataset.secondaryRole==='screen'?'Экран собеседника':'Камера собеседника'},{label:'Поменять местами',fn:swapFeeds},{sep:true},{head:'Размер окна'},...[[ 'S','Маленькое'],['M','Среднее'],['L','Большое']].map(([v,l])=>({label:l,check:(ctx.prefs.pipSize||'M')===v,fn:()=>setPref('pipSize',v)})),{head:'Положение'},...[['tl','Слева сверху'],['tr','Справа сверху'],['bl','Слева снизу'],['br','Справа снизу']].map(([v,l])=>({label:l,check:(ctx.prefs.pipCorner||'br')===v,fn:()=>setPref('pipCorner',v)}))]);return;}
   cmenu(document, e.clientX, e.clientY, [
     { head: 'Моя камера' },
     { label: 'Отзеркалить своё изображение', check: ctx.prefs.mirror !== false, fn: () => setPref('mirror', ctx.prefs.mirror === false) },
-    { label: 'Поменять местами с собеседником', fn: () => { overlay.classList.toggle('swapped'); refreshVideos(); } },
+    { label: 'Поменять местами с собеседником', fn: swapFeeds },
     { sep: true }, { head: 'Размер окошка' },
     ...[['S', 'Маленькое'], ['M', 'Среднее'], ['L', 'Большое']].map(([k, l]) => ({ label: l, check: (ctx.prefs.pipSize || 'M') === k, fn: () => setPref('pipSize', k) })),
     { head: 'Положение' },
@@ -318,7 +352,7 @@ function closeAutoPop(){
   if(w&&!w.closed){try{if(w._v)w._v.srcObject=null;w.close();}catch{}}
 }
 function updateAutoPop(){
-  const s=ctx.calls.s, track=ctx.calls.remote.getVideoTracks().find(t=>t.readyState==='live'&&!t.muted);
+  const s=ctx.calls.s,track=s?.dualVideo?(s.peerCamOn!==false?ctx.calls.remoteVideoStream('camera')?.getVideoTracks()[0]:null):ctx.calls.remote.getVideoTracks().find(t=>t.readyState==='live'&&!t.muted);
   const show=nativeWindow.enabled&&nativeWindow.hidden&&s?.phase==='active'&&track&&(ctx.prefs.view||{}).remote!=='off'&&(!sharingVisuals()||nativeWindow.exclude);
   if(!show){closeAutoPop();if(!sharingVisuals())autoDenied=false;return;}
   if(autoPop?.closed){autoPop=null;autoTrack=null;autoStream=null;}
@@ -408,7 +442,8 @@ function build(s) {
   els.title = h('b'); els.sub = h('span', { style: { opacity: '.8', marginLeft: '10px' } });
   els.who = h('div', { class: 'who' }, h('div', null, avatar(s.peer, c.nameOf(s.peer), 120), h('h2', null, c.nameOf(s.peer)), els.status = h('p')));
   els.pipLbl = h('div', { class: 'lbl' }, 'Вы показываете экран');
-  els.pip = h('div', { class: 'pip', title: 'Нажмите, чтобы поменять местами', onclick: () => { overlay.classList.toggle('swapped'); refreshVideos(); } }, local, els.pipLbl);
+  els.mainLbl=h('div',{class:'feed-label',style:{display:'none'}});
+  els.pip = h('div',{class:'pip',title:'Нажмите, чтобы поменять местами',role:'button',tabIndex:0,onclick:swapFeeds,onkeydown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();swapFeeds();}}},local,els.pipLbl);
   els.shareStatus = h('div', null, '● Вы показываете экран');
   els.shareLevel = h('span', null, '100%');
   els.shareRange = h('input', { type: 'range', min: 0, max: 100, step: 1, value: ctx.prefs.shareSendVolume ?? 100, 'aria-label': 'Громкость звука экрана', style: { width: '110px', verticalAlign: 'middle' }, oninput: e => {
@@ -437,7 +472,7 @@ function build(s) {
   const minb = h('button', { class: 'ibtn', style: { color: '#fff' }, title: 'Свернуть (Esc)', onclick: () => minimize(true) }, ico('min'));
   overlay = h('div', { class: 'call' },
     h('div', { class: 'top' }, h('div', null, els.title, els.sub), minb),
-    h('div', { class: 'stage' }, remote, els.who, els.pip, els.shareBadge, els.ptt),
+    h('div', { class: 'stage' }, remote, els.who, els.mainLbl, els.pip, els.shareBadge, els.ptt),
     h('div', { class: 'ctl' }, els.more, els.mic, els.cam, ctx.prefs.callChat === 'off' ? null : els.chatB, hang));
   remote.addEventListener('contextmenu', remoteMenu);
   els.pip.addEventListener('contextmenu', localMenu);
@@ -451,7 +486,7 @@ function build(s) {
     // even when the user had disabled mirror. Keep zoom limited to a shared screen.
     if (!overlay || els.remote !== remote) return;
     remote.style.transform = callVideoTransform({
-      localCamera: overlay.classList.contains('swapped'),
+      localCamera: overlay.dataset.mainRole==='self',
       mirrorSelf: ctx.prefs.mirror !== false,
       sharing: overlay.classList.contains('sharing-view'),
       zoom: z, x: ox, y: oy,
@@ -459,7 +494,7 @@ function build(s) {
   };
   remote.addEventListener('wheel', (e) => { if (!overlay.classList.contains('sharing-view')) return; e.preventDefault(); z = Math.min(6, Math.max(1, z * (e.deltaY < 0 ? 1.15 : 1 / 1.15))); if (z === 1) ox = oy = 0; tf(); }, { passive: false });
   remote.addEventListener('dblclick', () => { z = 1; ox = oy = 0; tf(); });
-  remote.addEventListener('mousedown', (e) => { if (z > 1) drag = [e.clientX - ox, e.clientY - oy]; });
+  remote.addEventListener('mousedown', (e) => { if (z > 1&&overlay?.dataset.mainRole==='screen') drag = [e.clientX - ox, e.clientY - oy]; });
   window.addEventListener('mousemove', (e) => { if (drag) { ox = e.clientX - drag[0]; oy = e.clientY - drag[1]; tf(); } });
   window.addEventListener('mouseup', () => { drag = null; });
   document.body.append(overlay);

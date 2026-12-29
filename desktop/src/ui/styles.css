@@ -167,3 +167,9 @@ mark{background:#ffd54f;color:#000;border-radius:3px;padding:0 1px}
 .qrbox{display:grid;place-items:center;min-height:232px;margin:4px auto 8px;width:fit-content;min-width:232px;background:#fff;border-radius:14px;padding:10px;box-shadow:0 1px 4px rgba(0,0,0,.18)}
 .qrbox:empty{background:var(--panel2);box-shadow:none}.qrbox svg{display:block;border-radius:6px}
 .qrstat{text-align:center;margin:0 0 8px}
+
+/* A shared screen and the peer's camera are separate video planes, with discreet non-interactive role labels. */
+.call .feed-label{position:absolute;top:12px;left:14px;z-index:2;padding:5px 10px;border-radius:8px;background:#111b;color:#fff;font:12px/1.35 "Segoe UI",system-ui,sans-serif;pointer-events:none;max-width:calc(100% - 28px)}
+.call .pip .lbl.dual-label{inset:auto 5px 5px 5px;min-height:22px;padding:3px 6px;border-radius:6px;background:#111b;color:#fff;font-size:11px;pointer-events:none}
+.call.dual-peer-share .pip video{object-fit:contain;transform:none}
+.call .pip:focus-visible{outline:2px solid #8ac5ff;outline-offset:2px}
