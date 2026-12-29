@@ -673,22 +673,6 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         TextButton({ repo.acceptNewKey(c.id) }) { Text("Принять") }
                     }
                 }
-                if (recordVideo && recMode == null && text.isBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                    ) {
-                        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Videocam, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
-                            Text("Видеокружок", Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            TextButton({ startRoundVideo(true) }) {
-                                Icon(Icons.Default.Lock, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Записать без удержания", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                }
                 if (vctl != null && recMode != "video") {
                     val c = vctl
                     val phase = c?.phase
@@ -700,11 +684,13 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                 Text(durationText(c?.seconds?.intValue ?: 0), Modifier.padding(start = 8.dp), fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.weight(1f))
                                 if (phase == RoundVideoPhase.CAPTURING) Icon(Icons.Default.Lock, "Запись закреплена", modifier = Modifier.padding(end = 5.dp).size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                                Text(when (phase) {
-                                    RoundVideoPhase.READY -> "Просмотр видеокружка"
-                                    RoundVideoPhase.FINISHING -> "Сохраняю запись…"
-                                    else -> "Запись закреплена"
-                                }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                // The lock icon already announces "Запись закреплена".
+                                // Keep the recording row clean: only timer and controls.
+                                when (phase) {
+                                    RoundVideoPhase.READY -> Text("Просмотр видеокружка", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    RoundVideoPhase.FINISHING -> Text("Сохраняю запись…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    else -> Unit
+                                }
                             }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                 TextButton(::cancelRoundVideo) { Icon(Icons.Default.Close, null, Modifier.size(20.dp)); Spacer(Modifier.width(5.dp)); Text("Отменить", color = MaterialTheme.colorScheme.error) }
@@ -761,7 +747,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                         Modifier.padding(start = 8.dp), fontWeight = FontWeight.Medium)
                                     Spacer(Modifier.weight(1f))
                                     Column(Modifier.weight(3f)) {
-                                        Text(if (recMode == "video") "Видеокружок" else "Голосовое", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                                        if (recMode != "video") Text("Голосовое", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
                                         Text(if (cancelling) "Отмена" else "↑ закрепить · ← отмена",
                                             style = MaterialTheme.typography.labelSmall, color = if (cancelling) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -769,7 +755,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                 }
                             } else {
                                 Box(Modifier.weight(1f).padding(vertical = 12.dp, horizontal = 4.dp)) {
-                                    if (text.isEmpty()) Text("Сообщение", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                                    if (text.isEmpty()) Text("Сообщение", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     BasicTextField(
                                         text, ::updateDraft,
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
@@ -777,6 +763,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                         maxLines = 6, modifier = Modifier.fillMaxWidth(),
                                         keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
                                     )
+                                }
+                                // Keep hands-free recording available as a compact icon,
+                                // without the separate "Видеокружок / Записать без удержания" panel.
+                                if (recordVideo && text.isBlank()) IconButton({ startRoundVideo(true) }, Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Lock, "Записать видеокружок без удержания", tint = MaterialTheme.colorScheme.primary)
                                 }
                                 IconButton(::showAttachments, Modifier.size(48.dp)) { Icon(Icons.Outlined.AttachFile, "Прикрепить", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
