@@ -112,7 +112,16 @@ export function initCallUI() {
       }
     }
     prepareTicket=ticket;refreshVideos();await maintainCaptureState();
-    if((await ctx.native.callWindowsState()).some(w=>w.visible&&!w.protected))throw Error('unprotected presentation visible');
+    let remaining=[];
+    for(let i=0;i<30;i++){
+      remaining=(await ctx.native.callWindowsState()).filter(w=>!w.protected);
+      if(!remaining.length)break;
+      if(remaining.some(w=>w.visible))throw Error('unprotected presentation visible');
+      await new Promise(r=>setTimeout(r,25));
+    }
+    // A hidden window which vetoed closure could be reactivated during
+    // capture. Fail closed rather than treating a hidden orphan as safe.
+    if(remaining.length)throw Error('unprotected presentation did not close');
     // Скрываем кадр собеседника ДО захвата, а не после отправки первых кадров.
     await new Promise(resolve=>{let done=false;const finish=()=>{if(!done){done=true;resolve();}};requestAnimationFrame(()=>requestAnimationFrame(finish));setTimeout(finish,100);});
   };
@@ -296,7 +305,7 @@ function renderWindowLayout(bigRole,bigSrc,smallRole,smallSrc,ownSrc){
    if(els.windowChips.dataset.items!==key){
      els.windowChips.dataset.items=key;
      els.windowChips.replaceChildren(...items.map(k=>h('button',{type:'button','data-return-role':k,
-       title:ROLE_LABELS[k]+' — вернуть в окно звонка',onclick:()=>setView(k,'show')},
+       title:ROLE_LABELS[k]+' — вернуть в окно звонка',onclick:()=>setView(k,'show'),onkeydown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();setView(k,'show');}}},
        mode(k)==='pop'?'↗ ':mode(k)==='min'?'▢ ':'◌ ',ROLE_LABELS[k]+' — вернуть')));
    }
    els.windowChips.style.display=items.length&&!focusEngaged?'flex':'none';

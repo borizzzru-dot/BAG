@@ -159,7 +159,10 @@ test('видеозвонок между двумя окнами Electron: сое
   await rclick(b,'.call .pip [data-window-action="off"]');
   await b.until(`document.querySelector('.call').dataset.secondaryRole===''&&!!document.querySelector('.call [data-return-role="remote"]')`);
   // Keyboard-accessible restore, not a new camera permission or new call.
+  await b.ev(`native.show()`);
+  await b.until(`document.hasFocus()`);
   await b.ev(`document.querySelector('.call [data-return-role="remote"]').focus()`);
+  await b.until(`document.activeElement===document.querySelector('.call [data-return-role="remote"]')`);
   for(const type of ['keyDown','keyUp'])await b.cdp('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
   await b.until(`document.querySelector('.call').dataset.secondaryRole==='camera'&&__bag.calls.pc===__windowPc`);
   assert.equal(await a.ev(`__cameraTrack.enabled&&__bag.calls.shareTx.sender.track.readyState==='live'`),true);

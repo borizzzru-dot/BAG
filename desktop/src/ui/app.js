@@ -349,7 +349,7 @@ function menu(e, items) {
   // закрытие: по нажатию мимо меню, Esc или потере фокуса окном; нажатие на сам пункт не закрывает до «click»,
   // иначе меню исчезало бы раньше, чем сработает пункт
   const onDown = (ev) => { if (!m.contains(ev.target)) close(); };
-  const onKey = (ev) => { if (ev.key === 'Escape') {ev.preventDefault();ev.stopImmediatePropagation();close();} };
+  const onKey = (ev) => { if(!m.isConnected){close();return;}if (ev.key === 'Escape') {ev.preventDefault();ev.stopImmediatePropagation();close();} };
   let closed=false,off=()=>{};
   const close = () => { if(closed)return;closed=true;off();m.remove();doc.removeEventListener('mousedown', onDown, true);doc.removeEventListener('keydown', onKey, true);win.removeEventListener('blur', close); };
   const m = h('div', { class: 'menu' }, items.filter(Boolean).map(([l, fn, cls, icon]) => cls === 'rxrow'
@@ -362,7 +362,7 @@ function menu(e, items) {
   const w = m.offsetWidth, hh = m.offsetHeight;
   const y0 = e.above ? e.clientY - hh : e.clientY; // above: меню растёт вверх от кнопки и не закрывает её
   m.style.left = Math.max(8, Math.min(e.clientX, win.innerWidth - w - 8)) + 'px'; m.style.top = Math.max(menuTop, Math.min(y0, win.innerHeight - hh - 8)) + 'px';
-  setTimeout(() => { if(!closed){doc.addEventListener('mousedown', onDown, true);doc.addEventListener('keydown', onKey, true);win.addEventListener('blur', close);} }, 0);
+  setTimeout(() => { if(!closed&&m.isConnected){doc.addEventListener('mousedown', onDown, true);doc.addEventListener('keydown', onKey, true);win.addEventListener('blur', close);}else close(); }, 0);
 }
 
 // ---------- чат ----------
