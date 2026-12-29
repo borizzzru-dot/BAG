@@ -5,6 +5,7 @@ import { pickScreen } from './dialogs.js';
 import { dlog } from './diag.js';
 import { fmtWhen } from './later.js';
 import { callVideoTransform } from './video-orientation.js';
+import {playOnSink} from '../core/audio-route.js';
 import {openEndpointOutput} from '../core/endpoint-route.js';
 import { captionInset } from './caption-style.js';
 
@@ -32,19 +33,29 @@ export function initCallUI() {
   window.addEventListener('bag-prefs', () => { els.setVolume(); if (overlay) refreshVideos(); });
   const applySink = () => {
     if(isolated){calls.stopSystemShareAudio('Устройство вывода изменено — передача звука экрана остановлена');}
-    const id = ctx.prefs.spk; auds.forEach((a) => a.setSinkId && a.setSinkId(id || '').catch(() => {}));
+    const id=calls.audioSink; auds.forEach(a=>{void playOnSink(a,id);});
   };
-  window.addEventListener('bag-sink', applySink);
+  calls.on('audio-route',applySink);
+  window.addEventListener('bag-sink',()=>{
+    // Explicit changes fail closed for isolated Windows 10 audio before
+    // selecting another sink. Automatic devicechange has the same guard.
+    if(isolated)calls.stopSystemShareAudio('Устройство вывода изменено — передача звука экрана остановлена');
+    void calls.refreshAudioRoute();
+  });
   const syncAudio = (st) => {
     const live = st.getAudioTracks();
     for (const t of live) if (!auds.has(t.id)) {
-      const a = h('audio', { autoplay: !isolated, muted: !!isolated }); a.dataset.k = calls.remoteAudioRole(t); a.srcObject = new MediaStream([t]); document.body.append(a); auds.set(t.id, a);
-      a.volume = volOf(a); if (ctx.prefs.spk && a.setSinkId) a.setSinkId(ctx.prefs.spk).catch(() => {});
-      if(!isolated)a.play().catch(() => {}); dlog('звонок', 'входящая звуковая дорожка ' + (auds.size));
+      const a = h('audio', { autoplay: false, muted: true }); a.dataset.k = calls.remoteAudioRole(t); a.srcObject = new MediaStream([t]); document.body.append(a); auds.set(t.id, a);
+      a.volume=volOf(a);a._bagRouteReady=false;
+      void playOnSink(a,calls.audioSink).finally(()=>{
+        if(auds.get(t.id)!==a)return;
+        a._bagRouteReady=true;if(!isolated){a.muted=false;a.autoplay=true;a.play().catch(()=>{});}
+      });
+      dlog('звонок', 'входящая звуковая дорожка ' + (auds.size));
     }
     for (const t of live) { const a = auds.get(t.id); if(!a)continue;
       if(isolated){a.muted=true;a.autoplay=false;a.pause();}
-      else{a.muted=false;a.autoplay=true;if(a.paused&&!t.muted)a.play().catch(()=>{});}
+      else if(a._bagRouteReady){a.muted=false;a.autoplay=true;if(a.paused&&!t.muted)a.play().catch(()=>{});}
     }
     if(isolated)isolated.sync(live,routeVol);
     for (const [id, a] of auds) if (!live.some((t) => t.id === id)) { a.pause(); a.srcObject = null; a.remove(); auds.delete(id); }
@@ -694,7 +705,7 @@ async function togglePop() {
   if (popEl) { popEl.remove(); popEl = null; return; }
   const list = await navigator.mediaDevices.enumerateDevices();
   const sel = (label, kind, key, fn) => h('label', { class: 'field' }, h('span', null, label), h('select', { class: 'inp', onchange: (e) => { ctx.prefs[key] = e.target.value; savePrefs(); fn?.(e.target.value); } },
-    h('option', { value: '' }, 'По умолчанию'), list.filter((d) => d.kind === kind && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications').map((d, i) => h('option', { value: d.deviceId, selected: ctx.prefs[key] === d.deviceId }, d.label || label + ' ' + (i + 1)))));
+    h('option', { value: '' }, key==='cam'?'По умолчанию':'Автоматически (гарнитура)'), key!=='cam'?h('option',{value:'default',selected:ctx.prefs[key]==='default'},'Системное по умолчанию'):null, list.filter((d) => d.kind === kind && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications').map((d, i) => h('option', { value: d.deviceId, selected: ctx.prefs[key] === d.deviceId }, d.label || label + ' ' + (i + 1)))));
   popEl = h('div', { class: 'pop' }, sel('Микрофон', 'audioinput', 'mic', (v) => ctx.calls.switchMic(v).catch(() => toast('Не удалось переключить'))), sel('Динамики', 'audiooutput', 'spk', () => window.dispatchEvent(new Event('bag-sink'))), sel('Камера', 'videoinput', 'cam', (v) => ctx.calls.switchCam(v)));
   overlay.querySelector('.stage').append(popEl);
 }

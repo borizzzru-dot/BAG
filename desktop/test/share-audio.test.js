@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import {chooseAudioRoute,playOnSink} from '../src/core/audio-route.js';
+import { GroupCall } from '../src/core/group.js';
 import { CallManager, defaultMediaPrefs, validScreenMid } from '../src/core/call.js';
 import { ownAudioExcluded, SHARE_AUDIO_CONSTRAINTS, shareVolume } from '../src/core/shareaudio.js';
 import {distinctOutputRoutes,sameOutputRoute,openEndpointOutput} from '../src/core/endpoint-route.js';
@@ -174,4 +176,108 @@ test('audio-only dual call shares screen without opening or enabling a camera',a
   await cm.startShare({id:'screen:0',audio:false});
   assert.equal(cameraRequests,0);assert.equal(cm.s.camOn,false);assert.equal(cm.cam,null);assert.equal(cm.cameraTx,null);assert.equal(cm.shareTx.sender.track,vt);
   await cm.stopShare();assert.equal(cm.shareTx.sender.track,null);assert.equal(cameraRequests,0);
+});
+
+
+test('Windows audio route uses physical pairs and OS aliases, never guesses from unrelated device names',()=>{
+  const built=routeDevices('desk'),headset=[...built,...routePair('usb')];
+  const start=chooseAudioRoute(built,{},[],null);
+  assert.deepEqual([start.mic,start.spk],['desk-mic','desk-spk']);
+  const routed=chooseAudioRoute(headset,{},built,start);
+  assert.deepEqual([routed.mic,routed.spk],['usb-mic','usb-spk']);
+  assert.deepEqual([chooseAudioRoute(built,{},headset,routed).mic,chooseAudioRoute(built,{},headset,routed).spk],['desk-mic','desk-spk']);
+  const webcam={kind:'audioinput',deviceId:'camera-mic',groupId:'webcam',label:'USB Camera'};
+  assert.deepEqual(chooseAudioRoute([...built,webcam],{},built,start),start);
+  assert.deepEqual([chooseAudioRoute(headset,{mic:'desk-mic',spk:'desk-spk'},built,start).mic,chooseAudioRoute(headset,{mic:'desk-mic',spk:'desk-spk'},built,start).spk],['desk-mic','desk-spk']);
+  const osHeadset=routeDevices('usb').concat(routePair('desk'));
+  assert.deepEqual([chooseAudioRoute(osHeadset,{},built,start).mic,chooseAudioRoute(osHeadset,{},built,start).spk],['usb-mic','usb-spk']);
+  // Output-only headset, Windows changes just default output. Preserve desk mic.
+  const out=[...built.filter(x=>!(x.kind==='audiooutput'&&x.deviceId==='default')),{kind:'audiooutput',deviceId:'default',groupId:'phones'},{kind:'audiooutput',deviceId:'phone-spk',groupId:'phones'}];
+  const r=chooseAudioRoute(out,{},built,start);assert.equal(r.mic,'desk-mic');assert.equal(r.spk,'phone-spk');
+  assert.equal(chooseAudioRoute(out,{},out,r).spk,'phone-spk');
+});
+const routePair=g=>[{kind:'audioinput',deviceId:g+'-mic',groupId:g,label:g+' microphone'},{kind:'audiooutput',deviceId:g+'-spk',groupId:g,label:g+' speakers'}];
+const routeDevices=g=>[...routePair(g),...['default','communications'].flatMap(deviceId=>['audioinput','audiooutput'].map(kind=>({kind,deviceId,groupId:g})))];
+const routeWait=ms=>new Promise(r=>setTimeout(r,ms));
+async function routeUntil(f,ms=2500){for(let end=Date.now()+ms;Date.now()<end;){if(f())return;await routeWait(10);}throw Error('route timeout');}
+function liveRouteFixture(){
+  let devices=routeDevices('desk'),requests=[],signals=[],tracks=[],hold=null;
+  class Mic extends EventTarget {
+    constructor(id){super();this.kind='audio';this.id=id+'-'+tracks.length;this.device=id;this.readyState='live';this.enabled=true;tracks.push(this);}
+    getSettings(){return{deviceId:this.device};}
+    stop(){this.readyState='ended';}
+    unplug(){this.readyState='ended';this.dispatchEvent(new Event('ended'));}
+  }
+  class Devices extends EventTarget{
+    async enumerateDevices(){return devices;}
+    async getUserMedia(c){assert.ok(c.audio&&!c.video,'automatic route cannot open camera');const id=c.audio.deviceId?.exact||'desk-mic';requests.push(id);if(hold)await hold;return new MediaStream([new Mic(id)]);}
+  }
+  class PC {
+    constructor(){this.senders=[];this.signalingState='stable';}
+    addTrack(t){const s=sender(t);this.senders.push(s);return s;}
+    getSenders(){return this.senders;}
+    getTransceivers(){return [];}
+    async createOffer(){return {type:'offer',sdp:'v=0'};}
+    async setLocalDescription(desc){this.localDescription=desc;}
+    async getStats(){return new Map();}
+    close(){this.closed=true;}
+  }
+  const md=new Devices(),client={conn:'online',me:'me',on(){},async sendCall(m){signals.push(m);return true;}},prefs={...defaultMediaPrefs(),xenc:'off',ptt:true};
+  const cm=new CallManager(client,()=>prefs,{mediaDevices:md,RTCPeerConnection:PC,native:{}});
+  return {cm,client,prefs,md,requests,signals,tracks,env:cm.env,
+    change(list){devices=list;md.dispatchEvent(new Event('devicechange'));},
+    block(){let done;hold=new Promise(r=>done=r);return()=>{hold=null;done();};}};
+}
+test('actual CallManager startCall/devicechange: headset mic+speaker, reconnect-free, mute and unplug fallback',async()=>{
+  const f=liveRouteFixture(),{cm,md,requests,prefs}=f;
+  f.change(routeDevices('usb'));await routeWait(220);assert.equal(requests.length,0,'no capture while idle');
+  f.change(routeDevices('desk'));
+  await cm.startCall('peer',false);
+  try{
+    await routeUntil(()=>cm.audioRoute.route?.spk==='desk-spk');
+    const pc=cm.pc,original=cm.mic,signalCount=f.signals.length;assert.equal(original.enabled,false,'initial PTT is closed');
+    cm.setTalking(true);assert.equal(original.enabled,true);cm.setTalking(false);assert.equal(original.enabled,false);
+    f.change([...routeDevices('desk'),...routePair('usb')]);md.dispatchEvent(new Event('devicechange'));md.dispatchEvent(new Event('devicechange'));
+    await routeUntil(()=>cm.mic?.device==='usb-mic'&&cm.audioSink==='usb-spk');
+    assert.equal(requests.filter(x=>x==='usb-mic').length,1);assert.equal(original.readyState,'ended');
+    assert.equal(cm.mic.enabled,false);assert.equal(pc.getSenders()[0].track,cm.mic);assert.equal(cm.pc,pc);assert.equal(f.signals.length,signalCount);
+    cm.setTalking(true);assert.equal(cm.mic.enabled,true);cm.toggleMic();assert.equal(cm.mic.enabled,false);
+    const usb=cm.mic;usb.unplug();f.change(routeDevices('desk'));
+    await routeUntil(()=>cm.mic?.device==='desk-mic'&&cm.audioSink==='desk-spk');assert.equal(cm.mic.enabled,false);
+    assert.equal(cm.pc,pc);assert.equal(f.signals.length,signalCount);assert.equal(prefs.mic,'');assert.equal(prefs.spk,'');
+    prefs.mic='desk-mic';prefs.spk='desk-spk';await cm.switchMic('desk-mic');
+    f.change([...routeDevices('desk'),...routePair('usb')]);await routeWait(300);
+    assert.equal(cm.mic.device,'desk-mic');assert.equal(cm.audioSink,'desk-spk');
+    // Manual device unplugged temporarily restores a working OS pair; retains prefs.
+    f.change(routeDevices('usb'));await routeUntil(()=>cm.mic.device==='usb-mic'&&cm.audioSink==='usb-spk');
+    assert.equal(prefs.mic,'desk-mic');assert.equal(prefs.spk,'desk-spk');
+    f.change([...routeDevices('usb'),...routePair('desk')]);await routeUntil(()=>cm.mic.device==='desk-mic'&&cm.audioSink==='desk-spk');
+  }finally{cm.hangUp();}
+});
+test('a stale device capture after hangup is stopped; repeated events are bounded',async()=>{
+  const f=liveRouteFixture();await f.cm.startCall('peer',false);
+  await routeUntil(()=>f.cm.audioRoute.route);
+  const release=f.block();
+  f.change([...routeDevices('desk'),...routePair('usb')]);
+  await routeUntil(()=>f.requests.includes('usb-mic'));
+  f.cm.hangUp();release();await routeUntil(()=>f.tracks.some(x=>x.device==='usb-mic'&&x.readyState==='ended'));
+  assert.equal(f.cm.mic,null);assert.equal(f.cm.pc,null);
+});
+test('group call hotplug uses the same paired route without unmuting or changing peer connections',async()=>{
+  const f=liveRouteFixture(),g=new GroupCall(f.client,()=>f.prefs,f.cm,f.env);
+  await g.start(['peer_a','peer_b'],false);
+  try{
+    await routeUntil(()=>g.audioRoute.route);
+    g.setMic(false);const a=sender(g.mic),b=sender(g.mic),pcA={getSenders:()=>[a],close(){}},pcB={getSenders:()=>[b],close(){}};
+    g.legs.set('peer_a',{pc:pcA});g.legs.set('peer_b',{pc:pcB});
+    f.change([...routeDevices('desk'),...routePair('usb')]);
+    await routeUntil(()=>g.mic?.device==='usb-mic'&&g.audioSink==='usb-spk');
+    assert.equal(g.mic.enabled,false);assert.equal(a.track,g.mic);assert.equal(b.track,g.mic);assert.equal(g.legs.get('peer_a').pc,pcA);
+    g.legs.clear(); // fake legs don't have real transceiver teardown
+  }finally{g.leave();}
+});
+test('sink switch failure falls back to system and stale request cannot overwrite a newer route',async()=>{
+  const calls=[],el={async setSinkId(id){calls.push(id);if(id==='missing')throw Error('gone');}};
+  assert.equal(await playOnSink(el,'missing'),false);assert.deepEqual(calls,['missing','']);
+  const a=playOnSink(el,'old'),b=playOnSink(el,'next');await Promise.all([a,b]);assert.equal(calls.at(-1),'next');assert.ok(!calls.includes('old'));
 });
