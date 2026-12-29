@@ -90,7 +90,7 @@ test('chunked upload resumes after disconnect, linked account sync, download ver
  assert.ok(cut);
  assert.equal(received.att.remoteSha256,hash(bytes));assert.equal(received.att.has,false);
  const sync=await until(()=>linked.c.state.messages.chunk_b?.find(x=>x.id===m.id),30000);
- assert.equal(sync.att.remoteSha256,hash(bytes));assert.equal(sync.att.has,false);
+ assert.equal(sync.att.remoteSha256,hash(bytes));assert.equal(sync.att.has,false);await until(()=>sync.status==='delivered');
  assert.equal(reads.filter(x=>x===0).length,2,'one first part for recipient, one for linked device; interrupted recipient upload resumes rather than restarts');
  assert.equal(reads[0],0);assert.equal(reads[1],F.CHUNK);assert.equal(reads[2],F.CHUNK);
  // Disconnect after one chunk persisted to the local staging store; second explicit attempt resumes.
@@ -99,7 +99,10 @@ test('chunked upload resumes after disconnect, linked account sync, download ver
  assert.equal(await b.c.downloadAttachment('chunk_a',m.id),false);await until(()=>b.c.conn==='online');
  assert.equal(await b.c.downloadAttachment('chunk_a',m.id),true);assert.equal(b.io.writes,F.partCount(bytes.length));
  assert.equal(hash(new Uint8Array(await (await b.c.attachmentBlob('chunk_a',m.id)).arrayBuffer())),hash(bytes));
- assert.equal(await linked.c.downloadAttachment('chunk_b',m.id),true);
+ // Deliberate local corruption after valid AEAD decryption: final SHA commit must fail and not expose blob.
+ const goodWrite=linked.io.writeChunk;let spoil=true;linked.io.writeChunk=async(id,i,p)=>{if(i===0&&spoil){const bad=p.slice();bad[0]^=1;await goodWrite(id,i,bad);}else await goodWrite(id,i,p);};
+ assert.equal(await linked.c.downloadAttachment('chunk_b',m.id),false);assert.equal(sync.att.has,false);assert.equal(await linked.c.attachmentBlob('chunk_b',m.id),null);
+ spoil=false;assert.equal(await linked.c.downloadAttachment('chunk_b',m.id),true);
  assert.equal(hash(new Uint8Array(await (await linked.c.attachmentBlob('chunk_b',m.id)).arrayBuffer())),hash(bytes));
 });
 
@@ -121,4 +124,14 @@ test('replayed durable message after local delete does not resurrect',async()=>{
  const key=await a.c.keyFor('replay_b');const accepted=sleep(650);
  assert.ok(a.c.send({type:'msg',to:'replay_b',id:m.id,enc:await C.sealText(key,'msg|replay_a|replay_b|'+m.id,JSON.stringify({text:'delete locally'}))}));
  await accepted;assert.equal(b2.c.state.messages.replay_a?.length,0);
+});
+
+test('durable group status is accepted by all intended recipients, not delivered to one',async()=>{
+ const a=await mk('grp_aa'),b=await mk('grp_bb'),c=await mk('grp_cc');
+ const gid=a.c.createGroup('Group durable',['grp_bb','grp_cc']);assert.ok(gid);
+ await until(()=>b.c.state.messages[gid]?.length&&c.c.state.messages[gid]?.length);c.c.stop();await sleep(100);
+ const m=a.c.sendMessage(gid,'group offline peer');await until(()=>m.status==='sent');
+ assert.deepEqual([...m.acceptedBy].sort(),['grp_bb','grp_cc']);assert.notEqual(m.status,'delivered');
+ const c2=start(c.durable.snapshot,c.io);await until(()=>c2.c.state.messages[gid]?.some(x=>x.id===m.id));await until(()=>m.status==='delivered');
+ assert.deepEqual([...m.receivedBy].sort(),['grp_bb','grp_cc']);
 });

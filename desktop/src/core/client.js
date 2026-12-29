@@ -489,7 +489,10 @@ export class BagClient extends Emitter {
       const existing=this.state.messages[peer]?.find(x=>x.id===p.mid);if(existing)return existing.fromMe;
       const logical='sync:'+me+':'+peer+':'+p.mid;if(this.state.messageSeen?.includes(logical))return true;
       const att=await this.#incomingAtt(p.att,me,peer,p.mid);if(p.att&&(!att||att.invalid))return false;
-      const msg = { id: p.mid, fromMe: true, text: p.text || '', reply: p.reply || null, time: p.ts || Date.now(), status: peer === me ? 'delivered' : 'sent', att };
+      const early=(this.state.receiptEarly||[]).filter(x=>x.id===p.mid&&(peer===x.from||(group&&gm.includes(x.from))));
+      this.state.receiptEarly=(this.state.receiptEarly||[]).filter(x=>!early.includes(x));
+      const receivedBy=[...new Set(early.map(x=>x.from))],expected=group?gm.filter(x=>x!==me):peer===me?[]:[peer];
+      const msg = { id: p.mid, fromMe: true, text: p.text || '', reply: p.reply || null, time: p.ts || Date.now(), status: peer===me||p.deliveryStatus==='delivered'||(expected.length&&expected.every(x=>receivedBy.includes(x)))?'delivered':'sent', receivedBy,acceptedBy:p.deliveryStatus?expected:receivedBy,legacyUnconfirmed:p.legacyUnconfirmed===true, att };
       const ins = this.#insert(peer, msg);
       if (group && gm.length) { const ch = this.#chat(peer); ch.title = p.gt || ch.title || 'Группа'; ch.members = gm; }
       if (ins) {this.#rememberMessage(logical);this.#applyDeferred(peer,p.mid);this.changed();}
@@ -638,6 +641,7 @@ export class BagClient extends Emitter {
     if(sync){msg.pendingSync=false;delete msg.syncError;}
     else msg.acceptedBy=[...new Set([...(msg.acceptedBy||[]),m.to])];
     this.#updateDelivery(peer,msg);
+    if(msg.pendingSync&&msg.status!=='failed')this.#resend(peer,msg);
   }
   #rejected(m){
     if(m.opId&&this.#rejectOp(m))return;
@@ -651,7 +655,8 @@ export class BagClient extends Emitter {
     this.changed();
   }
   #receipt(m){
-    const d=this.#lookupDelivery({id:m.id,to:m.from,kind:'msg'});if(!d)return;
+    const d=this.#lookupDelivery({id:m.id,to:m.from,kind:'msg'});
+    if(!d){if(F.validAccount(m.from)&&F.validId(m.id)){const q=this.state.receiptEarly||(this.state.receiptEarly=[]);if(!q.some(x=>x.id===m.id&&x.from===m.from)){q.push({id:m.id,from:m.from});if(q.length>1024)q.splice(0,q.length-1024);this.changed();}}return;}
     const {peer,msg}=d;
     msg.receivedBy=[...new Set([...(msg.receivedBy||[]),m.from])];
     msg.acceptedBy=[...new Set([...(msg.acceptedBy||[]),m.from])];
@@ -743,9 +748,9 @@ export class BagClient extends Emitter {
         if(!this.durable){if(type==='sync')m.pendingSync=false;else{m.acceptedBy=[...new Set([...(m.acceptedBy||[]),to])];m.legacyUnconfirmed=true;}}
       };
       for(const to of m.deliveryPeers.filter(x=>!m.acceptedBy?.includes(x)))await sendRoute(to,m.id,'msg',payload);
-      if(m.pendingSync) {
+      if(m.pendingSync&&(!this.durable||m.deliveryPeers.every(x=>m.acceptedBy?.includes(x)))) {
         const sid='s-'+m.id;
-        if(F.validId(sid))await sendRoute(me,sid,'sync',{...payload,k:'msg',peer,mid:m.id,ts:m.time});
+        if(F.validId(sid))await sendRoute(me,sid,'sync',{...payload,k:'msg',peer,mid:m.id,ts:m.time,deliveryStatus:m.status==='delivered'?'delivered':'sent',legacyUnconfirmed:!!m.legacyUnconfirmed});
         else{m.pendingSync=false;m.syncError='bad-id';}
       }
       this.#updateDelivery(peer,m);await this.#persist();
