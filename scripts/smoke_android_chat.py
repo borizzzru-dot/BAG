@@ -172,23 +172,47 @@ def find_tab(label, timeout=8):
         time.sleep(.4)
     raise AssertionError(f"Bottom dock tab not visible: {label}")
 
+def media_tab_content_visible(label, dock_top, visible):
+    # Android UIAutomator may export selected=false on every Compose tab even
+    # when the tab has switched (including clickable=false on real buttons).
+    # Confirm the exact heading AND a pane-specific element above the dock.
+    markers = {
+        "GIF": {"Search KLIPY", "Выбрать GIF на устройстве"},
+        "Стикеры": {"С улыбкой"},
+        "Эмодзи": {"Поиск категории или эмодзи"},
+    }[label]
+    heading = False
+    pane = False
+    for n in visible:
+        x1,y1,x2,y2 = map(int, re.findall(r"\d+", n.get("bounds", "[0,0][0,0]")))
+        if y2 > dock_top or y2 <= y1 or x2 <= x1:
+            continue
+        if n.get("text") == label:
+            heading = True
+        if n.get("text") in markers or n.get("content-desc") in markers:
+            pane = True
+    return heading and pane
+
 def tap_media_tab(label):
-    """Select only the actual bottom media dock, never a matching chat/emoji tile."""
+    """Tap the actual bottom dock and verify a real content transition."""
     for attempt in range(3):
         node = find_tab(label, timeout=12)
         x1,y1,x2,y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
-        if node.get("selected") == "true":
-            return
+        try:
+            if media_tab_content_visible(label,y1,nodes()):
+                return
+        except (subprocess.CalledProcessError, ET.ParseError):
+            pass
         shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try:
-                if find_tab(label, timeout=2).get("selected") == "true":
+                if media_tab_content_visible(label,y1,nodes()):
                     return
-            except AssertionError:
+            except (subprocess.CalledProcessError, ET.ParseError):
                 pass
             time.sleep(.25)
-    raise AssertionError(f"Media dock did not select: {label}")
+    raise AssertionError(f"Media dock content did not appear: {label}")
 
 def tap_tab(label, current):
     order=["Галерея","Файл","Геопозиция","Статья","Опрос","Событие","Контакт","Музыка","Задачи"]
