@@ -171,8 +171,8 @@ export async function openSettings(tab = 'profile') {
       const P = await callParts(reg);
       p.append(h('p', { class: 'hint' }, 'Подробные параметры звонков вынесены в отдельные разделы:'),
         h('div', { class: 'row', style: { gap: '10px', margin: '6px 0 14px', flexWrap: 'wrap' } },
-          h('button', { class: 'btn primary', onclick: () => show('video') }, '🎥 Настройки видеозвонков'),
-          h('button', { class: 'btn primary', onclick: () => show('audio') }, '🎧 Настройки аудиозвонков')),
+          h('button', { class: 'btn primary ic-l', onclick: () => show('video') }, ico('video'), 'Настройки видеозвонков'),
+          h('button', { class: 'btn primary ic-l', onclick: () => show('audio') }, ico('headset'), 'Настройки аудиозвонков')),
         ...P.general);
     },
     async video(p, reg) { const P = await callParts(reg); p.append(h('h3', null, 'Видеозвонки'), ...P.video); },

@@ -1,0 +1,65 @@
+/* Вёрстка: исправления по результатам автоматического аудита кнопок и окон (test/layout-audit.cjs). Подключается последним. */
+
+/* Экран входа: карточка по центру, но при нехватке высоты окна прокручивается целиком (раньше низ с кнопкой обрезался) */
+.onb{display:flex;overflow-y:auto;overflow-x:hidden;padding:16px}
+.onb>.card{margin:auto;flex:none;width:440px;max-width:100%}
+.card .brand{display:flex;align-items:center;gap:14px;margin-bottom:14px}
+.card .brand .logo{width:52px;height:52px;margin:0;flex:none;border-radius:14px}
+.card .brand h1{margin:0;line-height:1.1}
+.card .brand .sub{margin:3px 0 0;line-height:1.3}
+.qrbox{min-height:216px;min-width:216px}
+
+/* Кнопка-значок со счётчиком («Отложенные»): овал вместо круга, значок и число по центру */
+.ibtn.wide{width:auto;min-width:38px;padding:0 11px;gap:5px;font-size:13px;font-weight:600;border-radius:19px}
+.ibtn svg,.cbtn svg{flex:none}
+
+/* Меню звонка: значки одного набора, ровная колонка */
+.moremenu{overflow-y:auto}
+.moremenu .mi .ic{display:grid;place-items:center;width:24px;height:24px;flex:none;font-size:0}
+.moremenu .mi .ic svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.moremenu .mi .lb{flex:1;min-width:0}
+.moremenu .mi.share-on .ic svg{stroke:#ff6b6b}
+.cbtn.chatb svg{width:24px;height:24px}
+
+/* Поиск по чату: поле не схлопывается в узком окне, кнопки не сжимаются */
+.sbar .inp{min-width:110px}
+.sbar select,.sbar .ibtn,.sbar span{flex:none}
+
+/* Поиск по чату в узком окне: всё в одну строку */
+.sbar{gap:4px;padding:6px 8px}
+.sbar .inp{flex:1 1 90px;min-width:80px}
+.sbar select{flex:0 1 74px;width:74px;min-width:0;padding-left:8px;padding-right:4px}
+.sbar .ibtn{width:32px;height:32px}
+.sbar .ibtn svg{width:18px;height:18px}
+
+/* Узкое окно: список чатов уже, чтобы переписке хватало места */
+@media (max-width:900px){.app:not(.callchat){grid-template-columns:292px 1fr}}
+
+/* Пункты меню со значком и кнопки со значком: значок и текст в линию, по центру */
+.menu button.wi{display:flex;align-items:center;gap:10px}
+.menu button.wi svg,.btn.ic-l svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.btn.ic-l{display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.reply-bar .rb-t{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
+.reply-bar .rb-t svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* Строка участника в окне группы — просто строка: без «руки» и подсветки */
+.chat-i.mrow{cursor:default}
+.chat-i.mrow:hover{background:none}
+
+/* Входящий звонок: аватар и имя слева, кнопки одинаковой ширины */
+.incoming .row.inc-h{justify-content:flex-start;margin-top:0;gap:12px;align-items:center}
+.incoming .row:not(.inc-h){gap:10px}
+.incoming .row:not(.inc-h) .btn{flex:1 1 0;min-width:0}
+/* Окно группы: участники ровно по краю содержимого */
+.dlg .chat-i.mrow{margin:0;padding:7px 0;border-radius:0}
+
+/* Настройки: окно не «прыгает» по высоте при смене вкладок — высота постоянная, длинное содержимое прокручивается */
+.set{height:clamp(360px,70vh,540px);min-height:0;grid-template-rows:minmax(0,1fr)}
+.set nav{overflow-y:auto;min-height:0}
+.set .pane{max-height:none;min-height:0}
+.dlg-b:has(>.set){overflow:hidden;padding-bottom:12px}
+
+/* Выбор участников (группа, групповой звонок): строки по краю содержимого, понятные флажки */
+.dlg .chat-i{margin:2px 0;padding:7px 8px}
+.dlg .chat-i input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:var(--out2,#2f7df0);cursor:pointer}
+.incoming .row:not(.inc-h) .btn:last-child{flex:1.5 1 0;white-space:nowrap}

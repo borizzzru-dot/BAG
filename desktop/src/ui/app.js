@@ -65,8 +65,7 @@ async function problemScreen(r) {
   const what = r.problem === 'secret'
     ? 'Переписка на этом компьютере сохранилась, но ключ этого устройства прочитать не удалось. Обычно это бывает, если Windows не успела сохранить свой ключ защиты. Нажмите «Повторить»: данные не удаляются.'
     : 'Не открывается локальное хранилище сообщений. Нажмите «Повторить»: данные не удаляются.';
-  root.append(h('div', { class: 'onb' }, h('div', { class: 'card' }, h('img', { class: 'logo', src: '../assets/logo.png' }), h('h1', null, 'BAG'),
-    h('div', { class: 'sub' }, 'Не удалось открыть сохранённый аккаунт'),
+  root.append(h('div', { class: 'onb' }, h('div', { class: 'card' }, h('div', { class: 'brand' }, h('img', { class: 'logo', src: '../assets/logo.png' }), h('div', null, h('h1', null, 'BAG'), h('div', { class: 'sub' }, 'Не удалось открыть сохранённый аккаунт'))),
     h('p', { class: 'hint', style: { textAlign: 'left' } }, what), h('div', { class: 'err' }, r.detail || ''), tail,
     h('button', { class: 'btn primary', style: { width: '100%', marginTop: '10px' }, onclick: () => location.reload() }, 'Повторить'),
     h('button', { class: 'btn', style: { width: '100%', marginTop: '8px' }, onclick: async () => { try { await navigator.clipboard.writeText('--- BAG: аккаунт не открылся ---\n' + (r.detail || '') + '\n' + tail.textContent); toast('Отчёт скопирован'); } catch { toast('Не удалось скопировать'); } } }, 'Скопировать отчёт'),
@@ -125,7 +124,7 @@ function onboarding(notice = '') {
   };
   [name, id, code, server].forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') go.onclick(); }));
   draw();
-  root.append(h('div', { class: 'onb' }, h('div', { class: 'card' }, h('img', { class: 'logo', src: '../assets/logo.png' }), h('h1', null, 'BAG'), h('div', { class: 'sub' }, 'Звонки и сообщения со сквозным шифрованием'),
+  root.append(h('div', { class: 'onb' }, h('div', { class: 'card' }, h('div', { class: 'brand' }, h('img', { class: 'logo', src: '../assets/logo.png' }), h('div', null, h('h1', null, 'BAG'), h('div', { class: 'sub' }, 'Звонки и сообщения со сквозным шифрованием'))),
     tabs, h('label', { class: 'field' }, h('span', null, 'Сервер'), server), pNew, pQr, pLink, go, err)));
 }
 
@@ -277,11 +276,15 @@ function menu(e, items) {
   const onDown = (ev) => { if (!m.contains(ev.target)) close(); };
   const onKey = (ev) => { if (ev.key === 'Escape') close(); };
   const close = () => { m.remove(); document.removeEventListener('mousedown', onDown, true); document.removeEventListener('keydown', onKey, true); removeEventListener('blur', close); };
-  const m = h('div', { class: 'menu' }, items.filter(Boolean).map(([l, fn, cls]) => cls === 'rxrow'
+  const m = h('div', { class: 'menu' }, items.filter(Boolean).map(([l, fn, cls, icon]) => cls === 'rxrow'
     ? h('div', { class: 'rxrow' }, l.split(/\s+/).map((e) => h('button', { onclick: () => { close(); fn(e); } }, e)))
-    : h('button', { class: cls || '', onclick: () => { close(); fn(); } }, l)));
+    : h('button', { class: ((cls || '') + (icon ? ' wi' : '')).trim(), onclick: () => { close(); fn(); } }, ...(icon ? [ico(icon), h('span', null, l)] : [l]))));
   document.body.append(m);
-  const r = m.getBoundingClientRect(); m.style.left = Math.min(e.clientX, innerWidth - r.width - 8) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - r.height - 8) + 'px';
+  // размер без учёта анимации появления (scale), иначе меню у края окна выступало за него; длинное меню прокручивается
+  m.style.maxHeight = (innerHeight - 16) + 'px';
+  const w = m.offsetWidth, hh = m.offsetHeight;
+  const y0 = e.above ? e.clientY - hh : e.clientY; // above: меню растёт вверх от кнопки и не закрывает её
+  m.style.left = Math.max(8, Math.min(e.clientX, innerWidth - w - 8)) + 'px'; m.style.top = Math.max(8, Math.min(y0, innerHeight - hh - 8)) + 'px';
   setTimeout(() => { document.addEventListener('mousedown', onDown, true); document.addEventListener('keydown', onKey, true); addEventListener('blur', close); }, 0);
 }
 
@@ -303,15 +306,15 @@ function renderChatPane() {
   const replyBar = h('div', { class: 'reply-bar', style: { display: 'none' } });
   const fileIn = h('input', { type: 'file', style: { display: 'none' }, onchange: async (e) => { for (const f of e.target.files) await sendFileObj(f, e.target.dataset.kind); e.target.value = ''; } });
   const sendB = h('button', { class: 'ibtn', style: { color: 'var(--accent)' }, title: 'Отправить', onclick: send }, ico('send'));
-  const laterB = h('button', { class: 'ibtn', title: 'Отправить позже', onclick: (e) => sendLater(e) }, '⏰');
+  const laterB = h('button', { class: 'ibtn', title: 'Отправить позже', onclick: (e) => sendLater(e) }, ico('clock'));
   const micB = h('button', { class: 'ibtn', title: 'Голосовое сообщение', onclick: toggleRec }, ico('mic'));
-  const clipB = h('button', { class: 'ibtn', title: 'Прикрепить', onclick: (e) => { const r = clipB.getBoundingClientRect(); menu({ clientX: r.left, clientY: r.top - 190 }, [['🖼 Фото', () => pick('photo', 'image/*')], ['📎 Файл', () => pick('file', '')], ['🎵 Музыка', () => pick('music', 'audio/*')], ['📊 Опрос', () => openPollDialog(peer)], ['📅 Событие', () => openEventDialog(peer)], ['👤 Контакт', () => openContactPicker(peer)]]); } }, ico('clip'));
+  const clipB = h('button', { class: 'ibtn', title: 'Прикрепить', onclick: (e) => { const r = clipB.getBoundingClientRect(); menu({ clientX: r.left, clientY: r.top - 8, above: true }, [['Фото', () => pick('photo', 'image/*'), '', 'image'], ['Файл', () => pick('file', ''), '', 'file'], ['Музыка', () => pick('music', 'audio/*'), '', 'music'], ['Опрос', () => openPollDialog(peer), '', 'poll'], ['Событие', () => openEventDialog(peer), '', 'calendar'], ['Контакт', () => openContactPicker(peer), '', 'user']]); } }, ico('clip'));
   const pick = (kind, accept) => { fileIn.dataset.kind = kind; fileIn.accept = accept; fileIn.click(); };
   const sinp = h('input', { class: 'inp', placeholder: 'Поиск в чате (или дата: вчера, 14.08)', spellcheck: false, oninput: () => runSearch(), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); stepHit(e.shiftKey ? 1 : -1); } else if (e.key === 'Escape') { e.stopPropagation(); toggleSearch(false); } } });
   const ssel = h('select', { class: 'inp', style: { width: '130px' }, onchange: () => { chatUi.filter = ssel.value; runSearch(); } }, FILTERS.map(([v, l]) => h('option', { value: v }, l)));
   const scount = h('span', { class: 'hint', style: { minWidth: '70px', textAlign: 'center' } });
   const sbar = h('div', { class: 'sbar', style: { display: 'none' } }, sinp, ssel, scount,
-    h('button', { class: 'ibtn', title: 'Раньше (Enter)', onclick: () => stepHit(-1) }, '▲'), h('button', { class: 'ibtn', title: 'Позже (Shift+Enter)', onclick: () => stepHit(1) }, '▼'), h('button', { class: 'ibtn', title: 'Закрыть (Esc)', onclick: () => toggleSearch(false) }, ico('x')));
+    h('button', { class: 'ibtn', title: 'Раньше (Enter)', onclick: () => stepHit(-1) }, ico('up')), h('button', { class: 'ibtn', title: 'Позже (Shift+Enter)', onclick: () => stepHit(1) }, ico('down')), h('button', { class: 'ibtn', title: 'Закрыть (Esc)', onclick: () => toggleSearch(false) }, ico('x')));
   const comp = h('div', { class: 'composer' }, clipB, ta, laterB, micB, sendB);
   sendB.addEventListener('contextmenu', (e) => { e.preventDefault(); sendLater(e); });
   const autosize = () => { ta.style.height = '40px'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
@@ -321,7 +324,7 @@ function renderChatPane() {
   const saveDraft = () => { const ch = c.state.chats[peer]; if (!ch || editing) return; const v = ta.value.trim() ? ta.value : ''; if ((ch.draft || '') === v) return; if (v) ch.draft = v; else delete ch.draft; c.changed(); };
   ta.addEventListener('input', () => { clearTimeout(draftT); draftT = setTimeout(saveDraft, 600); });
   ta.addEventListener('input', () => { autosize(); if (peer !== c.me && Date.now() - lastTyping > 3000 && ta.value) { lastTyping = Date.now(); c.sendTyping(peer); } });
-  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } else if (e.key === 'Escape' && reply) { reply = null; drawReply(); } });
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } else if (e.key === 'Escape' && (reply || editing)) { e.stopPropagation(); if (editing) { editing = null; ta.value = ''; autosize(); } reply = null; drawReply(); } });
   ta.addEventListener('paste', async (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); for (const x of f) await sendFileObj(x); } });
   el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('drag'); });
   el.addEventListener('dragleave', (e) => { if (e.target === el || !el.contains(e.relatedTarget)) el.classList.remove('drag'); });
@@ -331,12 +334,12 @@ function renderChatPane() {
   el.append(msgs, topStack, botStack, fileIn, h('div', { class: 'drop' }, 'Отпустите, чтобы отправить'));
   chatUi = { pinBar, sbar, sinp, ssel, scount, q: '', filter: 'all', hits: [], idx: -1, hdr, msgs, ta, replyBar, comp, micB, stick: true, els: new Map(), peer, sendB };
   if (window.ResizeObserver) { const fit = () => { el.style.setProperty('--top', topStack.offsetHeight + 12 + 'px'); el.style.setProperty('--bot', botStack.offsetHeight + 12 + 'px'); if (chatUi?.stick) msgs.scrollTop = msgs.scrollHeight; }; new ResizeObserver(fit).observe(topStack); new ResizeObserver(fit).observe(botStack); fit(); }
-  function drawReply() { clear(replyBar); if (editing) { replyBar.style.display = 'flex'; replyBar.append(h('div', null, '✎ Редактирование'), h('button', { class: 'ibtn', onclick: () => { editing = null; ta.value = ''; autosize(); drawReply(); } }, ico('x'))); ta.focus(); return; } if (!reply) { replyBar.style.display = 'none'; return; } replyBar.style.display = 'flex'; replyBar.append(h('div', null, 'Ответ: ' + reply), h('button', { class: 'ibtn', onclick: () => { reply = null; drawReply(); } }, ico('x'))); ta.focus(); }
+  function drawReply() { clear(replyBar); if (editing) { replyBar.style.display = 'flex'; replyBar.append(h('div', { class: 'rb-t' }, ico('edit'), h('span', null, 'Редактирование')), h('button', { class: 'ibtn', title: 'Отменить редактирование (Esc)', onclick: () => { editing = null; ta.value = ''; autosize(); drawReply(); } }, ico('x'))); ta.focus(); return; } if (!reply) { replyBar.style.display = 'none'; return; } replyBar.style.display = 'flex'; replyBar.append(h('div', null, 'Ответ: ' + reply), h('button', { class: 'ibtn', title: 'Отменить ответ (Esc)', onclick: () => { reply = null; drawReply(); } }, ico('x'))); ta.focus(); }
   chatUi.drawReply = drawReply;
   function sendLater(e) {
     const t = ta.value.trim(); if (!t || editing) { toast('Сначала напишите сообщение'); return; }
     const r = (e.currentTarget || sendB).getBoundingClientRect();
-    menu({ clientX: r.left - 120, clientY: r.top - 150 }, whenItems('Отправить позже', sendOpts(), (when) => {
+    menu({ clientX: r.left - 120, clientY: r.top - 8, above: true }, whenItems('Отправить позже', sendOpts(), (when) => {
       scheduleSend(peer, ta.value.trim(), when); if (c.state.chats[peer]) delete c.state.chats[peer].draft; ta.value = ''; autosize(); reply = null; drawReply(); updateHeader();
     }));
   }
@@ -366,7 +369,7 @@ function updateHeader() {
   clear(chatUi.hdr).append(...[avatar(peer, c.nameOf(peer), 40, online && !self && !group), h('div', { class: 'grow t', onclick: () => info(peer) }, h('b', null, c.nameOf(peer)), h('small', { class: typing || (online && !group) ? 'on' : '' }, sub)),
     !self && !group && h('button', { class: 'ibtn', title: 'Аудиозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, false) }, ico('phone')),
     !self && !group && h('button', { class: 'ibtn', title: 'Видеозвонок', disabled: ctx.calls.busy, onclick: () => ctx.calls.startCall(peer, true) }, ico('video')),
-    countFor(peer) > 0 && h('button', { class: 'ibtn', title: 'Отложенные и напоминания', onclick: () => openLaterList(peer) }, '⏰ ' + countFor(peer)),
+    countFor(peer) > 0 && h('button', { class: 'ibtn wide', title: 'Отложенные и напоминания', onclick: () => openLaterList(peer) }, ico('clock'), h('span', null, String(countFor(peer)))),
     h('button', { class: 'ibtn', title: 'Информация', onclick: () => info(peer) }, ico('info'))].filter(Boolean));
 }
 
@@ -497,7 +500,7 @@ function attEl(m) {
       return h('div', { class: 'poll' }, h('b', null, '📅 ' + o.t), h('div', { style: { color: 'var(--accent)', margin: '2px 0' } }, fmtWhen(o.at)), o.p && h('div', { class: 'hint' }, '📍 ' + o.p),
         h('div', { class: 'folders', style: { padding: '6px 0 2px' } }, btn('yes', 'Приду'), btn('maybe', 'Возможно'), btn('no', 'Не смогу')),
         yes.length > 0 && h('div', { class: 'hint' }, 'Придут: ' + yes.join(', ')), maybe.length > 0 && h('div', { class: 'hint' }, 'Возможно: ' + maybe.join(', ')),
-        o.at > Date.now() + 36e5 && h('button', { class: 'btn', style: { marginTop: '6px' }, onclick: () => addReminder(chatUi.peer, m.id, 'Через час: ' + o.t, o.at - 36e5) }, '⏰ Напомнить за час'));
+        o.at > Date.now() + 36e5 && h('button', { class: 'btn ic-l', style: { marginTop: '6px' }, onclick: () => addReminder(chatUi.peer, m.id, 'Через час: ' + o.t, o.at - 36e5) }, ico('clock'), 'Напомнить за час'));
     }
     default: return h('div', null, 'Вложение');
   }

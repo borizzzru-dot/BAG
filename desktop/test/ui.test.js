@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 const { launch } = createRequire(import.meta.url)('./smoke.cjs');
+const { audit } = createRequire(import.meta.url)('./layout-audit.cjs');
 
 const PORT = 19000 + Math.floor(Math.random() * 500);
 let srv; const apps = [];
@@ -464,4 +465,111 @@ test('QR-код обновляется, когда истёк; старый бо
   await sleep(400);
   assert.equal((await ph.qrPeek(parseQrLogin(p3).code)).found, false);
   ph.stop();
+});
+
+// ——— Вёрстка: защита от регрессий (тот же аудит, что и при ручном обходе экранов) ———
+const LAYOUT_SIZES = [[780, 520], [1120, 740], [1920, 1080]];
+// Приводит экран в нужное состояние при каждом размере окна и собирает все находки аудита (кроме справочных «disabled»)
+async function layoutProblems(a, name, arrange, cleanup, sizes = LAYOUT_SIZES) {
+  const bad = [];
+  for (const [w, h] of sizes) {
+    await a.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+    await sleep(250);
+    if (arrange) { await arrange(); await sleep(300); }
+    const res = await audit(a);
+    assert.ok(res.count > 0, name + ': на экране не нашлось ни одной кнопки');
+    for (const f of res.findings) if (f.kind !== 'disabled') bad.push(`${name} ${w}×${h}: ${f.kind} — ${f.msg} [${f.path}${f.title ? ' «' + f.title + '»' : ''}${f.text ? ' «' + f.text + '»' : ''}]`);
+    if (cleanup) await cleanup();
+  }
+  await a.cdp('Emulation.clearDeviceMetricsOverride');
+  return bad;
+}
+const closeLayers = async (a) => { await a.ev(`document.querySelectorAll('.menu,.cm,.moremenu').forEach((e) => e.remove()); document.querySelectorAll('.ov').forEach((e) => e.remove());`); await sleep(150); };
+
+test('вёрстка: экран входа помещается в окно (с прокруткой), кнопки и вкладки не обрезаны на всех размерах', async () => {
+  const a = await freshApp(91);
+  await a.until(`!!document.querySelector('.onb')`);
+  await a.ev(`document.querySelector('.onb input').value='ws://127.0.0.1:${PORT}'`);
+  const bad = [];
+  for (const tab of ['Регистрация', 'Вход по QR', 'По коду']) {
+    bad.push(...await layoutProblems(a, 'вход «' + tab + '»', async () => { await a.ev(`[...document.querySelectorAll('.onb .tabs button')].find(b=>b.textContent===${JSON.stringify(tab)}).click()`); await sleep(500); }));
+  }
+  // в самом низком окне карточку входа можно целиком показать прокруткой: верх не «уходит» за край, низ достижим
+  await a.cdp('Emulation.setDeviceMetricsOverride', { width: 780, height: 520, deviceScaleFactor: 1, mobile: false });
+  for (const tab of ['Регистрация', 'Вход по QR', 'По коду']) {
+    await a.ev(`[...document.querySelectorAll('.onb .tabs button')].find(b=>b.textContent===${JSON.stringify(tab)}).click()`); await sleep(500);
+    const top = await a.ev(`(()=>{const o=document.querySelector('.onb');o.scrollTop=0;return Math.round(document.querySelector('.onb .card').getBoundingClientRect().top)})()`);
+    const bottom = await a.ev(`(()=>{const o=document.querySelector('.onb');o.scrollTop=o.scrollHeight;return Math.round(document.querySelector('.onb .card').getBoundingClientRect().bottom)})()`);
+    const scrollable = await a.ev(`(()=>{const o=document.querySelector('.onb');return o.scrollHeight <= o.clientHeight + 1 || ['auto','scroll'].includes(getComputedStyle(o).overflowY)})()`);
+    assert.ok(scrollable, `вкладка «${tab}»: карточка входа выше окна, но пользователь не может её прокрутить (overflow не auto)`);
+    assert.ok(top >= 0, `вкладка «${tab}»: верх карточки входа обрезан окном (${top}px)`);
+    assert.ok(bottom <= 520, `вкладка «${tab}»: низ карточки входа недостижим даже после прокрутки (${bottom}px)`);
+  }
+  await a.cdp('Emulation.clearDeviceMetricsOverride');
+  assert.deepEqual(bad, [], '\n' + bad.join('\n'));
+});
+
+test('вёрстка: чат, меню, поиск, настройки, групповые окна — значки по центру, ничего не обрезано и не «мёртвое»', async () => {
+  const a = await newApp(92, 'Алиса', 'lay_alice'), b = await newApp(93, 'Боб', 'lay_bob'), v = await newApp(94, 'Вера', 'lay_vera');
+  const say = async (x, t) => { await x.ev(`(()=>{const e=document.querySelector('.composer textarea');e.value=${JSON.stringify(t)};e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()`); await sleep(250); };
+  const open = async (x, id) => { await x.ev(`(()=>{const s=document.querySelector('.search input');s.value=${JSON.stringify(id)};s.dispatchEvent(new Event('input'));})()`); await x.until(`!!document.querySelector('.chat-i')`); await x.ev(`document.querySelector('.chat-i').click()`); await x.until(`!!document.querySelector('.composer textarea')`); await x.ev(`(()=>{const s=document.querySelector('.search input');s.value='';s.dispatchEvent(new Event('input'));})()`); };
+  await open(a, 'lay_vera'); await open(a, 'lay_bob'); await a.until(`document.querySelector('.chat-h b')?.textContent==='Боб'`);
+  await say(a, 'Привет!'); await say(a, 'Длинное сообщение для проверки переноса: ' + 'слово '.repeat(40));
+  await say(a, 'ссылка https://example.com/очень/длинная/ссылка/которая/не/помещается/в/строку/сообщения?x=1&y=2'); await say(a, 'Нечто'.repeat(30));
+  await b.until(`[...document.querySelectorAll('.chat-i .prev')].length>0`);
+  const bad = [];
+  bad.push(...await layoutProblems(a, 'пустой список и чат', null));
+  bad.push(...await layoutProblems(a, 'меню «Прикрепить»', () => rclick(a, '.composer .ibtn[title="Прикрепить"]'), () => closeLayers(a)));
+  bad.push(...await layoutProblems(a, 'меню сообщения', async () => { await a.ev(`(()=>{const e=document.querySelector('.msg.me');const r=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2}))})()`); }, () => closeLayers(a)));
+  bad.push(...await layoutProblems(a, 'поиск по чату', async () => { await a.ev(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true}))`); }, async () => { await a.ev(`document.querySelector('.sbar [title="Закрыть (Esc)"]')?.click()`); }));
+  // Esc при ответе отменяет только ответ, чат остаётся открытым
+  await a.ev(`(()=>{const e=document.querySelector('.msg:not(.me)')||document.querySelector('.msg');const r=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left+10,clientY:r.top+10}))})()`);
+  await a.ev(`[...document.querySelectorAll('.menu button')].find(x=>x.textContent.includes('Ответить'))?.click()`); await sleep(250);
+  bad.push(...await layoutProblems(a, 'панель ответа', null));
+  await a.ev(`document.querySelector('.composer textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); await sleep(250);
+  assert.ok(await a.ev(`!!document.querySelector('.composer textarea')`), 'Esc при отмене ответа закрыл весь чат');
+  assert.equal(await a.ev(`document.querySelector('.reply-bar').style.display`), 'none', 'Esc не убрал панель ответа');
+  // настройки: все вкладки
+  await rclick(a, '.side-h .ibtn[title="Настройки"]'); await a.until(`!!document.querySelector('.ov nav button')`);
+  const tabs = await a.ev(`[...document.querySelectorAll('.ov nav button')].map(b=>b.textContent)`);
+  const heights = new Set();
+  for (let i = 0; i < tabs.length; i++) {
+    bad.push(...await layoutProblems(a, 'настройки «' + tabs[i] + '»', async () => { await a.ev(`document.querySelectorAll('.ov nav button')[${i}].click()`); await sleep(300); }, null, LAYOUT_SIZES.slice(0, 2)));
+  }
+  // высота окна настроек не зависит от вкладки
+  await a.cdp('Emulation.setDeviceMetricsOverride', { width: 1120, height: 740, deviceScaleFactor: 1, mobile: false });
+  for (let i = 0; i < tabs.length; i++) { await a.ev(`document.querySelectorAll('.ov nav button')[${i}].click()`); await sleep(150); heights.add(await a.ev(`Math.round(document.querySelector('.ov .dlg').getBoundingClientRect().height)`)); }
+  await a.cdp('Emulation.clearDeviceMetricsOverride');
+  assert.equal(heights.size, 1, 'высота окна настроек «прыгает» между вкладками: ' + [...heights].join(', '));
+  await closeLayers(a);
+  // группа
+  bad.push(...await layoutProblems(a, 'окно «Новая группа»', async () => { await rclick(a, '.side-h .ibtn[title="Создать группу"]'); await sleep(300); }, () => closeLayers(a)));
+  bad.push(...await layoutProblems(a, 'окно «Групповой звонок»', async () => { await rclick(a, '.side-h .ibtn[title="Групповой звонок"]'); await sleep(300); }, () => closeLayers(a)));
+  assert.deepEqual(bad, [], '\n' + bad.join('\n'));
+  void v;
+});
+
+test('вёрстка: входящий звонок, панель звонка, меню «Ещё» и чат во время звонка', async () => {
+  const a = await newApp(95, 'Алиса', 'lay2_alice'), b = await newApp(96, 'Боб', 'lay2_bob');
+  await a.ev(`(()=>{const s=document.querySelector('.search input');s.value='lay2_bob';s.dispatchEvent(new Event('input'));})()`);
+  await a.until(`!!document.querySelector('.chat-i')`); await a.ev(`document.querySelector('.chat-i').click()`); await a.until(`!!document.querySelector('.composer textarea')`);
+  await a.ev(`document.querySelector('.chat-h .ibtn[title="Видеозвонок"]').click()`);
+  await b.until(`!!document.querySelector('.incoming')`, 15000);
+  const bad = [];
+  bad.push(...await layoutProblems(b, 'карточка входящего звонка', null));
+  // аватар и имя прижаты к левому краю карточки, а не к правому
+  const left = await b.ev(`(()=>{const c=document.querySelector('.incoming').getBoundingClientRect();const av=document.querySelector('.incoming .row .avatar, .incoming .row img, .incoming .row > *').getBoundingClientRect();return av.left-c.left})()`);
+  assert.ok(left < 40, 'аватар во входящем звонке смещён вправо: ' + left + 'px от края карточки');
+  await b.ev(`[...document.querySelectorAll('.incoming .btn')].find(x=>x.textContent.startsWith('Ответить')).click()`);
+  for (const x of [a, b]) await x.until(`!!document.querySelector('.call') && /\\d\\d:\\d\\d/.test(document.querySelector('.call .top span')?.textContent||'')`, 30000);
+  await sleep(1200);
+  bad.push(...await layoutProblems(a, 'панель звонка', null));
+  bad.push(...await layoutProblems(a, 'меню «Ещё» в звонке', async () => { await a.ev(`document.querySelector('.call .cbtn[title="Ещё"]').click()`); }, async () => { await a.ev(`document.querySelector('.moremenu')&&document.querySelector('.call .cbtn[title="Ещё"]').click()`); await sleep(150); }));
+  bad.push(...await layoutProblems(a, 'контекстное меню видео', async () => { await a.ev(`document.querySelector('.call video.remote').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:300,clientY:300}))`); }, async () => { await a.ev(`document.querySelector('.cm')?.remove()`); }));
+  bad.push(...await layoutProblems(a, 'чат во время звонка', async () => { await a.ev(`document.querySelector('.call .cbtn[title="Чат"]').click()`); await sleep(500); }, async () => { await a.ev(`document.querySelector('.app.callchat')&&document.querySelector('.call .cbtn[title="Чат"]').click()`); await sleep(300); }, LAYOUT_SIZES.slice(0, 2)));
+  // значок «Завершить» — это одна цельная трубка с поворотом, а не набор случайных линий
+  assert.equal(await a.ev(`document.querySelectorAll('.call .cbtn.hang svg path').length`), 1);
+  await a.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
+  await a.until(`!document.querySelector('.call')`);
+  assert.deepEqual(bad, [], '\n' + bad.join('\n'));
 });

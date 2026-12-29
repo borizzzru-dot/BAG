@@ -112,7 +112,7 @@ const setPref = (k, v) => { ctx.prefs[k] = v; savePrefs(); window.dispatchEvent(
 const setFx = (k, v) => { ctx.prefs.vfx = { ...(ctx.prefs.vfx || {}), [k]: v }; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); };
 
 // ---------- контекстное меню (правая кнопка) ----------
-const MENU_CSS = `.cm{position:fixed;z-index:2147483000;min-width:250px;max-width:320px;padding:6px;border-radius:14px;background:rgba(18,22,32,.96);color:#fff;border:1px solid rgba(255,255,255,.22);box-shadow:0 14px 40px rgba(0,0,0,.55);font:13px/1.35 "Segoe UI",system-ui,sans-serif;user-select:none}
+const MENU_CSS = `.cm{position:fixed;z-index:2147483000;min-width:250px;max-width:320px;overflow-y:auto;padding:6px;border-radius:14px;background:rgba(18,22,32,.96);color:#fff;border:1px solid rgba(255,255,255,.22);box-shadow:0 14px 40px rgba(0,0,0,.55);font:13px/1.35 "Segoe UI",system-ui,sans-serif;user-select:none}
 .cm .h{padding:6px 10px 4px;font-size:11px;letter-spacing:.5px;text-transform:uppercase;opacity:.6}
 .cm button{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:7px 10px;border:0;border-radius:9px;background:none;color:#fff;font:inherit;cursor:pointer}
 .cm button:hover{background:rgba(255,255,255,.14)}
@@ -143,8 +143,10 @@ function cmenu(doc, x, y, items) {
     m.append(b);
   }
   doc.body.append(m);
-  const W = doc.defaultView.innerWidth, H = doc.defaultView.innerHeight, r = m.getBoundingClientRect();
-  m.style.left = Math.max(4, Math.min(x, W - r.width - 4)) + 'px'; m.style.top = Math.max(4, Math.min(y, H - r.height - 4)) + 'px';
+  const W = doc.defaultView.innerWidth, H = doc.defaultView.innerHeight;
+  m.style.maxHeight = (H - 8) + 'px';
+  const mw = m.offsetWidth, mh = m.offsetHeight;
+  m.style.left = Math.max(4, Math.min(x, W - mw - 4)) + 'px'; m.style.top = Math.max(4, Math.min(y, H - mh - 4)) + 'px';
   openMenu = m;
   // нажатие внутри меню (например, ползунок) его не закрывает и не расходует обработчик; устаревший обработчик чужое меню не трогает
   const off = (e) => { if (openMenu !== m) { doc.removeEventListener('mousedown', off, true); return; } if (!m.contains(e.target)) { closeMenu(); doc.removeEventListener('mousedown', off, true); } };
@@ -304,7 +306,7 @@ function render(s) {
       h('b', null, 'Нет в ваших контактах'), h('div', { class: 'hint sel' }, 'ID: @' + s.peer),
       h('div', { class: 'hint' }, hist.length ? `Раньше: сообщений ${hist.length}, первое — ${fmtWhen(hist[0].time)}` : 'Раньше не писал(а) вам'),
       h('button', { class: 'btn', onclick: () => { c.ensureContact(s.peer, s.peer); c.state.chats[s.peer] ||= { unread: 0, lastTime: 0 }; c.changed(); c.lookup?.(s.peer); toast('Добавлен в контакты'); render(ctx.calls.s); } }, 'Добавить в контакты'));
-    incoming = h('div', { class: 'incoming' }, h('div', { class: 'row' }, avatar(s.peer, c.nameOf(s.peer), 48), h('div', null, h('b', null, c.nameOf(s.peer)), h('div', { class: 'hint' }, s.video ? 'Входящий видеозвонок…' : 'Входящий звонок…'))), stranger,
+    incoming = h('div', { class: 'incoming' }, h('div', { class: 'row inc-h' }, avatar(s.peer, c.nameOf(s.peer), 48), h('div', null, h('b', null, c.nameOf(s.peer)), h('div', { class: 'hint' }, s.video ? 'Входящий видеозвонок…' : 'Входящий звонок…'))), stranger,
       h('div', { class: 'row' }, h('button', { class: 'btn danger', onclick: () => ctx.calls.decline() }, 'Отклонить'), h('button', { class: 'btn primary', onclick: () => { ctx.calls.accept(); ctx.native.show(); } }, s.video ? 'Ответить (видео)' : 'Ответить')));
     document.body.append(incoming); return;
   }
@@ -326,20 +328,20 @@ function build(s) {
   els.shareBadge = h('div', { class: 'share-badge' }, '● Вы показываете экран');
   els.mic = ctlBtn('mic', 'Микрофон', () => calls.toggleMic());
   els.cam = ctlBtn('video', 'Камера', () => calls.toggleCam().catch(() => toast('Камера недоступна')));
-  els.chatB = h('button', { class: 'cbtn chatb', title: 'Чат', onclick: toggleChat }, '💬');
+  els.chatB = h('button', { class: 'cbtn chatb', title: 'Чат', onclick: toggleChat }, ico('chat'));
   els.more = ctlBtn('gear', 'Ещё', toggleMore, 'more');
   // остальные действия — в меню шестерёнки слева от кнопок
-  const mi = (key, icon, label, fn) => { const b = h('button', { class: 'mi', title: label, onclick: () => { closeMore(); fn(); } }, h('span', { class: 'ic' }, icon), h('span', { class: 'lb' }, label)); els[key] = b; return b; };
+  const mi = (key, icon, label, fn) => { const b = h('button', { class: 'mi', title: label, onclick: () => { closeMore(); fn(); } }, h('span', { class: 'ic' }, ico(icon)), h('span', { class: 'lb' }, label)); els[key] = b; return b; };
   els.menuItems = [
-    mi('share', '🖥', 'Показать экран', onShare),
-    mi('vol', '🔊', 'Громкость и звук', () => { const r = els.more.getBoundingClientRect(); cmenu(document, r.left, Math.max(8, r.top - 190), volItems()); }),
-    mi('rec', '⏺', 'Записать звонок', toggleRec),
-    mi('snap', '📷', 'Снимок экрана звонка', snapshot),
-    mi('stat', '📶', 'Качество связи', toggleStats),
-    mi('full', '⛶', 'Во весь экран', () => { if (document.fullscreenElement) document.exitFullscreen(); else overlay.requestFullscreen().catch(() => {}); }),
-    mi('viewB', '🎥', 'Вид камер и окон', toggleViewPanel),
-    mi('settings', '🎙', 'Устройства (микрофон, динамики, камера)', togglePop),
-    mi('imgB', '🎨', 'Изображение: яркость, контраст, масштаб', () => { const r = els.more.getBoundingClientRect(); cmenu(document, r.left, Math.max(8, r.top - 330), [...imageItems(), { sep: true }, { head: 'Масштаб' }, ...fitItems()]); }),
+    mi('share', 'screen', 'Показать экран', onShare),
+    mi('vol', 'volume', 'Громкость и звук', () => { const r = els.more.getBoundingClientRect(); cmenu(document, r.left, Math.max(8, r.top - 190), volItems()); }),
+    mi('rec', 'record', 'Записать звонок', toggleRec),
+    mi('snap', 'camera', 'Снимок экрана звонка', snapshot),
+    mi('stat', 'signal', 'Качество связи', toggleStats),
+    mi('full', 'full', 'Во весь экран', () => { if (document.fullscreenElement) document.exitFullscreen(); else overlay.requestFullscreen().catch(() => {}); }),
+    mi('viewB', 'layout', 'Вид камер и окон', toggleViewPanel),
+    mi('settings', 'sliders', 'Устройства (микрофон, динамики, камера)', togglePop),
+    mi('imgB', 'sun', 'Изображение: яркость, контраст, масштаб', () => { const r = els.more.getBoundingClientRect(); cmenu(document, r.left, Math.max(8, r.top - 330), [...imageItems(), { sep: true }, { head: 'Масштаб' }, ...fitItems()]); }),
   ];
   els.ptt = h('div', { class: 'pttbadge', style: { display: 'none' } }, 'Удерживайте пробел, чтобы говорить');
   const hang = ctlBtn('hang', 'Завершить', () => calls.hangUp(), 'hang');
@@ -385,7 +387,9 @@ function toggleMore() {
   const r = els.more.getBoundingClientRect();
   moreBox = h('div', { class: 'moremenu' }, els.menuItems);
   overlay.append(moreBox);
-  moreBox.style.left = Math.max(8, r.left) + 'px';
+  // меню растёт вверх от кнопки; в низком окне ограничиваем высоту и прокручиваем, по ширине держим внутри окна
+  moreBox.style.maxHeight = Math.max(120, r.top - 18) + 'px';
+  moreBox.style.left = Math.max(8, Math.min(r.left, innerWidth - moreBox.offsetWidth - 8)) + 'px';
   moreBox.style.bottom = (innerHeight - r.top + 10) + 'px';
   const off = (e) => { if (!moreBox || moreBox.contains(e.target) || els.more.contains(e.target)) return; closeMore(); document.removeEventListener('mousedown', off, true); };
   setTimeout(() => document.addEventListener('mousedown', off, true), 0);
