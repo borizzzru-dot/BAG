@@ -1,0 +1,19 @@
+.rich-form,.rich-poll,.rich-location{display:flex;flex-direction:column;gap:8px;min-width:0}
+.rich-form .inp{width:100%;box-sizing:border-box;min-width:0}
+.rich-check{display:flex;gap:10px;align-items:center;min-height:34px;cursor:pointer}
+.rich-check input{width:18px;height:18px;accent-color:var(--accent)}
+.rich-option{margin-bottom:8px;padding:8px;border:1px solid var(--line,rgba(128,128,128,.25));border-radius:12px}
+.rich-photo-slot{display:flex;flex-direction:column;gap:5px;align-items:flex-start;margin:4px 0}
+.rich-poll-photo{display:block;max-width:100%;max-height:160px;object-fit:contain;border-radius:8px}
+.rich-actions,.rich-selection{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.rich-opt{display:flex;text-align:left;width:100%;margin:4px 0;color:inherit;font:inherit;cursor:pointer;border:0}
+.rich-opt[disabled]{cursor:default}
+.rich-correct{color:var(--accent)}
+.rich-selection{padding:6px 10px;border-radius:16px;background:var(--panel,var(--bg));border:1px solid var(--line,rgba(128,128,128,.25))}
+.rich-selection .btn{min-width:0;font-size:12px;padding:5px 8px}
+.msg.rich-select-mode{cursor:pointer}
+.msg.rich-selected{outline:2px solid var(--accent);outline-offset:1px}
+.rich-map{display:block;max-width:100%;height:auto;border-radius:12px}
+.rich-map-box{max-width:320px;overflow:hidden}
+.rich-map-box img{max-width:100%;height:auto}
+.rich-location .btn{white-space:normal;font-size:13px}

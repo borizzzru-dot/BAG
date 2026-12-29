@@ -1,10 +1,13 @@
 // Клиент протокола BAG (тот же, что в Android: BagRepository + Signaling).
 // Никакого UI и хранилища внутри: состояние — обычный объект, сохранение — через onChange.
 import * as C from './crypto.js';
+import { readPoll, changePoll, applyLegacy, applyBallot, applyProposal, ballot, pollConfig, closed, getOptions, isExtended } from './polls.js';
+import { SocialState } from './social.js';
 import { LEGACY_BAG_SERVER, serverCandidates, validRoutingBody, callEnvelope, scopedDevice } from './call-policy.js';
 
 export const isGroupId = (id) => typeof id === 'string' && id.startsWith('g-');
-export const FILE_LIMIT = 3 * 1024 * 1024; // кадр сервера 6 МБ, base64 + шифрование добавляют ~40%
+import * as F from './attachment-wire.js';
+export const FILE_LIMIT = F.MAX_FILE;
 
 export function normalizeServerUrl(s) {
   let u = String(s || '').trim();
@@ -154,15 +157,18 @@ export function qrLogin({ url, device = 'Windows', WS = globalThis.WebSocket, on
 }
 
 export class BagClient extends Emitter {
-  constructor({ state, WS = globalThis.WebSocket, device = 'Windows', onChange = () => {} }) {
+  constructor({ state, WS = globalThis.WebSocket, device = 'Windows', onChange = () => {}, persistState = null, attachmentIO = null }) {
     super();
     this.state = state; this.WS = WS; this.device = device; this.onChange = onChange;
+    this.persistState=persistState; this.attachmentIO=attachmentIO; this.durable=false; this.deferred=false; this.chunked=false; this.frameLimit=6*1024*1024;
     this.conn = 'offline'; // offline | connecting | online
     this.online = new Set(); this.typing = new Map(); this.devices = [];
     this.turn = null; this.myDeviceId = ''; this.stranger = new Map(); this.lookups = new Map();
+    this.social = new SocialState(this);
     this.#stopped = true; this.#backoff = 1000;
   }
   #ws = null; #stopped; #backoff; #timers = {}; #lastRx = 0; #linkWaiter = null; #saveT = null; #asks = new Set();
+  #incoming=Promise.resolve(); #pendingIn=0; #sending=new Set(); #lastSent=new Map(); #downloads=new Set(); #saveChain=Promise.resolve();
   #endpoint = 0; #endpointBase = ''; #callOut = Promise.resolve(); #callIn = Promise.resolve(); #outCount=0; #inCount=0;
 
   get me() { return this.state.profile?.id; }
@@ -175,6 +181,29 @@ export class BagClient extends Emitter {
   }
   flush() { clearTimeout(this.#saveT); try { this.onChange(this.state); } catch (e) { console.error(e); } }
 
+  async #persist() {
+    if (!this.persistState) return true; // legacy clients/test fixtures only
+    const task=this.#saveChain.then(async()=>{try{return await this.persistState(this.state)===true;}catch{return false;}});
+    this.#saveChain=task.catch(()=>false);
+    return task;
+  }
+  async #receiveDurable(m, handler) {
+    const ws=this.#ws;
+    if(this.#pendingIn>=16){this.reconnect();return;}
+    this.#pendingIn++;
+    this.#incoming=this.#incoming.then(async()=>{
+      if(ws!==this.#ws) return;
+      const stamp=F.validId(m.deliveryId)?[m.deliveryId,m.type,m.from,m.id].join(':'):null;
+      const seen=this.state.deliverySeen||(this.state.deliverySeen=[]);
+      const valid=stamp&&seen.includes(stamp)?true:await handler(m);
+      if(!valid) return;
+      if(stamp&&!seen.includes(stamp)){seen.push(stamp);if(seen.length>4096)seen.splice(0,seen.length-4096);}
+      if(!await this.#persist()) {this.emit('storage-error','incoming');this.reconnect();return;}
+      if(ws!==this.#ws)return;
+      if(m.type==='msg'&&this.state.settings.sendReceipts&&F.validAccount(m.from)&&F.validId(m.id)&&!this.send({type:'ack',to:m.from,id:m.id}))return;
+      if(this.durable&&F.validId(m.deliveryId))this.send({type:'delivery-ack',deliveryId:m.deliveryId});
+    }).catch(()=>{this.emit('storage-error','incoming');}).finally(()=>this.#pendingIn--);
+  }
   // ---------- соединение ----------
   start() {
     if (!this.#stopped) return;
@@ -184,10 +213,10 @@ export class BagClient extends Emitter {
     this.#stopped = true;
     for (const k of Object.keys(this.#timers)) clearTimeout(this.#timers[k]);
     try { this.#ws?.close(); } catch {}
-    this.#ws = null; this.#setConn('offline');
+    this.#ws = null; this.#lastSent.clear(); for(const w of [...this.#asks])w.res(null); this.#setConn('offline');
   }
   reconnect() { try { this.#ws?.close(); } catch {} }
-  #setConn(c) { if (this.conn !== c) { this.conn = c; this.emit('conn', c); } }
+  #setConn(c) { if (this.conn !== c) { this.conn = c; if (c !== 'online') this.social.reset(); this.emit('conn', c); } }
 
   #open() {
     if (this.#stopped) return;
@@ -206,7 +235,7 @@ export class BagClient extends Emitter {
     ws.onopen = () => {
       if (this.#ws!==ws) return;
       this.#lastRx = Date.now();
-      ws.send(JSON.stringify({ type: 'hello', id: p.id, name: p.name, token: p.token, device: this.device, pub: p.pub, hidden: !!this.state.settings.hideOnline }));
+      ws.send(JSON.stringify({ type: 'hello', id: p.id, name: p.name, token: p.token, device: this.device, pub: p.pub, hidden: !!this.state.settings.hideOnline, durableAck:!!this.persistState, deferredFiles:!!this.persistState&&!!this.attachmentIO, chunkedFiles:!!this.persistState&&!!this.attachmentIO, rxFrameBytes: 12*1024*1024, storyViews: this.state.settings.storyViews !== false }));
     };
     ws.onmessage = (ev) => {
       if (this.#ws!==ws) return;
@@ -218,7 +247,7 @@ export class BagClient extends Emitter {
     ws.onerror = () => {};
     ws.onclose = (ev) => {
       if (this.#ws !== ws) return;
-      this.#ws = null; clearInterval(this.#timers.hb); clearTimeout(this.#timers.handshake); this.online.clear();
+      this.#ws = null; clearInterval(this.#timers.hb); clearInterval(this.#timers.delivery); clearTimeout(this.#timers.handshake); this.online.clear(); this.#lastSent.clear(); this.durable=this.deferred=this.chunked=false; for(const w of [...this.#asks])w.res(null);
       this.#setConn('offline');
       const code = ev?.code;
       if (code === 4001) { this.#stopped = true; this.emit('revoked'); return; }
@@ -245,6 +274,7 @@ export class BagClient extends Emitter {
   send(o) {
     const ws = this.#ws;
     if (!ws || ws.readyState !== 1 || this.conn !== 'online') return false;
+    if((ws.bufferedAmount||0)>12*1024*1024)return false;
     try { ws.send(JSON.stringify(o)); return true; } catch { return false; }
   }
   #sendRaw(o) { const ws = this.#ws; if (!ws || ws.readyState !== 1) return false; try { ws.send(JSON.stringify(o)); return true; } catch { return false; } }
@@ -288,11 +318,15 @@ export class BagClient extends Emitter {
 
   // ---------- события сервера ----------
   async #handle(m) {
+    if (this.social.handle(m)) return;
     for (const w of [...this.#asks]) if (w.pred(m)) { w.res(m); return; }   // ответы на разовые запросы (вход по QR)
     switch (m.type) {
       case 'hello-ok':
         this.turn = m.turn || null; this.myDeviceId = scopedDevice(m.dev); this.#backoff = 1000;
-        this.#setConn('online'); this.#heartbeat();
+        this.durable=!!this.persistState&&m.durableAck===true; this.deferred=this.durable&&!!this.attachmentIO&&m.deferredFiles===true; this.chunked=this.deferred&&m.chunkedFiles===true&&m.maxAttachmentBytes>=F.MAX_FILE;
+        this.frameLimit=Number.isSafeInteger(m.maxFrameBytes)?Math.min(12*1024*1024,m.maxFrameBytes):6*1024*1024;
+        clearInterval(this.#timers.delivery); this.#timers.delivery=setInterval(()=>this.#resendPending(),10000);
+        this.social.onHello(m); this.#setConn('online'); this.#heartbeat();
         this.send({ type: 'devices' });
         this.subscribeAll();
         this.#resendPending();
@@ -311,6 +345,8 @@ export class BagClient extends Emitter {
         const l = this.lookups.get(m.id); this.lookups.delete(m.id);
         l?.res({ id: m.id, found: !!m.found, name: m.name || null, online: !!m.online, pub: m.pub || null });
         if (m.online) this.online.add(m.id);
+        const contact = this.state.contacts.find(x => x.id === m.id);
+        if (contact && m.found && m.name && contact.name !== m.name) { contact.name = String(m.name).slice(0, 40); this.changed(); }
         break;
       }
       case 'pubkey': this.learnPub(m.id, m.pub); break;
@@ -320,15 +356,16 @@ export class BagClient extends Emitter {
       case 'devices-changed': this.send({ type: 'devices' }); break;
       case 'revoked': this.#stopped = true; this.emit('revoked'); break;
       case 'avatar': this.emit('avatar', m.id, m.data); break;
-      case 'msg': await this.#onMsg(m); break;
-      case 'vote': await this.#onVote(m); break;
-      case 'sync': await this.#onSync(m); break;
-      case 'ack': this.#setStatus(this.#chatOfMsg(m.id, m.from), m.id, 'delivered'); break;
+      case 'msg': this.#receiveDurable(m,x=>this.#onMsg(x)); break;
+      case 'vote': this.#receiveDurable(m,x=>this.#onVote(x)); break;
+      case 'sync': this.#receiveDurable(m,x=>this.#onSync(x)); break;
+      case 'accepted': case 'queued': if(this.durable)this.#accepted(m); break;
+      case 'ack': this.#receiveDurable(m,x=>{this.#receipt(x); return F.validAccount(x.from)&&F.validId(x.id);}); break;
       case 'typing': {
         this.#typingOn(m.from, null, 5000); break;
       }
       case 'undelivered':
-        if (m.kind === 'msg') { const ch = this.#chatOfMsg(m.id, m.to); if (!isGroupId(ch)) this.#setStatus(ch, m.id, 'failed'); }  // в группе недоставка одному участнику — не провал всей отправки
+        if (['msg','sync','vote'].includes(m.kind)) this.#rejected(m);
         else if (String(m.kind || '').startsWith('call') || m.kind === 'ice') this.emit('call-undelivered', m);
         break;
       case 'call-offer': case 'call-sdp': case 'call-answer': case 'ice': case 'call-end': case 'call-reject': case 'call-taken':
@@ -341,8 +378,9 @@ export class BagClient extends Emitter {
   }
 
   subscribeAll() {
-    const ids = this.state.contacts.map((c) => c.id);
-    if (ids.length) this.send({ type: 'subscribe', ids });
+    const ids = [...new Set([this.me, ...this.state.contacts.map(c => c.id)])].filter(Boolean).slice(0,1000);
+    this.send({ type: 'subscribe', ids, replace: true });
+    this.social.contactsChanged();
   }
 
   // ---------- контакты и чаты ----------
@@ -394,28 +432,31 @@ export class BagClient extends Emitter {
 
   async #onMsg(m) {
     const me = this.me; if (!me) return;
-    const from = String(m.from).toLowerCase(), id = m.id;
+    const from = String(m.from).toLowerCase(), id = m.id; if(!F.validAccount(from)||!F.validId(id))return false;
     const key = await this.ensureKey(from); if (!key) return;
     const plain = await C.openText(key, `msg|${from}|${me}|${id}`, m.enc || ''); if (plain == null) return;
     let p; try { p = JSON.parse(plain); } catch { return; }
-    const group = isGroupId(p.gid), chatId = group ? p.gid : from;
+    const group = isGroupId(p.gid), chatId = group ? p.gid : from;if(group&&!F.validId(chatId))return false;
     const gm = group && Array.isArray(p.gm) ? p.gm.map((x) => String(x).toLowerCase()) : [];
     if (group && !gm.includes(me)) {                // меня нет в составе: сообщение игнорируем, а если меня исключили — убираем чат
       if (gm.length && this.state.chats[chatId]) { delete this.state.chats[chatId]; delete this.state.messages[chatId]; this.changed(); this.emit('group-removed', chatId); }
-      return;
+      return true;
     }
     this.ensureContact(from, p.name || from);
-    const msg = { id, fromMe: false, text: p.text || '', reply: p.reply || null, time: m.ts > 0 ? m.ts : Date.now(), status: 'delivered', att: parseAtt(p.att) };
+    const existing=this.state.messages[chatId]?.find(x=>x.id===id); if(existing)return !existing.fromMe&&(!group||existing.from===from);
+    const logical='msg:'+from+':'+chatId+':'+id;
+    if(this.state.messageSeen?.includes(logical))return true;
+    const att=await this.#incomingAtt(p.att,from,chatId,id); if(p.att&&(!att||att.invalid))return false;
+    const msg = { id, fromMe: false, text: p.text || '', reply: p.reply || null, time: m.ts > 0 ? m.ts : Date.now(), status: 'delivered', att };
     if (group) msg.from = from;
     if (!this.#insert(chatId, msg)) return;
     const ch = this.#chat(chatId);
     if (group) { ch.title = p.gt || ch.title || 'Группа'; ch.members = gm; }
     const reading = this.openChat === chatId && this.focused;
     if (!reading) ch.unread++;
-    this.changed();
-    if (this.state.settings.sendReceipts) this.send({ type: 'ack', to: from, id });
+    this.#rememberMessage(logical);this.#applyDeferred(chatId,id);if(!this.#list(chatId).includes(msg)&&!reading)ch.unread=Math.max(0,ch.unread-1);this.changed();
     this.#typingOff(from); if (group) this.#typingOff(chatId);
-    this.emit('message', chatId, msg, reading);
+    if(this.#list(chatId).includes(msg))this.emit('message', chatId, msg, reading); return true;
   }
   async #onVote(m) {
     const me = this.me, from = String(m.from).toLowerCase();
@@ -425,12 +466,11 @@ export class BagClient extends Emitter {
     if (!body) return;
     const chat = isGroupId(body.gid) ? body.gid : from;
     if (isGroupId(chat) && !this.state.chats[chat]?.members?.includes(from)) return;   // действия принимаем только от участников
-    if (body.x === 'typing') { if (isGroupId(chat)) this.#typingOn(chat, this.nameOf(from)); return; }
+    if (body.x === 'typing') { if (isGroupId(chat)) this.#typingOn(chat, this.nameOf(from)); return true; }
     // «x» — расширенные действия поверх канала голосов (реакция, правка, удаление)
-    if (body.x) { this.#applyAction(chat, from, m.id, body); return; }
-    const opt = Number(body.opt);
-    const msg = this.state.messages[chat]?.find((x) => x.id === m.id);
-    if (msg) { applyVote(msg, from, opt); this.changed(); }
+    if (body.x) return this.#applyOrDefer(chat,from,m.id,body);
+    if(!Number.isInteger(body.opt))return true;
+    return this.#applyOrDefer(chat,from,m.id,{_legacyVote:body.opt,at:Number.isSafeInteger(m.ts)?m.ts:Date.now(),rev:String(m.deliveryId||m.id)});
   }
   async #onSync(m) {
     const me = this.me;
@@ -439,23 +479,31 @@ export class BagClient extends Emitter {
     const plain = await C.openText(key, `sync|${me}|${me}|${m.id}`, m.enc || ''); if (plain == null) return;
     let p; try { p = JSON.parse(plain); } catch { return; }
     const peer = String(p.peer || '').toLowerCase(); if (!peer) return;
-    if (p.k === 'act') { this.#applyAction(peer, me, p.mid, p); return; }
+    if (p.k === 'act') return this.#applyOrDefer(peer,me,p.mid,p);
     if (p.k === 'vote') {
-      const msg = this.state.messages[peer]?.find((x) => x.id === p.mid);
-      if (msg) { applyVote(msg, me, Number(p.opt)); this.changed(); }
+      if(!Number.isInteger(p.opt))return true;
+      return this.#applyOrDefer(peer,me,p.mid,{_legacyVote:p.opt,at:Number.isSafeInteger(m.ts)?m.ts:Date.now(),rev:String(m.deliveryId||m.id)});
     } else if (p.k === 'msg') {
       const group = isGroupId(peer);
       if (peer !== me && !group) this.ensureContact(peer, this.nameOf(peer));
       const gm = group && Array.isArray(p.gm) ? p.gm.map((x) => String(x).toLowerCase()) : [];
       if (group && gm.length && !gm.includes(me)) {   // это устройство вышло из группы на другом моём устройстве
         if (this.state.chats[peer]) { delete this.state.chats[peer]; delete this.state.messages[peer]; this.changed(); this.emit('group-removed', peer); }
-        return;
+        return true;
       }
-      const msg = { id: p.mid, fromMe: true, text: p.text || '', reply: p.reply || null, time: p.ts || Date.now(), status: peer === me ? 'delivered' : 'sent', att: parseAtt(p.att) };
+      if(!F.validId(p.mid)||(!group&&!F.validAccount(peer)))return false;
+      const existing=this.state.messages[peer]?.find(x=>x.id===p.mid);if(existing)return existing.fromMe;
+      const logical='sync:'+me+':'+peer+':'+p.mid;if(this.state.messageSeen?.includes(logical))return true;
+      const att=await this.#incomingAtt(p.att,me,peer,p.mid);if(p.att&&(!att||att.invalid))return false;
+      const early=(this.state.receiptEarly||[]).filter(x=>x.id===p.mid&&(peer===x.from||(group&&gm.includes(x.from))));
+      this.state.receiptEarly=(this.state.receiptEarly||[]).filter(x=>!early.includes(x));
+      const receivedBy=[...new Set(early.map(x=>x.from))],expected=group?gm.filter(x=>x!==me):peer===me?[]:[peer];
+      const msg = { id: p.mid, fromMe: true, text: p.text || '', reply: p.reply || null, time: p.ts || Date.now(), status: peer===me||p.deliveryStatus==='delivered'||(expected.length&&expected.every(x=>receivedBy.includes(x)))?'delivered':'sent', receivedBy,acceptedBy:p.deliveryStatus?expected:receivedBy,legacyUnconfirmed:p.legacyUnconfirmed===true, att };
       const ins = this.#insert(peer, msg);
       if (group && gm.length) { const ch = this.#chat(peer); ch.title = p.gt || ch.title || 'Группа'; ch.members = gm; }
-      if (ins) this.changed();
-    }
+      if (ins) {this.#rememberMessage(logical);this.#applyDeferred(peer,p.mid);this.changed();}
+    } else return false;
+    return true;
   }
 
   // ---------- отправка ----------
@@ -472,58 +520,268 @@ export class BagClient extends Emitter {
   }
   retry(peer, id) {
     const m = this.state.messages[peer]?.find((x) => x.id === id); if (!m) return;
-    m.status = 'sending'; this.changed(); this.#resend(peer, m);
+    m.status = 'sending'; delete m.deliveryError; for(const k of this.#lastSent.keys())if(k.startsWith(peer+':'+id+':'))this.#lastSent.delete(k); this.changed(); this.#resend(peer, m);
   }
-  #resendPending() {
-    for (const [peer, list] of Object.entries(this.state.messages)) for (const m of list) if (m.fromMe && m.status === 'sending') this.#resend(peer, m);
+  persist(){return this.#persist();}
+  async #incomingAtt(raw,from,chat,id) {
+    if(!raw)return null;
+    const att=parseAtt(raw);if(!att)return null;
+    if(!F.FILE_KINDS.has(att.kind))return att;
+    const storageId=from+':'+chat+':'+id;
+    if(att.remoteSha256)return {...att,storageId};
+    if(!att.data)return {...att,size:0,has:false};
+    if(!this.attachmentIO)return att;
+    try{
+      const bytes=C.fromB64(att.data);
+      if(bytes.length<1||bytes.length>F.LEGACY)return null;
+      const result=await this.attachmentIO.stage({id:storageId,bytes,kind:att.kind,name:att.name,mime:att.mime,size:bytes.length});
+      if(result?.size!==bytes.length||!F.shaValid(result.sha256))return null;
+      return {kind:att.kind,name:att.name,mime:att.mime,size:result.size,sha256:result.sha256,storageId,has:true};
+    }catch{return null;}
   }
-  #payload(m) {
-    const payload = { text: m.text, reply: m.reply || '', name: this.state.profile.name };
-    if (m.att) payload.att = ['contact', 'poll', 'event'].includes(m.att.kind) ? { kind: m.att.kind, extra: m.att.extra || '' } : { kind: m.att.kind, name: m.att.name, mime: m.att.mime, data: m.att.data };
+  async sendAttachment(peer,{kind,name,mime,blob},{text='',reply=null}={}) {
+    if(!this.attachmentIO||!this.persistState)throw Error('storage-unavailable');
+    if(!F.FILE_KINDS.has(kind)||!(blob instanceof Blob)||blob.size<1||blob.size>F.MAX_FILE)throw Error('bad-file');
+    if(kind==='photo'&&blob.size>F.LEGACY)kind='file';
+    const id=crypto.randomUUID(),token=this.state.profile?.token;
+    name=F.cleanName(name);mime=F.cleanMime(mime);
+    const staged=await this.attachmentIO.stage({id,bytes:blob,kind,name,mime,size:blob.size});
+    if(staged?.size!==blob.size||!F.shaValid(staged.sha256)||token!==this.state.profile?.token)throw Error('storage');
+    const msg={id,fromMe:true,text:String(text||'').trim(),reply,time:Date.now(),status:'sending',att:{kind,name,mime,size:staged.size,sha256:staged.sha256,storageId:id,has:true}};
+    this.#insert(peer,msg);this.#chat(peer).archived=false;
+    if(!await this.#persist()){this.state.messages[peer]=this.#list(peer).filter(x=>x!==msg);this.changed();throw Error('storage');}
+    this.changed();this.#resend(peer,msg);return msg;
+  }
+  async attachmentBlob(peer,id){
+    const a=this.state.messages[peer]?.find(x=>x.id===id)?.att;if(!a||!F.FILE_KINDS.has(a.kind))return null;
+    if(a.data){try{return new Blob([C.fromB64(a.data)],{type:a.mime});}catch{return null;}}
+    if(!a.has)return null;
+    try{return await this.attachmentIO?.getBlob(a.storageId||id,a.mime)||null;}catch{return null;}
+  }
+  async #chunkRequest(type,peer,id,fields={},download=false){
+    const rid=crypto.randomUUID();
+    return this.#ask({type,[download?'from':'to']:peer,id,rid,...fields},m=>m.type==='large-result'&&m.request===type&&m.rid===rid&&m.id===id&&m.peer===peer,30000);
+  }
+  async downloadAttachment(peer,id){
+    const msg=this.state.messages[peer]?.find(x=>x.id===id),a=msg?.att,me=this.me;
+    if(!a?.remoteSha256||a.has||!this.attachmentIO||!F.validId(id))return false;
+    const storageId=a.storageId||((msg.fromMe?me:msg.from||peer)+':'+peer+':'+id);
+    if(this.#downloads.has(storageId))return false;
+    if(this.#downloads.size>=1){this.emit('attachment-download',{peer,id,status:'failed',received:0,total:a.size,error:'busy'});return false;}
+    const from=msg.fromMe?me:msg.from||peer,wireId=msg.fromMe?'s-'+id:id,chunked=a.size>F.LEGACY;
+    const token=this.state.profile?.token, ws=this.#ws;
+    const current=()=>this.state.profile?.token===token&&this.state.messages[peer]?.includes(msg)&&msg.att===a;
+    const progress=(status,received,error)=>this.emit('attachment-download',{peer,id,status,received,total:a.size,error});
+    this.#downloads.add(storageId);let received=0;
+    try{
+      if(!F.validAccount(from)||!F.validId(wireId)||this.conn!=='online'||(!chunked&&!this.deferred)||(chunked&&!this.chunked))throw Error('network');
+      const key=await this.ensureKey(from);if(!key)throw Error('key');
+      progress('downloading',0);
+      if(chunked){
+        const count=F.partCount(a.size);
+        for(let i=0;i<count;i++){
+          if(!current()||ws!==this.#ws)throw Error('network');
+          const len=F.partLength(a.size,i);
+          if(!await this.attachmentIO.hasChunk?.(storageId,i,len)){
+            const r=await this.#chunkRequest('large-get',from,wireId,{index:i},true);
+            if(!r||r.reason)throw Error(r?.reason||'network');
+            const b=r.index===i&&r.total===count?await F.openPart(key,from,me,wireId,a.size,i,r.enc):null;
+            if(!b)throw Error('integrity');
+            if(!current())throw Error('cancelled');
+            await this.attachmentIO.writeChunk(storageId,i,b);
+          }
+          received+=len;progress('downloading',received);await F.pause(130);
+        }
+        if(!await this.attachmentIO.commit(storageId,{size:a.size,sha256:a.remoteSha256,kind:a.kind,name:a.name,mime:a.mime}))throw Error('integrity');
+      }else{
+        if(msg.fromMe)throw Error('unavailable');
+        const rid=crypto.randomUUID();
+        const r=await this.#ask({type:'file-get',from,id:wireId,rid},m=>m.type==='file-result'&&m.rid===rid&&m.id===wireId&&m.from===from,150000);
+        if(!r||r.reason)throw Error(r?.reason||'network');
+        const plain=await C.openText(key,`msg|${from}|${me}|${id}`,r.enc);if(!plain)throw Error('integrity');
+        const body=JSON.parse(plain),raw=body.att;
+        if((body.gid||'')!==(isGroupId(peer)?peer:'')||!F.sameFile(a,raw)||typeof raw.data!=='string'||raw.data.length>4*Math.ceil(F.LEGACY/3))throw Error('integrity');
+        const bytes=C.fromB64(raw.data);
+        if(bytes.length!==a.size||await F.sha256(bytes)!==a.remoteSha256)throw Error('integrity');
+        if(!current())throw Error('cancelled');
+        const res=await this.attachmentIO.stage({id:storageId,bytes,kind:a.kind,name:a.name,mime:a.mime,size:a.size});
+        if(res?.size!==a.size||res.sha256!==a.remoteSha256)throw Error('integrity');
+      }
+      if(!current())throw Error('cancelled');
+      msg.att={...a,has:true,storageId,sha256:a.remoteSha256};
+      if(!await this.#persist()){msg.att=a;throw Error('storage');}
+      this.changed();progress('ready',a.size);return true;
+    }catch(e){
+      const reason=String(e?.message||'network');
+      if(reason==='integrity')await this.attachmentIO.discard(storageId).catch(()=>{});
+      progress('failed',received,reason);return false;
+    }finally{this.#downloads.delete(storageId);}
+  }
+  #rememberMessage(key){const seen=this.state.messageSeen||(this.state.messageSeen=[]);if(!seen.includes(key)){seen.push(key);if(seen.length>4096)seen.splice(0,seen.length-4096);}}
+  #deliveryLists(){return [...Object.entries(this.state.messages),...(this.state.deliveryDetached||[]).map(x=>[x.peer,[x.msg]])];}
+  #deliveryPeers(peer,m){return m.deliveryPeers|| (isGroupId(peer)?[...new Set(m.rcpt||m.gm||this.state.chats[peer]?.members||[])].filter(x=>x!==this.me):peer===this.me?[]:[peer]);}
+  #lookupDelivery(m){
+    if(!F.validId(m.id)||!F.validAccount(m.to))return null;
+    for(const [peer,list] of this.#deliveryLists()){
+      const sync=m.kind==='sync';
+      const msg=list.find(x=>x.fromMe&&(sync?'s-'+x.id===m.id:x.id===m.id));
+      if(msg&&(sync?m.to===this.me:this.#deliveryPeers(peer,msg).includes(m.to)))return {peer,msg,sync};
+    }return null;
+  }
+  #updateDelivery(peer,msg){
+    const peers=this.#deliveryPeers(peer,msg);
+    if(peers.every(x=>(msg.acceptedBy||[]).includes(x))){
+      if(peers.length&&msg.status!=='delivered')msg.status=peers.every(x=>(msg.receivedBy||[]).includes(x))?'delivered':'sent';
+      else if(!peers.length)msg.status='delivered';
+      delete msg.deliveryError;
+    }
+    if(msg.status!=='sending'&&!msg.pendingSync&&msg.status!=='failed'&&this.state.deliveryDetached)this.state.deliveryDetached=this.state.deliveryDetached.filter(x=>x.msg!==msg);
+    this.changed();
+  }
+  #accepted(m){
+    if(m.opId&&this.#acceptOp(m))return;
+    if(!['msg','sync'].includes(m.kind))return;
+    const d=this.#lookupDelivery(m);if(!d)return;
+    const {peer,msg,sync}=d;
+    this.#lastSent.delete(peer+':'+msg.id+':'+m.kind+':'+m.to);
+    if(sync){msg.pendingSync=false;delete msg.syncError;}
+    else msg.acceptedBy=[...new Set([...(msg.acceptedBy||[]),m.to])];
+    this.#updateDelivery(peer,msg);
+    if(msg.pendingSync&&msg.status!=='failed')this.#resend(peer,msg);
+  }
+  #rejected(m){
+    if(m.opId&&this.#rejectOp(m))return;
+    const d=this.#lookupDelivery(m);if(!d)return;
+    const {peer,msg,sync}=d,reason=String(m.reason||'undelivered');
+    if(sync){msg.syncError=reason;if(!F.retryableReason(reason))msg.pendingSync=false;}
+    else if(!msg.acceptedBy?.includes(m.to)){
+      msg.deliveryError=reason;
+      if(!F.retryableReason(reason)&&msg.status!=='delivered')msg.status='failed';
+    }
+    this.changed();
+  }
+  #receipt(m){
+    const d=this.#lookupDelivery({id:m.id,to:m.from,kind:'msg'});
+    if(!d){if(F.validAccount(m.from)&&F.validId(m.id)){const q=this.state.receiptEarly||(this.state.receiptEarly=[]);if(!q.some(x=>x.id===m.id&&x.from===m.from)){q.push({id:m.id,from:m.from});if(q.length>1024)q.splice(0,q.length-1024);this.changed();}}return;}
+    const {peer,msg}=d;
+    msg.receivedBy=[...new Set([...(msg.receivedBy||[]),m.from])];
+    msg.acceptedBy=[...new Set([...(msg.acceptedBy||[]),m.from])];
+    this.#updateDelivery(peer,msg);
+  }
+  #resendPending(){
+    for(const [peer,list] of this.#deliveryLists())for(const m of list)
+      if(m.fromMe&&m.status!=='failed'&&(m.status==='sending'||m.pendingSync))this.#resend(peer,m);
+    this.#drainOps();
+  }
+  #payload(m, data, remote=false){
+    const payload={text:m.text,reply:m.reply||'',name:this.state.profile.name};
+    if(m.att)payload.att=F.FILE_KINDS.has(m.att.kind)?
+      (remote?F.manifestAtt(m.att):{kind:m.att.kind,name:m.att.name,mime:m.att.mime,data}):
+      {kind:m.att.kind,extra:m.att.extra||''};
     return payload;
   }
-  /** Сообщение в группу: каждому участнику отдельно (ключи попарные) + копия на мои устройства. m.gm/m.gt/m.rcpt — только у служебных сообщений о составе. */
-  async #resendGroup(peer, m) {
-    const me = this.me, ch = this.state.chats[peer];
-    const members = m.gm || ch?.members, title = m.gt ?? ch?.title ?? '';
-    if (!members) { this.#setStatus(peer, m.id, 'failed'); return; }
-    const rcpt = [...new Set(m.rcpt || members)].filter((x) => x !== me);
-    const keys = [];
-    for (const to of rcpt) { const k = await this.ensureKey(to); if (!k) { this.#setStatus(peer, m.id, 'failed'); return; } keys.push(k); }
-    const payload = { ...this.#payload(m), gid: peer, gt: title, gm: members };
-    let ok = true;
-    for (let i = 0; i < rcpt.length; i++) {
-      const to = rcpt[i];
-      if (!this.send({ type: 'msg', to, id: m.id, enc: await C.sealText(keys[i], `msg|${me}|${to}|${m.id}`, JSON.stringify(payload)) })) ok = false;
+  async #uploadLarge(to,id,type,key,manifest,att,ws,current){
+    const me=this.me,enc=await C.sealText(key,`${type}|${me}|${to}|${id}`,JSON.stringify(manifest));
+    if(enc.length>32768)throw Error('bad-file');
+    const begin=await this.#chunkRequest('large-begin',to,id,{size:att.size,manifest:enc});
+    if(!begin||begin.reason)throw Error(begin?.reason||'network');
+    if(begin.skip&&type==='sync')return 'skipped';
+    const count=F.partCount(att.size);if(!Number.isSafeInteger(begin.next)||begin.next<0||begin.next>count)throw Error('integrity');
+    for(let i=begin.next;i<count;i++){
+      if(!current()||ws!==this.#ws)throw Error('network');
+      const b=await this.attachmentIO.read(att.storageId,i*F.CHUNK,F.partLength(att.size,i));
+      const part=await F.sealPart(key,me,to,id,att.size,i,b);
+      if(!current()||ws!==this.#ws)throw Error('network');
+      const r=await this.#chunkRequest('large-put',to,id,{index:i,enc:part});
+      if(!r||r.reason)throw Error(r?.reason||'network');
+      if(r.next!==i+1)throw Error('integrity');await F.pause(130);
     }
-    if (ok) {
-      const own = await this.keyFor(me);
-      if (own) {
-        const sid = 's-' + m.id;
-        ok = this.send({ type: 'sync', to: me, id: sid, enc: await C.sealText(own, `sync|${me}|${me}|${sid}`, JSON.stringify({ ...payload, k: 'msg', peer, mid: m.id, ts: m.time })) });
-      }
-    }
-    if (ok) this.#setStatus(peer, m.id, 'sent', 'sending');
+    const finish=await this.#chunkRequest('large-finish',to,id);
+    if(!finish||finish.reason)throw Error(finish?.reason||'network');
+    if(!finish.done||finish.next!==count)throw Error('integrity');
+    if(!current()||ws!==this.#ws)throw Error('network');
+    if(!this.send({type,to,id,enc,largeFile:true}))throw Error('network');
   }
-  async #resend(peer, m) {
-    if (this.conn !== 'online') return; // повторим после подключения
-    if (isGroupId(peer)) return this.#resendGroup(peer, m);
-    const me = this.me, self = peer === me;
-    const key = self ? null : (await this.ensureKey(peer));
-    if (!self && !key) { this.#setStatus(peer, m.id, 'failed'); return; }
-    const payload = this.#payload(m);
-    let ok = true;
-    if (!self) ok = this.send({ type: 'msg', to: peer, id: m.id, enc: await C.sealText(key, `msg|${me}|${peer}|${m.id}`, JSON.stringify(payload)) });
-    if (ok) {
-      const own = await this.keyFor(me);
-      if (own) {
-        const sid = 's-' + m.id;
-        const body = { ...payload, k: 'msg', peer, mid: m.id, ts: m.time };
-        ok = this.send({ type: 'sync', to: me, id: sid, enc: await C.sealText(own, `sync|${me}|${me}|${sid}`, JSON.stringify(body)) });
+  async #resend(peer,m){
+    const scope=peer+':'+m.id;
+    if(this.#sending.has(scope)||this.#sending.size>=8)return;
+    this.#sending.add(scope);
+    const me=this.me,token=this.state.profile?.token,ws=this.#ws;
+    // Group leave messages can be locally removed immediately; don't stop the
+    // initial in-memory send. Other queued messages must still exist.
+    const current=()=>this.state.profile?.token===token&&(this.state.messages[peer]?.includes(m)||this.state.deliveryDetached?.some(x=>x.peer===peer&&x.msg===m))&&m.status!=='failed';
+    let fileLock=false;
+    try{
+      if(!m.deliveryPeers)m.deliveryPeers=this.#deliveryPeers(peer,m);
+      if(isGroupId(peer)&&!m.deliveryGroup){const ch=this.state.chats[peer];if(m.gm||ch?.members)m.deliveryGroup={members:[...(m.gm||ch.members)],title:m.gt??ch?.title??''};}
+      if(m.pendingSync===undefined)m.pendingSync=true;
+      if(!await this.#persist()){m.deliveryError='storage';this.changed();return;}
+      if(this.conn!=='online'||ws!==this.#ws)return;
+      const group=isGroupId(peer),ch=this.state.chats[peer];
+      const members=m.deliveryGroup?.members||m.gm||ch?.members,title=m.deliveryGroup?.title??m.gt??ch?.title??'';
+      if(group&&!members)throw Error('unknown-account');
+      const att=m.att,isFile=!!att&&F.FILE_KINDS.has(att.kind),large=isFile&&att.size>F.LEGACY;
+      if(isFile){if(this.largeBusy)return;this.largeBusy=true;fileLock=true;}
+      if(large){
+        if(!this.chunked)throw Error('update-required');
+        if(!this.attachmentIO||!F.manifestAtt(att))throw Error('bad-file');
       }
-    }
-    if (ok) this.#setStatus(peer, m.id, self ? 'delivered' : 'sent', 'sending');
+      let data=att?.data;
+      if(isFile&&!large&&!data){
+        const b=await this.attachmentBlob(peer,m.id);if(!b||b.size>F.LEGACY)throw Error('bad-file');
+        data=C.toB64(new Uint8Array(await b.arrayBuffer()));
+      }
+      const payload=this.#payload(m,data,large),meta=F.manifestAtt(att);
+      if(group)Object.assign(payload,{gid:peer,gt:title,gm:members});
+      const sendRoute=async(to,id,type,body)=>{
+        const route=scope+':'+type+':'+to, now=Date.now();
+        if(this.durable&&now-(this.#lastSent.get(route)||0)<30000)return;
+        const k=await this.ensureKey(to);if(!k)throw Error('network');
+        if(ws!==this.#ws||!current())throw Error('network');
+        if(large){const r=await this.#uploadLarge(to,id,type,k,body,att,ws,current);if(r==='skipped'){m.pendingSync=false;this.changed();return;}}
+        else {
+          const aad=`${type}|${me}|${to}|${id}`,enc=await C.sealText(k,aad,JSON.stringify(body));
+          const packet={type,to,id,enc};
+          if(type==='msg'&&this.deferred&&meta){
+            const deferredEnc=await C.sealText(k,aad,JSON.stringify({...body,att:meta}));
+            if(deferredEnc.length<=32768&&enc.length+deferredEnc.length+1024<=this.frameLimit)packet.deferredEnc=deferredEnc;
+          }
+          if(JSON.stringify(packet).length+1024>this.frameLimit)throw Error('update-required');
+          if(!this.send(packet))throw Error('network');
+        }
+        if(this.#lastSent.size>=1024)this.#lastSent.delete(this.#lastSent.keys().next().value);
+        this.#lastSent.set(route,Date.now());
+        if(!this.durable){if(type==='sync')m.pendingSync=false;else{m.acceptedBy=[...new Set([...(m.acceptedBy||[]),to])];m.legacyUnconfirmed=true;}}
+      };
+      for(const to of m.deliveryPeers.filter(x=>!m.acceptedBy?.includes(x)))await sendRoute(to,m.id,'msg',payload);
+      if(m.pendingSync&&(!this.durable||m.deliveryPeers.every(x=>m.acceptedBy?.includes(x)))) {
+        const sid='s-'+m.id;
+        if(F.validId(sid))await sendRoute(me,sid,'sync',{...payload,k:'msg',peer,mid:m.id,ts:m.time,deliveryStatus:m.status==='delivered'?'delivered':'sent',legacyUnconfirmed:!!m.legacyUnconfirmed});
+        else{m.pendingSync=false;m.syncError='bad-id';}
+      }
+      this.#updateDelivery(peer,m);await this.#persist();
+    }catch(e){
+      if(this.state.profile?.token!==token)return;
+      const reason=String(e?.message||'network');
+      m.deliveryError=reason;if(!F.retryableReason(reason)&&m.status!=='delivered'&&m.status!=='sent')m.status='failed';
+      if(m.status==='sent'||m.status==='delivered'){m.syncError=reason;if(!F.retryableReason(reason))m.pendingSync=false;}
+      this.changed();
+    }finally{this.#sending.delete(scope);if(fileLock)this.largeBusy=false;}
   }
+  #applyOrDefer(chat,who,mid,body){
+    if(!F.validId(mid)||!F.validAccount(who))return false;
+    const target=this.state.messages[chat]?.find(x=>x.id===mid);
+    if(target||body.x==='tag'){
+      if(Number.isInteger(body._legacyVote))applyVote(target,who,body._legacyVote,body.at||Date.now(),body.rev||"legacy");else this.#applyAction(chat,who,mid,body);
+      this.changed();return true;
+    }
+    const q=this.state.deferredActions||(this.state.deferredActions=[]);
+    if(q.length>=256)return false;
+    if(JSON.stringify(body).length>32768)return false;
+    const record={chat,who,mid,body};if(!q.some(x=>JSON.stringify(x)===JSON.stringify(record)))q.push(record);
+    this.changed();return true;
+  }
+  #applyDeferred(chat,mid){const q=this.state.deferredActions||[];const ordered=q.filter(x=>x.chat===chat&&x.mid===mid);this.state.deferredActions=q.filter(x=>x.chat!==chat||x.mid!==mid);for(const x of ordered)this.#applyOrDefer(chat,x.who,mid,x.body);}
   /** Реакция, правка или удаление. who — кто совершил действие, chat — где лежит сообщение. */
   #applyAction(chat, who, mid, b) {
     if (b.x === 'tag') {   // метка участника группы: каждый задаёт только свою
@@ -543,6 +801,14 @@ export class BagClient extends Emitter {
     } else if (b.x === 'edit') {
       if (msg.fromMe !== mine) return;   // править можно только своё
       msg.text = String(b.text || ''); msg.edited = true;
+    } else if (b.x === 'poll-ballot') {
+      if (!readPoll(msg)) return false;
+      if (changePoll(msg, o => applyBallot(o, who, b.ids, b.at, b.rev))) this.changed();
+      return true; // duplicate/older operation is terminal and idempotent
+    } else if (b.x === 'poll-option') {
+      if (!readPoll(msg)) return false;
+      if (changePoll(msg, o => applyProposal(o, who, b.id, b.label, b.at))) this.changed();
+      return true;
     } else if (b.x === 'rsvp') {
       applyRsvp(msg, who, String(b.a || ''));
     } else if (b.x === 'pin') {
@@ -554,19 +820,46 @@ export class BagClient extends Emitter {
     } else return;
     this.changed();
   }
-  async #sendAction(chat, mid, body) {
-    const me = this.me;
-    const own = await this.keyFor(me);
-    if (own) {
-      const sid = crypto.randomUUID();
-      this.send({ type: 'sync', to: me, id: sid, enc: await C.sealText(own, `sync|${me}|${me}|${sid}`, JSON.stringify({ ...body, k: 'act', peer: chat, mid })) });
-    }
-    if (isGroupId(chat)) { await this.#groupVote(chat, mid, { ...body, gid: chat }); return; }
-    if (chat !== me) {
-      const key = await this.ensureKey(chat); if (!key) return;
-      this.send({ type: 'vote', to: chat, id: mid, enc: await C.sealText(key, `vote|${me}|${chat}|${mid}`, JSON.stringify(body)) });
-    }
+  #ops(){return this.state.deliveryOps||(this.state.deliveryOps=[]);}
+  retryOperation(opId){const o=this.#ops().find(x=>x.opId===opId);if(!o)return false;o.failed=false;delete o.error;this.#lastSent.delete('op:'+opId);this.changed();this.#drainOps();return true;}
+  async #queueOperation(chat,mid,body,syncKind='act'){
+    if(!F.validId(mid))return false;
+    const me=this.me,targets=isGroupId(chat)?this.groupOthers(chat):chat===me?[]:[chat],ops=this.#ops();
+    if(ops.length+targets.length+1>256){this.emit('storage-error','operation-queue-full');return false;}
+    for(const to of targets){const o={opId:crypto.randomUUID(),type:'vote',to,id:mid,body:isGroupId(chat)?{...body,gid:chat}:body};ops.push(o);}
+    const sid=crypto.randomUUID();ops.push({opId:crypto.randomUUID(),type:'sync',to:me,id:sid,body:{...body,k:syncKind,peer:chat,mid}});
+    this.changed();if(!await this.#persist()){this.emit('storage-error','operation');return false;}
+    this.#drainOps();return true;
   }
+  #acceptOp(m){
+    const ops=this.#ops(),i=ops.findIndex(x=>x.opId===m.opId&&x.type===m.kind&&x.to===m.to&&x.id===m.id);
+    if(i<0)return false;
+    ops.splice(i,1);this.#lastSent.delete('op:'+m.opId);this.changed();return true;
+  }
+  #rejectOp(m){
+    const op=this.#ops().find(x=>x.opId===m.opId&&x.type===m.kind&&x.id===m.id&&x.to===m.to);
+    if(!op)return false;
+    op.error=String(m.reason||'undelivered');op.failed=!F.retryableReason(op.error);this.changed();
+    if(op.failed)this.emit('operation-error',op.error);return true;
+  }
+  async #drainOps(){
+    if(this.drainingOps||this.conn!=='online')return;this.drainingOps=true;
+    const ws=this.#ws,me=this.me;
+    try{
+      if(!await this.#persist())return;
+      for(const o of [...this.#ops()]){
+        if(ws!==this.#ws||me!==this.me)return;
+        if(o.failed||Date.now()-(this.#lastSent.get('op:'+o.opId)||0)<30000)continue;
+        const key=await this.ensureKey(o.to);if(!key)continue;
+        if(ws!==this.#ws||!this.#ops().includes(o))return;
+        const enc=await C.sealText(key,`${o.type}|${me}|${o.to}|${o.id}`,JSON.stringify(o.body));
+        if(!this.send({type:o.type,to:o.to,id:o.id,opId:o.opId,enc}))return;
+        this.#lastSent.set('op:'+o.opId,Date.now());
+        if(!this.durable)this.#acceptOp({opId:o.opId,kind:o.type,to:o.to,id:o.id});
+      }
+    }finally{this.drainingOps=false;}
+  }
+  async #sendAction(chat,mid,body){return this.#queueOperation(chat,mid,body);}
   /** Служебное сообщение каждому участнику группы по каналу vote (действия, голоса, «печатает»). */
   async #groupVote(gid, id, body) {
     const me = this.me;
@@ -591,6 +884,8 @@ export class BagClient extends Emitter {
     this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
   }
   deleteForEveryone(chat, mid) {
+    const msg=this.state.messages[chat]?.find(x=>x.id===mid);
+    if(!msg?.fromMe||msg.status==='failed'||msg.status==='sending')return false;
     const body = { x: 'del' };
     this.#applyAction(chat, this.me, mid, body); return this.#sendAction(chat, mid, body);
   }
@@ -606,20 +901,26 @@ export class BagClient extends Emitter {
     const body = { x: 'tag', t: String(tag || '').trim().slice(0, 20) };
     this.#applyAction(gid, this.me, crypto.randomUUID(), body); return this.#sendAction(gid, crypto.randomUUID(), body);
   }
-  async vote(chat, msgId, opt) {
-    const me = this.me;
-    const msg = this.state.messages[chat]?.find((x) => x.id === msgId);
-    if (msg) { applyVote(msg, me, opt); this.changed(); }
-    const own = await this.keyFor(me);
-    if (own) {
-      const sid = crypto.randomUUID();
-      this.send({ type: 'sync', to: me, id: sid, enc: await C.sealText(own, `sync|${me}|${me}|${sid}`, JSON.stringify({ k: 'vote', peer: chat, mid: msgId, opt })) });
-    }
-    if (isGroupId(chat)) { await this.#groupVote(chat, msgId, { opt, gid: chat }); return; }
-    if (chat !== me) {
-      const key = await this.ensureKey(chat); if (!key) return;
-      this.send({ type: 'vote', to: chat, id: msgId, enc: await C.sealText(key, `vote|${me}|${chat}|${msgId}`, JSON.stringify({ opt })) });
-    }
+  votePoll(chat, mid, ids) {
+    const msg = this.state.messages[chat]?.find(x=>x.id===mid), o=readPoll(msg), now=Date.now();
+    if (!o || closed(o,now) || !Array.isArray(ids) || ids.some(id=>!getOptions(o).some(x=>x.id===id))) return false;
+    const prior=ballot(o,this.me), cfg=pollConfig(o);
+    if ((!cfg.changing&&prior.size)||(prior.size===ids.length&&ids.every(id=>prior.has(id)))) return false;
+    if(!isExtended(o)){const id=ids.length===1?ids[0]:'';if(!/^o_\d+$/.test(id))return false;this.vote(chat,mid,Number(id.slice(2)));return true;}
+    const body={x:'poll-ballot',ids:[...ids].sort(),at:now,rev:crypto.randomUUID()};
+    if(!applyBallot(o,this.me,body.ids,body.at,body.rev))return false;
+    this.#applyAction(chat,this.me,mid,body);this.#sendAction(chat,mid,body);return true;
+  }
+  proposePollOption(chat,mid,label){
+    const msg=this.state.messages[chat]?.find(x=>x.id===mid),o=readPoll(msg),now=Date.now(),value=String(label).trim();
+    if(!o||closed(o,now)||getOptions(o).length>=12||getOptions(o).some(x=>x.label.trim().toLowerCase()===value.toLowerCase()))return false;
+    const body={x:'poll-option',id:'n_'+crypto.randomUUID(),label:value,at:now};
+    if(!applyProposal(o,this.me,body.id,body.label,body.at))return false;
+    this.#applyAction(chat,this.me,mid,body);this.#sendAction(chat,mid,body);return true;
+  }
+  async vote(chat,msgId,opt){
+    const msg=this.state.messages[chat]?.find(x=>x.id===msgId);if(!msg||!applyVote(msg,this.me,opt))return false;
+    this.changed();return this.#queueOperation(chat,msgId,{opt},'vote');
   }
   sendTyping(peer) {
     if (peer === this.me) return;
@@ -663,7 +964,8 @@ export class BagClient extends Emitter {
     const ch = this.state.chats[gid]; if (!ch) return false;
     if (this.conn !== 'online') return false;
     const gm = ch.members.filter((x) => x !== this.me);
-    this.sendMessage(gid, `${this.state.profile.name} вышел(а) из группы`, { extra: { gm, gt: ch.title, rcpt: ch.members } });
+    const leave=this.sendMessage(gid, `${this.state.profile.name} вышел(а) из группы`, { extra: { gm, gt: ch.title, rcpt: ch.members } });
+    if(leave)(this.state.deliveryDetached||=([])).push({peer:gid,msg:leave});
     delete this.state.chats[gid]; delete this.state.messages[gid]; this.changed();
     return true;
   }
@@ -726,6 +1028,14 @@ export class BagClient extends Emitter {
       if (!this.send(msg)) { clearTimeout(t); this.#asks.delete(w); res(null); }
     });
   }
+  /** Anonymous GIF provider key authorized by the authenticated BAG server.
+   * Never store it in desktop state or include it in a message. */
+  async managedKlipyKey() {
+    if(this.conn!=='online')return null;
+    const token=this.state.profile?.token,rid=crypto.randomUUID();
+    const r=await this.#ask({type:'klipy-key-get',rid},m=>m.type==='klipy-key-result'&&m.rid===rid);
+    return this.conn==='online'&&this.state.profile?.token===token&&typeof r?.key==='string'&&/^[A-Za-z0-9_-]{8,200}$/.test(r.key)?r.key:null;
+  }
   /** Какое устройство показывает этот QR-код входа: { found, device, ip, ttl } (null — нет ответа сервера). */
   async qrPeek(code) {
     const lk = await C.linkKeys(code);
@@ -742,14 +1052,19 @@ export class BagClient extends Emitter {
   async cancelLinkCode(code) { this.send({ type: 'link-cancel', lid: (await C.linkKeys(code)).lid }); }
   refreshDevices() { this.send({ type: 'devices' }); }
   revokeDevice(d) { this.send({ type: 'device-revoke', d }); }
-  setName(name) { this.state.profile.name = name.trim(); this.changed(); this.reconnect(); }
+  setName(name) { const n=String(name).trim().slice(0,40); if(n && n!==this.state.profile.name){this.state.profile.name=n;this.changed();this.reconnect();} }
+  setBio(bio) { this.state.profile.bio=String(bio).trim().slice(0,160); this.changed(); }
+  setArchived(peer, value) { if(peer===this.me)return false; const ch=this.#chat(peer); ch.archived=!!value; if(value)ch.pinned=false; this.changed(); return true; }
+  setPinnedChat(peer, value) { const ch=this.#chat(peer); ch.pinned=!!value; if(value)ch.archived=false; this.changed(); }
+  setFavoriteContact(peer, value) { const c=this.state.contacts.find(x=>x.id===peer);if(c){c.fav=!!value;this.changed();} }
+  removeContact(peer) { this.state.contacts=this.state.contacts.filter(x=>x.id!==peer); this.online.delete(peer); this.subscribeAll(); this.changed(); }
   setHideOnline(v) { this.state.settings.hideOnline = !!v; this.changed(); this.send({ type: 'privacy', hideOnline: !!v }); }
-  sendAvatar(dataB64) { this.send({ type: 'avatar', data: dataB64 }); }
+  sendAvatar(dataB64) { return this.social.setAvatar(dataB64); }
 }
 
 export function parseAtt(a) {
   if (!a || typeof a !== 'object') return null;
-  if (['photo', 'file', 'music', 'voice', 'vnote'].includes(a.kind)) return { kind: a.kind, name: a.name || 'file', mime: a.mime || '', data: a.data || '' };
+  if(F.FILE_KINDS.has(a.kind)){const remote=F.parseRemoteAtt(a);if(remote)return remote;if(typeof a.data!=='string'||a.data.length>4*Math.ceil(F.LEGACY/3))return null;return {kind:a.kind,name:F.cleanName(a.name),mime:F.cleanMime(a.mime),data:a.data};}
   if (a.kind === 'contact' || a.kind === 'poll' || a.kind === 'event') return { kind: a.kind, extra: a.extra || '' };
   return null;
 }
@@ -764,10 +1079,6 @@ export function applyRsvp(msg, who, answer) {
 }
 
 /** Опрос: extra = JSON {q, opts, votes:{voterId: index}} */
-export function applyVote(msg, voter, opt) {
-  const a = msg.att; if (!a || a.kind !== 'poll') return;
-  let o; try { o = JSON.parse(a.extra); } catch { return; }
-  if (!Array.isArray(o.opts) || opt < 0 || opt >= o.opts.length) return;
-  o.votes = o.votes || {}; o.votes[voter] = opt;
-  a.extra = JSON.stringify(o);
+export function applyVote(msg,voter,opt,at=Date.now(),rev='legacy') {
+  return changePoll(msg,o=>applyLegacy(o,voter,opt,at,rev));
 }

@@ -18,8 +18,12 @@ export const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChil
 
 const COLORS = ['#e17076', '#eda86c', '#a695e7', '#7bc862', '#6ec9cb', '#65aadd', '#ee7aae', '#9b8cf0'];
 export function avatarColor(id) { let x = 0; for (const c of String(id)) x = (x * 31 + c.charCodeAt(0)) >>> 0; return COLORS[x % COLORS.length]; }
+let avatarSource=()=>null;
+export function setAvatarSource(source){avatarSource=typeof source==='function'?source:()=>null;}
 export function avatar(id, name, size = 42, online = null) {
   const el = h('div', { class: 'avatar', style: { width: size + 'px', height: size + 'px', background: avatarColor(id), fontSize: Math.round(size * 0.42) + 'px' } }, (String(name || id).trim()[0] || '?').toUpperCase());
+  const data=avatarSource(id);
+  if(data){const img=h('img',{class:'avatar-photo',src:'data:image/jpeg;base64,'+data,alt:''});img.addEventListener('error',()=>img.remove(),{once:true});el.append(img);}
   if (online) el.append(h('i', { class: 'dot' }));
   return el;
 }

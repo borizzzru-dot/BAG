@@ -1,129 +1,89 @@
 'use strict';
-// Хранилище секретов устройства (закрытый ключ, токен, данные для восстановления аккаунта).
-//
-// Почему не один файл под safeStorage: на Windows ключ safeStorage лежит в служебном файле Chromium «Local State» и
-// записывается на диск отложенно. Если ключ не успел записаться (быстрое закрытие, принудительное завершение, перезагрузка,
-// антивирус заблокировал файл), то secret.bin остаётся на диске, но расшифровать его уже нечем — и раньше это выглядело как
-// «аккаунт сбросился». Поэтому секрет пишется в двух независимых видах:
-//   secret.bin — защита ОС (DPAPI через safeStorage), основное хранилище;
-//   secret.rec — резервная копия, зашифрованная ключом из имени пользователя и компьютера. Она переживает потерю ключа
-//                safeStorage, но защищена слабее: не даёт прочитать файл на другом компьютере или под другим пользователем,
-//                однако не защищает от того, кто уже работает на этом ПК под вашей учётной записью (DPAPI тоже не защищает).
-// При чтении берётся основное хранилище; если оно не открылось — резервное, и основное тут же перезаписывается.
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
-const crypto = require('crypto');
-
-function sleepSync(ms) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* нет SharedArrayBuffer — просто без паузы */ } }
-
-/** Запись «всё или ничего» с повторами: на Windows rename поверх файла иногда падает (EPERM/EBUSY), пока его держит антивирус. */
-function writeAtomic(file, buf, tries = 6) {
-  const tmp = file + '.tmp';
-  let first;
-  for (let i = 0; i < tries; i++) {
-    try {
-      const fd = fs.openSync(tmp, 'w');
-      try { fs.writeSync(fd, buf); try { fs.fsyncSync(fd); } catch { /* не везде поддерживается */ } } finally { fs.closeSync(fd); }
-      fs.renameSync(tmp, file);
-      return;
-    } catch (e) { first ||= e; sleepSync(25 * (i + 1)); }
+// Device credentials, with backward-reading of legacy P1/R1 records solely
+// to migrate them to redundant OS-protected copies. No new plaintext or
+// machine/user-name-derived recovery key is written.
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto');
+const {protectedStorage,durableReplace}=require('./data-vault');
+const defaultIdentity=()=>{let user='';try{user=os.userInfo().username;}catch(_){}return {user,host:os.hostname(),home:os.homedir()};};
+function writeAtomic(file,buf){return durableReplace(file,buf);}
+function createVault({dir,safeStorage,log=()=>{},identity=defaultIdentity,platform=process.platform}){
+  const primaryFile=path.join(dir,'secret.bin'),recFile=path.join(dir,'secret.rec');
+  let last={source:null,problems:[],protectedByOs:false};
+  const osAvailable=()=>protectedStorage(safeStorage,platform);
+  const valid=o=>o&&typeof o==='object'&&typeof o.priv==='string'&&o.priv&&typeof o.token==='string'&&o.token;
+  const recKey=salt=>{const i=identity();return crypto.scryptSync('bag-vault|'+i.user+'|'+i.host+'|'+i.home,salt,32,{N:1<<14});};
+  function readFile(file){
+    const st=fs.lstatSync(file);if(!st.isFile()||st.size<2||st.size>1024*1024)throw Error('invalid credential file');
+    const b=fs.readFileSync(file),tag=b.subarray(0,2).toString(),body=b.subarray(2);
+    let json,legacy=false;
+    if(tag==='E2'||tag==='R2'){if(!osAvailable())throw Error('OS protection unavailable');json=safeStorage.decryptString(body);}
+    else if(tag==='E1'){legacy=true;if(!osAvailable())throw Error('OS protection unavailable');json=safeStorage.decryptString(body);}
+    else if(tag==='P1'){legacy=true;json=body.toString('utf8');}
+    else if(tag==='R1'){
+      legacy=true;if(b.length<47)throw Error('invalid legacy credential');
+      const key=recKey(b.subarray(2,18));
+      try{const d=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(18,30));d.setAuthTag(b.subarray(30,46));json=Buffer.concat([d.update(b.subarray(46)),d.final()]).toString('utf8');}
+      finally{key.fill(0);}
+    }else throw Error('unknown credential format');
+    const parsed=JSON.parse(json),value=legacy?parsed:parsed.value,generation=legacy?0:parsed.generation;
+    if(!valid(value)||!Number.isSafeInteger(generation)||generation<0||(!legacy&&parsed.version!==2))throw Error('invalid credential record');
+    return {value,generation,legacy};
   }
-  try { fs.writeFileSync(file, buf); try { fs.unlinkSync(tmp); } catch {} return; } catch (e) { throw first || e; }
-}
-
-const defaultIdentity = () => { let user = ''; try { user = os.userInfo().username; } catch {} return { user, host: os.hostname(), home: os.homedir() }; };
-
-function createVault({ dir, safeStorage, log = () => {}, identity = defaultIdentity }) {
-  const primaryFile = path.join(dir, 'secret.bin');
-  const recFile = path.join(dir, 'secret.rec');
-  let last = { source: null, problems: [], protectedByOs: false };
-
-  const osAvailable = () => { try { return !!safeStorage && !!safeStorage.isEncryptionAvailable(); } catch { return false; } };
-
-  const sealPrimary = (json) => (osAvailable()
-    ? Buffer.concat([Buffer.from('E1'), safeStorage.encryptString(json)])
-    : Buffer.concat([Buffer.from('P1'), Buffer.from(json, 'utf8')]));
-  const openPrimary = (b) => {
-    const tag = b.subarray(0, 2).toString(), body = b.subarray(2);
-    if (tag === 'E1') { if (!safeStorage) throw new Error('нет safeStorage'); return safeStorage.decryptString(body); }
-    if (tag === 'P1') return body.toString('utf8');
-    throw new Error('неизвестный формат secret.bin');
-  };
-
-  const recKey = (salt) => { const i = identity(); return crypto.scryptSync(`bag-vault|${i.user}|${i.host}|${i.home}`, salt, 32, { N: 1 << 14 }); };
-  const sealRec = (json) => {
-    const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12);
-    const c = crypto.createCipheriv('aes-256-gcm', recKey(salt), iv);
-    const ct = Buffer.concat([c.update(json, 'utf8'), c.final()]);
-    return Buffer.concat([Buffer.from('R1'), salt, iv, c.getAuthTag(), ct]);
-  };
-  const openRec = (b) => {
-    if (b.subarray(0, 2).toString() !== 'R1' || b.length < 2 + 16 + 12 + 16 + 1) throw new Error('неизвестный формат secret.rec');
-    const salt = b.subarray(2, 18), iv = b.subarray(18, 30), tag = b.subarray(30, 46), ct = b.subarray(46);
-    const d = crypto.createDecipheriv('aes-256-gcm', recKey(salt), iv); d.setAuthTag(tag);
-    return Buffer.concat([d.update(ct), d.final()]).toString('utf8');
-  };
-
-  const valid = (o) => o && typeof o === 'object' && typeof o.priv === 'string' && typeof o.token === 'string' && o.priv && o.token;
-  const readJson = (file, open) => { const b = fs.readFileSync(file); const o = JSON.parse(open(b)); if (!valid(o)) throw new Error('в файле нет ключа или токена'); return o; };
-
-  function set(obj) {
-    const json = JSON.stringify(obj);
-    const problems = [];
-    let okRec = false, okPrimary = false;
-    try { writeAtomic(recFile, sealRec(json)); okRec = true; } catch (e) { problems.push('secret.rec: ' + e.message); }
-    try {
-      writeAtomic(primaryFile, sealPrimary(json));
-      okPrimary = true;
-      // сразу проверяем, что записанное читается (ключ ОС мог не сохраниться)
-      try { if (openPrimary(fs.readFileSync(primaryFile)) !== json) problems.push('secret.bin: после записи прочиталось другое'); }
-      catch (e) { problems.push('secret.bin не читается сразу после записи: ' + e.message); }
-    } catch (e) { problems.push('secret.bin: ' + e.message); }
-    last = { ...last, problems, protectedByOs: osAvailable() };
-    if (problems.length) log('секрет: ' + problems.join('; '));
-    if (!okRec && !okPrimary) throw new Error(problems.join('; ') || 'не удалось записать секрет');
-    return true;
-  }
-
-  /** { value, source: 'primary' | 'recovery' | null, problems: [...] }; ничего не бросает. */
-  function get() {
-    const problems = [];
-    const has = (f) => { try { return fs.existsSync(f); } catch { return false; } };
-    let value = null, source = null;
-    if (has(primaryFile)) {
-      try { value = readJson(primaryFile, openPrimary); source = 'primary'; } catch (e) { problems.push('secret.bin не открылся: ' + e.message); }
-    } else if (has(recFile)) problems.push('secret.bin отсутствует');
-    if (!value && has(recFile)) {
-      try { value = readJson(recFile, openRec); source = 'recovery'; } catch (e) { problems.push('secret.rec не открылся: ' + e.message); }
+  function copies(){
+    const problems=[];let p=null,r=null,exists=false;
+    for(const [file,type]of [[primaryFile,'primary'],[recFile,'recovery']]){
+      if(!fs.existsSync(file))continue;exists=true;
+      try{const record=readFile(file);if(type==='primary')p=record;else r=record;}
+      catch(_){problems.push(type==='primary'?'Основная копия секрета недоступна':'Резервная копия секрета недоступна');}
     }
-    last = { source, problems, protectedByOs: osAvailable() };
-    if (problems.length) log('секрет при запуске: ' + problems.join('; ') + (value ? ' → восстановлено из резервной копии' : ' → восстановить нечем'));
-    if (value && source === 'recovery') { try { set(value); } catch (e) { log('секрет: не удалось перезаписать основное хранилище: ' + e.message); } }
-    return { value, source, problems };
+    if(p&&r&&p.generation===r.generation&&!p.legacy&&!r.legacy&&JSON.stringify(p.value)!==JSON.stringify(r.value))
+      return {p,r,chosen:null,source:null,exists,problems:[...problems,'Защищённые копии секрета не совпадают']};
+    const chosen=(!p||r&&r.generation>p.generation)?r:p;
+    return {p,r,chosen,source:chosen?(chosen===p?'primary':'recovery'):null,exists,problems};
   }
-
-  function clear() {
-    for (const f of [primaryFile, recFile, primaryFile + '.tmp', recFile + '.tmp']) { try { fs.unlinkSync(f); } catch { /* файла нет */ } }
-    last = { source: null, problems: [], protectedByOs: osAvailable() };
-    return true;
+  function verifyWrite(file,tag,value,generation){
+    const json=JSON.stringify({version:2,generation,value});
+    if(Buffer.byteLength(json)>512*1024)throw Error('credential exceeds limit');
+    const body=safeStorage.encryptString(json);
+    writeAtomic(file,Buffer.concat([Buffer.from(tag),body]));
+    const check=readFile(file);
+    if(check.generation!==generation||JSON.stringify(check.value)!==JSON.stringify(value))throw Error('credential verification failed');
   }
-
-  return { get, set, clear, info: () => ({ ...last, protectedByOs: osAvailable() }), files: { primaryFile, recFile } };
+  function set(value){
+    if(!valid(value))throw Error('Не удалось сохранить ключ устройства');
+    if(!osAvailable())throw Error('Защита Windows недоступна; секрет не записан');
+    const c=copies();
+    if(c.exists&&!c.chosen)throw Error('Существующий ключ устройства не открыт; исходник сохранён');
+    const generation=(c.chosen?.generation||0)+1;
+    if(!Number.isSafeInteger(generation))throw Error('credential generation exhausted');
+    // Backup first; generation chooses the newest verified copy if a crash
+    // occurs before the primary is atomically replaced. No unsafe direct-write fallback.
+    try{verifyWrite(recFile,'R2',value,generation);verifyWrite(primaryFile,'E2',value,generation);}
+    catch(_){last={source:c.source,problems:['Защищённая запись не завершена'],protectedByOs:osAvailable()};log('Защищённая запись секрета не завершена');throw Error('Ключ устройства не подтверждён');}
+    last={source:'primary',problems:[],protectedByOs:true};return true;
+  }
+  function get(){
+    const c=copies(),value=c.chosen?.value||null;
+    last={source:c.source,problems:c.problems,protectedByOs:osAvailable()};
+    if(value&&(!c.p||!c.r||c.p.legacy||c.r.legacy||c.p.generation!==c.r.generation||c.source==='recovery')){
+      try{set(value);last={...last,source:c.source};log('Защищённые копии ключа проверены и восстановлены');}
+      catch(_){last={source:c.source,problems:[...c.problems,'Не удалось обновить защиту ключа'],protectedByOs:osAvailable()};}
+    }
+    return {value,source:c.source,problems:last.problems};
+  }
+  function clear(){
+    for(const f of [primaryFile,recFile,primaryFile+'.tmp',recFile+'.tmp'])try{fs.unlinkSync(f);}catch(e){if(e.code!=='ENOENT')throw Error('Не удалось удалить ключ устройства');}
+    last={source:null,problems:[],protectedByOs:osAvailable()};return true;
+  }
+  return {get,set,clear,info:()=>({...last,protectedByOs:osAvailable()}),files:{primaryFile,recFile}};
 }
-
-/** Короткий журнал оболочки рядом с данными: помогает понять, почему программа что-то не прочитала. Секретов в нём нет. */
-function createMainLog(file, { max = 120000, keep = 300 } = {}) {
-  const stamp = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
+/** Short privacy-safe journal. Caller only supplies fixed operational codes. */
+function createMainLog(file,{max=120000,keep=300}={}){
+  const stamp=()=>new Date().toISOString().replace('T',' ').slice(0,19);
   return {
-    write(text) {
-      try {
-        fs.appendFileSync(file, `${stamp()}  ${String(text).replace(/\s+/g, ' ').slice(0, 500)}\n`);
-        if (fs.statSync(file).size > max) fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').slice(-keep).join('\n'));
-      } catch { /* журнал не должен ронять программу */ }
-    },
-    read() { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } },
+    write(text){try{fs.appendFileSync(file,stamp()+'  '+String(text).replace(/\s+/g,' ').slice(0,500)+'\n',{mode:0o600});
+      if(fs.statSync(file).size>max)fs.writeFileSync(file,fs.readFileSync(file,'utf8').split('\n').slice(-keep).join('\n'),{mode:0o600});}catch(_){}},
+    read(){try{return fs.readFileSync(file,'utf8');}catch(_){return '';}}
   };
 }
-
-module.exports = { createVault, createMainLog, writeAtomic };
+module.exports={createVault,createMainLog,writeAtomic};

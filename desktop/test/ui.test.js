@@ -147,9 +147,23 @@ test('чат во время звонка: колонка сжимается в�
   await a.until(`!!document.querySelector('.ov .dlg')`, 5000);
   assert.equal(await a.ev(`(()=>{const o=document.querySelector('.ov');return Number(getComputedStyle(o).zIndex)>Number(getComputedStyle(document.querySelector('.call')).zIndex)})()`), true, 'окно должно быть поверх звонка');
   await a.ev(`document.querySelectorAll('.ov').forEach(e=>e.remove())`);
-  // файл из диалога выбора уходит как вложение
+  // File chosen during a call is reviewed first and only sent on explicit confirmation.
   await a.ev(`(()=>{const i=document.querySelector('.chat input[type=file]');const dt=new DataTransfer();dt.items.add(new File(['hello'],'в-звонке.txt',{type:'text/plain'}));i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await a.until(`[...document.querySelectorAll('.chat .msg')].some(e=>e.textContent.includes('в-звонке.txt'))`, 8000);
+  // Inspection is asynchronous: existence alone is not a clickable Send.
+  // Also insist on the real hit target rather than firing a DOM click.
+  await a.until(`(()=>{const b=document.querySelector('.bag-media-stage [title="Отправить медиа"]');return b&&!b.disabled})()`);
+  const hit=await a.ev(`(()=>{const b=document.querySelector('.bag-media-stage [title="Отправить медиа"]'),r=b.getBoundingClientRect(),e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2),o=b.closest('.bag-media-overlay'),call=document.querySelector('.call');return {actual:!!e&&b.contains(e),rect:[r.left,r.top,r.right,r.bottom],viewport:[innerWidth,innerHeight],target:e?.className||'',above:Number(getComputedStyle(o).zIndex)>Number(getComputedStyle(call).zIndex)}})()`);
+  assert.ok(hit.actual&&hit.above, 'Send must be a real visible target above the call: '+JSON.stringify(hit));
+  await rclick(a,'.bag-media-stage [title="Отправить медиа"]');
+  try {
+    await a.until(`!document.querySelector('.bag-media-stage') && __bag.client.state.messages.ui_bob?.some(m=>m.att?.name==='в-звонке.txt') && [...document.querySelectorAll('.chat .msg')].some(e=>e.textContent.includes('в-звонке.txt'))`, 15000);
+    await b.until(`__bag.client.state.messages.ui_alice?.some(m=>m.att?.name==='в-звонке.txt'&&m.att.kind==='file')`,15000);
+  } catch(e) {
+    console.log('Call media stage:',await a.ev(`JSON.stringify({stage:document.querySelector('.bag-stage-status')?.textContent,peer:__bag.openChat,busy:__bag.calls.busy,files:__bag.client.state.messages.ui_bob?.filter(m=>m.att).map(m=>({name:m.att.name,status:m.status,kind:m.att.kind}))})`));
+    throw e;
+  }
+  assert.equal(await a.ev(`!!document.querySelector('.call.with-chat')&&__bag.calls.busy`),true,'Sending a file must not end the call');
+  assert.equal(await b.ev(`!!document.querySelector('.call')&&__bag.calls.busy`),true,'Recipient call must remain active');
   // Esc в поле чата не сворачивает звонок
   await a.ev(`document.querySelector('.chat .composer textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
   assert.equal(await a.ev(`document.querySelector('.call').classList.contains('min')`), false);
@@ -326,7 +340,7 @@ async function restart(a) {
 }
 const okFiles = async (dir) => { const { existsSync } = await import('node:fs'); return existsSync(join(dir, 'secret.bin')) && existsSync(join(dir, 'secret.rec')); };
 
-test('перезапуск программы: аккаунт на месте, входить заново не нужно (секрет лежит в двух видах)', async () => {
+test('перезапуск программы: аккаунт на месте, входить заново не нужно (секрет хранится в двух защищённых копиях)', async () => {
   const a = await newApp(11, 'Вера', 'ui_vera');
   await sleep(1500);
   assert.ok(await okFiles(a.dir), 'secret.bin и secret.rec должны быть записаны сразу после входа');
@@ -337,20 +351,22 @@ test('перезапуск программы: аккаунт на месте, �
   await b.until(`document.querySelector('.conn')?.textContent==='в сети'`, 20000);   // и тот же токен принят сервером
 });
 
-test('основной файл секрета испорчен (ключ Windows потерян): аккаунт берётся из резервной копии и файл чинится', async () => {
+test('основной защищённый файл секрета испорчен: аккаунт берётся из защищённой резервной копии и файл чинится', async () => {
   const { writeFileSync, readFileSync } = await import('node:fs');
   const a = await newApp(12, 'Глеб', 'ui_gleb');
   await sleep(1500);
   const b0 = a; b0.kill(); await sleep(1500);
-  writeFileSync(join(a.dir, 'secret.bin'), Buffer.from('E1\x00испорчено'));
+  writeFileSync(join(a.dir, 'secret.bin'), Buffer.from('E2\x00испорчено'));
   const b = await launch(9400 + Math.floor(Math.random() * 400), a.dir); b.dir = a.dir; apps.push(b);
   await b.until(`!!document.querySelector('.app')`, 20000);
   assert.equal(await b.ev(`__bag.client.state.profile.id`), 'ui_gleb');
   await sleep(500);
   const fixed = readFileSync(join(a.dir, 'secret.bin')).subarray(0, 2).toString();
-  assert.ok(fixed === 'E1' || fixed === 'P1', 'основной файл перезаписан: ' + fixed);
+  assert.equal(fixed, 'E2', 'основная копия должна остаться под защитой ОС');
+  assert.equal(readFileSync(join(a.dir, 'secret.rec')).subarray(0, 2).toString(), 'R2', 'резервная копия тоже защищена ОС');
+  await b.until(`document.querySelector('.conn')?.textContent==='в сети'`, 20000);
   const log = readFileSync(join(a.dir, 'bag-main.log'), 'utf8');
-  assert.match(log, /восстановлено из резервной копии/);
+  assert.match(log, /Защищённые копии ключа проверены и восстановлены/);
 });
 
 test('локальная база сообщений пропала: остаёмся в том же аккаунте и честно говорим, что истории нет', async () => {
@@ -366,22 +382,32 @@ test('локальная база сообщений пропала: остаё�
 });
 
 test('база есть, а ключ прочитать нечем: не предлагаем регистрироваться поверх, показываем причину; «Войти заново» — по подтверждению', async () => {
-  const { rmSync } = await import('node:fs');
+  const { rmSync, readFileSync, existsSync } = await import('node:fs');
   const a = await newApp(14, 'Егор', 'ui_egor');
   await sleep(1500); a.kill(); await sleep(1500);
+  const historyKey = readFileSync(join(a.dir, 'history-key.bin'));
+  const historyBackup = readFileSync(join(a.dir, 'history-key.bak'));
+  const assertPreserved = () => {
+    assert.ok(existsSync(join(a.dir, 'IndexedDB')), 'локальная история не удалена');
+    assert.deepEqual(readFileSync(join(a.dir, 'history-key.bin')), historyKey);
+    assert.deepEqual(readFileSync(join(a.dir, 'history-key.bak')), historyBackup);
+  };
   rmSync(join(a.dir, 'secret.bin'), { force: true }); rmSync(join(a.dir, 'secret.rec'), { force: true });
   const b = await launch(9400 + Math.floor(Math.random() * 400), a.dir); b.dir = a.dir; apps.push(b);
   await b.until(`document.querySelector('.onb .sub')?.textContent==='Не удалось открыть сохранённый аккаунт'`, 20000);
   assert.equal(await b.ev(`document.querySelectorAll('.onb input').length`), 0, 'полей регистрации быть не должно');
-  assert.match(await b.ev(`document.querySelector('.onb .err').textContent`), /ключ устройства/);
+  assert.match(await b.ev(`document.querySelector('.onb .err').textContent`), /Ключ устройства недоступен\. История сохранена\./);
+  assertPreserved();
   // «Повторить» ничего не стирает: экран тот же
   await b.ev(`[...document.querySelectorAll('.onb .btn')].find(x=>x.textContent==='Повторить').click()`);
   await sleep(1500);
   await b.until(`document.querySelector('.onb .sub')?.textContent==='Не удалось открыть сохранённый аккаунт'`, 20000);
+  assertPreserved();
   // «Войти заново» требует подтверждения и только потом открывает обычный вход
   await b.ev(`[...document.querySelectorAll('.onb .btn')].find(x=>x.textContent==='Войти заново').click()`);
   await b.until(`!!document.querySelector('.ov')`);
   assert.equal(await b.ev(`document.querySelectorAll('.onb input').length`), 0);
+  assertPreserved();
   await b.ev(`[...document.querySelectorAll('.ov .btn')].find(x=>x.textContent==='Войти заново').click()`);
   await b.until(`document.querySelectorAll('.onb input').length>=3`, 20000);
 });
@@ -574,4 +600,77 @@ test('вёрстка: входящий звонок, панель звонка, 
   await a.ev(`document.querySelector('.call .cbtn[title="Завершить"]').click()`);
   await a.until(`!document.querySelector('.call')`);
   assert.deepEqual(bad, [], '\n' + bad.join('\n'));
+});
+
+// Rich chat interoperability: live local server, two actual Electron windows, no external maps.
+test('rich chat: advanced poll across clients, map consent, article/task, bulk selection', async () => {
+ const a=await newApp(110,'Алиса','rich_alice'),b=await newApp(111,'Боб','rich_bob');
+ await a.ev(`(()=>{const s=document.querySelector('.search input');s.value='rich_bob';s.dispatchEvent(new Event('input'));})()`);
+ await a.until(`!!document.querySelector('.chat-i')`);await a.ev(`document.querySelector('.chat-i').click()`);await a.until(`!!document.querySelector('.composer textarea')`);
+ const picker=async(x,name)=>{await x.ev(`document.querySelector('.composer .ibtn[title="Прикрепить"]').click()`);await x.until(`!!document.querySelector('.menu')`);await x.ev(`[...document.querySelectorAll('.menu button')].find(b=>b.textContent.trim()===${JSON.stringify(name)}).click()`);};
+ await picker(a,'Опрос');
+ await a.ev(`(()=>{document.querySelector('.rich-form input[placeholder="Текст вопроса"]').value='Вопрос паритета';const opts=document.querySelectorAll('.rich-option input:not([type="file"])');opts[0].value='Первый';opts[1].value='Второй';for(const l of document.querySelectorAll('.rich-check'))if(/Несколько ответов|Имена участников|Добавление вариантов/.test(l.textContent))l.querySelector('input').click();document.querySelector('.dlg .btn.primary').click();})()`);
+ await b.until(`[...document.querySelectorAll('.chat-i .prev')].some(e=>e.textContent.includes('Опрос'))`);await b.ev(`document.querySelector('.chat-i').click()`);
+ await b.until(`document.querySelectorAll('.rich-poll .rich-opt').length===2`);
+ await b.ev(`document.querySelectorAll('.rich-poll .rich-opt').forEach(x=>x.click());document.querySelector('.rich-poll .rich-actions .primary').click()`);
+ await a.until(`document.querySelectorAll('.rich-poll .rich-opt').length===2&&/Проголосовало: 1/.test(document.querySelector('.rich-poll').textContent)&&/Боб/.test(document.querySelector('.rich-poll').textContent)`);
+ await b.ev(`[...document.querySelectorAll('.rich-poll button')].find(x=>x.textContent==='+ Вариант').click();document.querySelector('.dlg input').value='Третий';document.querySelector('.dlg .btn.primary').click()`);
+ await a.until(`document.querySelectorAll('.rich-poll .rich-opt').length===3`);
+ await picker(a,'Геопозиция');
+ await a.ev(`(()=>{const a=document.querySelectorAll('.rich-form input');a[0].value='55.7558';a[0].dispatchEvent(new Event('input'));a[1].value='37.6176';a[1].dispatchEvent(new Event('input'));})()`);
+ await a.until(`!!document.querySelector('.rich-form canvas')`);
+ await a.ev(`document.querySelector('.dlg .btn.primary').click()`);
+ await b.until(`!!document.querySelector('.rich-location canvas')`);
+ assert.equal(await b.ev(`document.querySelector('.rich-location').textContent.includes('55.7558')`),false);
+ await b.ev(`[...document.querySelectorAll('.rich-location button')].find(x=>x.textContent==='Загрузить карту').click()`);
+ await b.until(`document.querySelector('.dlg h2').textContent.includes('Загрузить карту')`);
+ await b.ev(`[...document.querySelectorAll('.dlg .btn')].find(x=>x.textContent==='Отмена').click()`);
+ await picker(a,'Статья');await a.ev(`document.querySelector('.rich-form input').value='Статья тест';document.querySelector('.rich-form textarea').value='Текст';document.querySelector('.dlg .btn.primary').click()`);
+ await picker(a,'Задачи');await a.ev(`document.querySelector('.rich-form input').value='Задачи тест';document.querySelector('.rich-form textarea').value='Первое\\nВторое';document.querySelector('.dlg .btn.primary').click()`);
+ await b.until(`[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent.includes('☐ Первое'))&&[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent.includes('Статья тест'))`);
+ await a.ev(`(()=>{const m=[...document.querySelectorAll('.msg')].find(x=>x.textContent.includes('Статья тест'));const r=m.getBoundingClientRect();m.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left,clientY:r.top}));[...document.querySelectorAll('.menu button')].find(x=>x.textContent==='Выбрать').click();[...document.querySelectorAll('.msg .txt')].find(x=>x.textContent.includes('Задачи тест')).click()})()`);
+ await a.until(`document.querySelectorAll('.rich-selected').length===2`);
+ await a.ev(`[...document.querySelectorAll('.rich-selection button')].find(x=>x.textContent==='Переслать').click()`);await a.until(`document.querySelector('.dlg h2').textContent.includes('2')`);
+ await a.ev(`document.querySelector('.dlg select').value='rich_alice';document.querySelector('.dlg .btn.primary').click()`);
+ await a.until(`(__bag.client.state.messages.rich_alice||[]).filter(x=>x.reply==='↪ Переслано').length===2`);
+ await b.ev(`(()=>{const m=[...document.querySelectorAll('.msg')].find(x=>x.textContent.includes('Статья тест'));m.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:50,clientY:50}));[...document.querySelectorAll('.menu button')].find(x=>x.textContent==='Выбрать').click();[...document.querySelectorAll('.msg .txt')].find(x=>x.textContent.includes('Задачи тест')).click()})()`);
+ assert.equal(await b.ev(`[...document.querySelectorAll('.rich-selection button')].some(x=>x.textContent==='Удалить у всех')`),false);
+ await b.ev(`[...document.querySelectorAll('.rich-selection button')].find(x=>x.textContent==='Удалить у меня').click()`);await b.until(`document.querySelector('.dlg h2').textContent.includes('Удалить у меня')`);
+ await b.ev(`[...document.querySelectorAll('.dlg .btn')].find(x=>x.textContent==='Отмена').click()`);
+ assert.equal(await b.ev(`document.querySelectorAll('.rich-selected').length`),2);
+ await b.ev(`[...document.querySelectorAll('.rich-selection button')].find(x=>x.textContent==='Удалить у меня').click();[...document.querySelectorAll('.dlg button')].find(x=>x.textContent==='Удалить у меня').click()`);
+ await b.until(`![...document.querySelectorAll('.msg .txt')].some(x=>x.textContent.includes('Задачи тест'))`);
+ assert.ok(await a.ev(`[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent.includes('Задачи тест'))`));
+});
+
+// Actual Electron layout regression; DPI overrides emulate physical window at four scales.
+test('BAG glass appearance at 100/125/150/200%: keyboard, narrow layout, no clipped controls',async()=>{
+ const a=await newApp(119,'Очень длинное кириллическое имя профиля','design_alice');
+ await a.ev(`document.querySelector('.side .chat-i').click()`);await a.until(`!!document.querySelector('.composer textarea')`);
+ for(const scale of [1,1.25,1.5,2]){
+  const width=Math.floor(1440/scale),height=Math.floor(900/scale);
+  await a.cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:scale,mobile:false});
+  await sleep(150);
+  const ok=await a.ev(`(()=>{const view=innerWidth,r=document.querySelector('.composer').getBoundingClientRect();return r.left>=0&&r.right<=view+1&&[...document.querySelectorAll('.composer button,.composer textarea,.chat-h button')].filter(e=>e.getClientRects().length).every(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=view+1&&r.width>0&&r.height>0})})()`);
+  assert.ok(ok,'chat controls at '+scale);
+  // settings may be hidden by the intentional single-pane layout: use the back control.
+  if(await a.ev(`getComputedStyle(document.querySelector('.side')).display==='none'`))await a.ev(`document.querySelector('.narrow-back').click()`);
+  await a.ev(`document.querySelector('.side-h .ibtn[title="Настройки"]').click()`);await a.until(`!!document.querySelector('.ov nav button')`);
+  await a.ev(`[...document.querySelectorAll('.ov nav button')].find(x=>x.textContent==='Оформление').click()`);await a.until(`!!document.querySelector('.bag-glass-settings input[type=range]')`);
+  await a.ev(`(()=>{const s=document.querySelector('.bag-glass-settings select');s.value='natural';s.dispatchEvent(new Event('change'));const r=document.querySelector('.bag-glass-settings input[type=range]');r.value='120';r.dispatchEvent(new Event('input'));r.scrollIntoView({block:'center'});r.focus();})()`);
+  assert.equal(await a.ev(`__bag.prefs.glassQuality`),'natural');assert.equal(await a.ev(`__bag.prefs.glass.scale`),120);
+  const layout=await a.ev(`(()=>{const e=document.querySelector('.bag-glass-settings input[type=range]'),r=e.getBoundingClientRect(),pane=document.querySelector('.set .pane'),p=pane.getBoundingClientRect();return r.left>=p.left-1&&r.right<=p.right+1&&r.width>0&&pane.scrollWidth<=pane.clientWidth+2})()`);assert.ok(layout,'glass settings did not fit '+scale);
+  assert.equal(await a.ev(`document.activeElement.getAttribute('aria-label')`),'Размер панелей');
+  await a.ev(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);await a.until(`!document.querySelector('.ov')`);
+  if(!await a.ev(`!!document.querySelector('.composer textarea')`))await a.ev(`document.querySelector('.side .chat-i').click()`);
+ }
+ // Explicit narrow viewport and keyboard back navigation.
+ await a.cdp('Emulation.setDeviceMetricsOverride',{width:560,height:450,deviceScaleFactor:2,mobile:false});await sleep(150);
+ assert.equal(await a.ev(`getComputedStyle(document.querySelector('.side')).display`),'none');
+ await a.ev(`document.querySelector('.narrow-back').focus();document.querySelector('.narrow-back').click()`);await a.until(`getComputedStyle(document.querySelector('.side')).display!=='none'`);
+ await a.ev(`(()=>{const x=document.querySelector('.side .chat-i');x.focus();x.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))})()`);await a.until(`!!document.querySelector('.composer textarea')`);
+ await a.cdp('Emulation.clearDeviceMetricsOverride');
+ await a.cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-transparency',value:'reduce'},{name:'prefers-reduced-motion',value:'reduce'}]});await sleep(200);
+ if(await a.ev(`matchMedia('(prefers-reduced-transparency: reduce)').matches`))assert.equal(await a.ev(`__bag.glassAppearance.accessible&&__bag.glassAppearance.colors.chrome===1`),true);
+ await a.cdp('Emulation.setEmulatedMedia',{features:[]});
 });

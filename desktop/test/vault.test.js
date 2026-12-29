@@ -1,94 +1,67 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createRequire } from 'node:module';
-const { createVault, createMainLog } = createRequire(import.meta.url)('../vault.js');
-
-// «Windows» в миниатюре: ключ ОС — это просто строка; после «перезапуска без записи Local State» ключ другой и старое не расшифровывается
-const fakeOs = (key) => ({
-  isEncryptionAvailable: () => true,
-  encryptString: (s) => Buffer.from(key + '|' + Buffer.from(s, 'utf8').toString('base64')),
-  decryptString: (b) => { const [k, body] = b.toString().split('|'); if (k !== key) throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptString.'); return Buffer.from(body, 'base64').toString('utf8'); },
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,writeFileSync,existsSync,rmSync,mkdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';import {join} from 'node:path';import {createRequire} from 'node:module';import crypto from 'node:crypto';
+const {createVault,createMainLog}=createRequire(import.meta.url)('../vault.js');
+const fakeOs=material=>{
+  const key=crypto.createHash('sha256').update(material).digest();
+  return {isEncryptionAvailable:()=>true,encryptString:s=>{const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv);return Buffer.concat([iv,c.update(s,'utf8'),c.final(),c.getAuthTag()]);},decryptString:b=>{const d=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(0,12));d.setAuthTag(b.subarray(-16));return Buffer.concat([d.update(b.subarray(12,-16)),d.final()]).toString('utf8');}};
+};
+const me={user:'fixture-user',host:'fixture-PC',home:'C:\\Users\\fixture'};
+const secret={priv:'fixture-private',token:'fixture-token',id:'fixture',name:'Fixture',pub:'fixture-public',serverUrl:'wss://example.invalid'};
+const mk=(dir,key)=>createVault({dir,safeStorage:fakeOs(key),identity:()=>me,platform:'win32'});
+const tdir=()=>mkdtempSync(join(tmpdir(),'bag-vault-'));
+const legacyRecovery=()=>{
+  const salt=crypto.randomBytes(16),iv=crypto.randomBytes(12),key=crypto.scryptSync('bag-vault|'+me.user+'|'+me.host+'|'+me.home,salt,32,{N:1<<14}),c=crypto.createCipheriv('aes-256-gcm',key,iv);
+  const ct=Buffer.concat([c.update(JSON.stringify(secret),'utf8'),c.final()]);key.fill(0);return Buffer.concat([Buffer.from('R1'),salt,iv,c.getAuthTag(),ct]);
+};
+test('redundant protected credential copies, restart and recovery after primary damage',()=>{
+  const d=tdir();try{
+    const v=mk(d,'K1');assert.equal(v.get().value,null);assert.equal(v.set(secret),true);
+    assert.deepEqual(mk(d,'K1').get().value,secret);
+    assert.equal(readFileSync(join(d,'secret.bin')).subarray(0,2).toString(),'E2');
+    assert.equal(readFileSync(join(d,'secret.rec')).subarray(0,2).toString(),'R2');
+    for(const f of ['secret.bin','secret.rec'])assert(!readFileSync(join(d,f)).includes(Buffer.from(secret.priv)));
+    writeFileSync(join(d,'secret.bin'),Buffer.from('damaged'));
+    const recovered=mk(d,'K1').get();assert.equal(recovered.source,'recovery');assert.deepEqual(recovered.value,secret);
+    assert.equal(mk(d,'K1').get().source,'primary');
+  }finally{rmSync(d,{recursive:true,force:true});}
 });
-const me = { user: 'ivan', host: 'PC-1', home: 'C:\\Users\\ivan' };
-const secret = { priv: 'PRIV-KEY', token: 'TOKEN-1', id: 'ivan', name: 'Иван', pub: 'PUB', serverUrl: 'wss://x.test' };
-const mk = (dir, key, identity = () => me, logs = []) => createVault({ dir, safeStorage: fakeOs(key), identity, log: (t) => logs.push(t) });
-const tdir = () => mkdtempSync(join(tmpdir(), 'bag-vault-'));
-
-test('секрет записывается и читается, оба файла на месте', () => {
-  const d = tdir(), v = mk(d, 'K1');
-  assert.equal(v.get().value, null);
-  v.set(secret);
-  assert.ok(existsSync(join(d, 'secret.bin')) && existsSync(join(d, 'secret.rec')));
-  const r = mk(d, 'K1').get();
-  assert.deepEqual(r.value, secret); assert.equal(r.source, 'primary');
-  assert.ok(!readFileSync(join(d, 'secret.rec')).includes('PRIV-KEY'), 'в резервной копии ключ не лежит открытым текстом');
+test('different DPAPI user cannot open or overwrite credentials',()=>{
+  const d=tdir();try{mk(d,'K1').set(secret);const before=readFileSync(join(d,'secret.rec'));
+    const other=mk(d,'K2');assert.equal(other.get().value,null);assert.throws(()=>other.set({...secret,token:'other'}));assert.deepEqual(readFileSync(join(d,'secret.rec')),before);
+  }finally{rmSync(d,{recursive:true,force:true});}
 });
-
-test('ключ защиты ОС потерян после перезапуска: аккаунт берётся из резервной копии и основное хранилище чинится', () => {
-  const d = tdir(); mk(d, 'K1').set(secret);
-  const logs = [];
-  const r = mk(d, 'K2-новый-ключ', () => me, logs).get();   // Windows не сохранила прежний ключ
-  assert.deepEqual(r.value, secret); assert.equal(r.source, 'recovery');
-  assert.ok(logs.some((l) => l.includes('восстановлено из резервной копии')));
-  const again = mk(d, 'K2-новый-ключ').get();                 // основное хранилище перезаписано новым ключом
-  assert.equal(again.source, 'primary'); assert.deepEqual(again.value, secret);
+test('legacy P1/R1 remains recoverable and is upgraded only after safeStorage verification',()=>{
+  const d=tdir();try{
+    // Simulates the old insecure/recovery formats without writing actual credentials.
+    writeFileSync(join(d,'secret.bin'),Buffer.from('P1'+JSON.stringify(secret)));
+    writeFileSync(join(d,'secret.rec'),legacyRecovery());
+    const unavailable=createVault({dir:d,safeStorage:{isEncryptionAvailable:()=>false},identity:()=>me,platform:'win32'});
+    assert.deepEqual(unavailable.get().value,secret);assert.throws(()=>unavailable.set(secret));
+    assert.equal(readFileSync(join(d,'secret.rec')).subarray(0,2).toString(),'R1');
+    assert.deepEqual(mk(d,'K1').get().value,secret);
+    assert.equal(readFileSync(join(d,'secret.bin')).subarray(0,2).toString(),'E2');
+    assert.equal(readFileSync(join(d,'secret.rec')).subarray(0,2).toString(),'R2');
+  }finally{rmSync(d,{recursive:true,force:true});}
 });
-
-test('повреждены оба файла или нет секрета: ничего не придумываем, причина в списке проблем', () => {
-  const d = tdir(); mk(d, 'K1').set(secret);
-  writeFileSync(join(d, 'secret.bin'), Buffer.from('E1мусор')); writeFileSync(join(d, 'secret.rec'), Buffer.from('R1' + 'x'.repeat(80)));
-  const r = mk(d, 'K1').get();
-  assert.equal(r.value, null); assert.ok(r.problems.length >= 2);
+test('legacy E1 primary only still opens and migrates; old R1 recovery after lost key',()=>{
+  const d=tdir();try{
+    writeFileSync(join(d,'secret.bin'),Buffer.concat([Buffer.from('E1'),fakeOs('K1').encryptString(JSON.stringify(secret))]));
+    writeFileSync(join(d,'secret.rec'),legacyRecovery());
+    assert.deepEqual(mk(d,'K2').get().value,secret);assert.equal(mk(d,'K2').get().source,'primary');
+  }finally{rmSync(d,{recursive:true,force:true});}
 });
-
-test('резервная копия не читается на другом компьютере или под другим пользователем', () => {
-  const d = tdir(); mk(d, 'K1').set(secret);
-  rmSync(join(d, 'secret.bin'));
-  assert.equal(mk(d, 'K1', () => ({ ...me, host: 'OTHER-PC' })).get().value, null);
-  assert.equal(mk(d, 'K1', () => ({ ...me, user: 'petr' })).get().value, null);
-  assert.deepEqual(mk(d, 'K1').get().value, secret);          // а на своём — читается, даже если основного файла нет
+test('no new plaintext fallback when OS protection absent; explicit clear validates deletion',()=>{
+  const d=tdir();try{
+    const v=createVault({dir:d,safeStorage:{isEncryptionAvailable:()=>false},platform:'win32'});
+    assert.throws(()=>v.set(secret));assert(!existsSync(join(d,'secret.bin'))&&!existsSync(join(d,'secret.rec')));
+    const protectedV=mk(d,'K1');assert.throws(()=>protectedV.set({priv:'',token:''}));protectedV.set(secret);protectedV.clear();
+    assert.equal(protectedV.get().value,null);
+  }finally{rmSync(d,{recursive:true,force:true});}
 });
-
-test('защиты ОС нет (как на Linux без связки ключей): основное хранилище в открытом виде P1, резервное всё равно создаётся', () => {
-  const d = tdir();
-  const noOs = { isEncryptionAvailable: () => false };
-  const v = createVault({ dir: d, safeStorage: noOs, identity: () => me });
-  v.set(secret);
-  assert.equal(readFileSync(join(d, 'secret.bin')).subarray(0, 2).toString(), 'P1');
-  assert.deepEqual(createVault({ dir: d, safeStorage: noOs, identity: () => me }).get().value, secret);
-});
-
-test('прежний формат (только priv и token, старый secret.bin без резервной копии) читается', () => {
-  const d = tdir();
-  writeFileSync(join(d, 'secret.bin'), Buffer.concat([Buffer.from('E1'), fakeOs('K1').encryptString(JSON.stringify({ priv: 'p', token: 't' }))]));
-  const r = mk(d, 'K1').get();
-  assert.equal(r.value.priv, 'p'); assert.equal(r.source, 'primary');
-});
-
-test('пустые или без ключа данные считаются отсутствующими; clear удаляет всё', () => {
-  const d = tdir(); const v = mk(d, 'K1');
-  v.set({ priv: '', token: '' });
-  assert.equal(mk(d, 'K1').get().value, null);
-  v.set(secret); v.clear();
-  assert.ok(!existsSync(join(d, 'secret.bin')) && !existsSync(join(d, 'secret.rec')));
-  assert.equal(v.get().value, null);
-});
-
-test('запись при недоступной папке не роняет чтение и сообщает об ошибке', () => {
-  const d = join(tdir(), 'нет', 'такой'); // папки нет
-  const v = mk(d, 'K1');
-  assert.throws(() => v.set(secret));
-  assert.equal(v.get().value, null);
-  mkdirSync(d, { recursive: true });
-  assert.doesNotThrow(() => v.set(secret));
-});
-
-test('журнал оболочки обрезается, чтобы не расти бесконечно', () => {
-  const f = join(tdir(), 'bag-main.log'); const l = createMainLog(f, { max: 2000, keep: 10 });
-  for (let i = 0; i < 200; i++) l.write('строка номер ' + i);
-  const lines = l.read().trim().split('\n');
-  assert.ok(lines.length < 80 && lines.at(-1).includes('строка номер 199'));
+test('journal bounded; failed directory write does not invent data',()=>{
+  const d=tdir();try{const missing=join(d,'missing'),v=mk(missing,'K1');assert.throws(()=>v.set(secret));assert.equal(v.get().value,null);
+    mkdirSync(missing);assert(v.set(secret));const f=join(d,'bag-main.log'),log=createMainLog(f,{max:2000,keep:10});
+    for(let i=0;i<200;i++)log.write('fixture event '+i);assert(log.read().includes('fixture event 199'));assert(log.read().length<4000);
+  }finally{rmSync(d,{recursive:true,force:true});}
 });

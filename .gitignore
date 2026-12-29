@@ -20,3 +20,9 @@ server/users.json.*
 *.sqlite3-shm
 *.sqlite.key
 *.rollback.private.json
+# Private Windows local vault files and partial update downloads.
+history-key.bin
+history-key.bak
+secret.bin
+secret.rec
+.bag-update-*.part

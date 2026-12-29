@@ -116,7 +116,9 @@ const PAGE_SRC = String.raw`(() => {
         const centeredX = !k.hasText || cs.textAlign === 'center' || cs.justifyContent === 'center' || cs.placeItems.includes('center') || cs.display === 'grid' && cs.justifyItems === 'center';
         const dx = cx - ex;
         if (Math.abs(dy) > 1.6 && !el.matches('.tcard')) add(el, 'center-y', 'содержимое смещено по вертикали на ' + dy.toFixed(1) + 'px');
-        if (!isRow && centeredX && Math.abs(dx) > 1.6) add(el, 'center-x', 'содержимое смещено по горизонтали на ' + dx.toFixed(1) + 'px');
+        // Profile is an intentionally left-aligned avatar/text row; role=button makes it keyboard-accessible.
+        // Keep hit, clipping, bounds, size and vertical checks; it is not a centered icon button.
+        if (!isRow && !el.matches('.side-h > .me[role=button]') && centeredX && Math.abs(dx) > 1.6) add(el, 'center-x', 'содержимое смещено по горизонтали на ' + dx.toFixed(1) + 'px');
         // выход содержимого за кнопку
         if (k.left < r.left - 1 || k.right > r.right + 1 || k.top < r.top - 1 || k.bottom > r.bottom + 1) add(el, 'overflow', 'содержимое выходит за границы кнопки');
         if (k.svgBox && !k.hasText && (k.svgBox.width > r.width + 0.5 || k.svgBox.height > r.height + 0.5)) add(el, 'overflow', 'значок крупнее кнопки');
