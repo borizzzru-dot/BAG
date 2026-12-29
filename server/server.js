@@ -276,11 +276,25 @@ const migratePending = Object.values(originalPending).some((list) => Array.isArr
 let pending = validPending(originalPending);
 if (migratePending) writeAtomic(PENDING_FILE, pending);
 const pendingBytes = (list) => (list || []).reduce((a, it) => a + it.bytes, 0);
+let ackCleanupDirty = false, ackCleanupRetryAt = 0;
 function commitPending(next) {
+  // New acceptance still requires the complete queue to reach disk first.
   writeAtomic(PENDING_FILE, next);
   pending = next;
+  ackCleanupDirty = false;
+  ackCleanupRetryAt = 0;
 }
-function prunePending() {
+// Recipient durable ACK already means its copy is saved. Batch only removal
+// of ACKed entries. A crash before this flush may replay an idempotent envelope,
+// never lose a queued message. Any intervening enqueue commits removals too.
+function flushAckCleanup() {
+  if (!ackCleanupDirty || Date.now()<ackCleanupRetryAt) return;
+  try { commitPending(pending); }
+  catch (e) { ackCleanupRetryAt=Date.now()+2000;console.error('ACK cleanup persist:',e.code||e.name); }
+}
+const ackCleanupSweep=setInterval(flushAckCleanup,250);
+ackCleanupSweep.unref();
+function freshPendingSnapshot() {
   const next = dict(pending), now = Date.now();
   let changed = false;
   for (const [key, list] of Object.entries(next)) {
@@ -289,24 +303,29 @@ function prunePending() {
     changed = true;
     if (fresh.length) next[key] = fresh; else delete next[key];
   }
+  return {next,changed};
+}
+function prunePending() {
+  const {next,changed}=freshPendingSnapshot();
   if (changed) commitPending(next);
 }
-function removePending(key, predicate) {
+function removePending(key, predicate, durableRecipientAck=false) {
   const list = pending[key];
   if (!list) return;
   const rest = list.filter((it) => !predicate(it));
   if (rest.length === list.length) return;
   const next = dict(pending);
   if (rest.length) next[key] = rest; else delete next[key];
-  commitPending(next);
+  if(durableRecipientAck){pending=next;ackCleanupDirty=true;}
+  else commitPending(next);
 }
 function enqueueMany(keys, out, senderDevice) {
-  prunePending();
-  const next = dict(pending), accepted = [], rejected = [];
+  const fresh=freshPendingSnapshot();
+  const next = fresh.next, accepted = [], rejected = [];
   let total = Object.values(next).reduce((n, list) => n + pendingBytes(list), 0);
   const bytes = Buffer.byteLength(JSON.stringify(out));
   const stable = out.opId || (['msg', 'sync', 'ack'].includes(out.type) ? out.id : null);
-  let changed = false;
+  let changed = fresh.changed;
   for (const key of keys) {
     const list = next[key] || [];
     const deliveryId = stable
@@ -328,7 +347,7 @@ function enqueueMany(keys, out, senderDevice) {
 // concurrent HTTP requests, and use the existing per-device throttle.
 const pendingWakes = new Map();
 let fallbackActive = 0;
-function schedulePendingWake(id,d,delay=8000) {
+function schedulePendingWake(id,d,delay=3000) {
   if (!fcm || !d?.fcm) return;
   const key=qkey(id,d.h);
   const messages=(pending[key]||[]).filter(it=>it.out.type==='msg');
@@ -358,7 +377,7 @@ function sweepPendingWakes(){
     void wakeDevice(wake.id,d,'msg').finally(()=>{fallbackActive--;});
   }
 }
-const wakeSweep=setInterval(sweepPendingWakes,5000);
+const wakeSweep=setInterval(sweepPendingWakes,1000);
 wakeSweep.unref();
 // A restart must not strand persisted messages for sleeping devices.
 if (fcm) {
@@ -771,7 +790,7 @@ wss.on('connection', (ws, req) => {
       }
       case 'delivery-ack': {
         if (!ws.durableAck || !str(m.deliveryId, 128) || !ws.inFlight.has(m.deliveryId)) return;
-        removePending(qkey(ws.id, ws.dev), (it) => it.deliveryId === m.deliveryId && QUEUE_TYPES.has(it.out.type));
+        removePending(qkey(ws.id, ws.dev), (it) => it.deliveryId === m.deliveryId && QUEUE_TYPES.has(it.out.type), true);
         ws.inFlight.delete(m.deliveryId);
         flushPending(ws);
         return;
@@ -903,13 +922,15 @@ wss.on('connection', (ws, req) => {
       }
       case 'push-token': {
         const rec = users[ws.id], dev = rec && rec.devices.find((x) => x.h === ws.dev);
-        if (dev && typeof m.token === 'string' && m.token.length > 20 && m.token.length < 400) { dev.fcm = m.token; saveUsers(); }
+        if (dev && typeof m.token === 'string' && m.token.length > 20 && m.token.length < 400) {
+          if(dev.fcm!==m.token){dev.fcm=m.token;saveUsers();}
+        }
         else if (dev && m.token === '' && dev.fcm) { delete dev.fcm; saveUsers(); }
         return;
       }
       case 'avatar': {
         const d = m.data;
-        if (!str(d, 60000)) return;
+        if (!str(d, 60000) || users[ws.id].avatar === d) return;
         users[ws.id].avatar = d;
         saveUsers();
         const set = watchers.get(ws.id);
@@ -1049,6 +1070,10 @@ wss.on('connection', (ws, req) => {
           let result;
           try { result = enqueueMany(targets.map((d) => qkey(to, d.h)), out, ws.dev); }
           catch (e) { console.error('queue persist:', e.code || e.name); undelivered(ws, m, to, 'storage'); return; }
+          // Acceptance depends only on the successful durable enqueue, never
+          // recipient serialization, a sleeping socket or an FCM round trip.
+          const complete = !result.rejected.length && (targets.length > 0 || self);
+          if (complete && ws.durableAck) send(ws, { type: 'accepted', to, kind: m.type, id: m.id, ...(m.opId ? { opId: m.opId } : {}) });
           for (const d of targets) if (result.accepted.includes(qkey(to, d.h))) {
             const w = live.get(d.h);
             if (w?.readyState === 1) {
@@ -1059,8 +1084,7 @@ wss.on('connection', (ws, req) => {
               schedulePendingWake(to,d,20000);
             }
           }
-          if (result.rejected.length || (!targets.length && !self)) { undelivered(ws, m, to, 'queue-full'); return; }
-          if (ws.durableAck) send(ws, { type: 'accepted', to, kind: m.type, id: m.id, ...(m.opId ? { opId: m.opId } : {}) });
+          if (!complete) { undelivered(ws, m, to, 'queue-full'); return; }
           if (!targets.some((d) => live.has(d.h)) && targets.length) send(ws, { type: 'queued', to, kind: m.type, id: m.id });
           return;
         }
@@ -1142,7 +1166,7 @@ const hb = setInterval(() => {
     try { ws.ping(); } catch (_) {}
   }
 }, 15000);
-wss.on('close', () => { clearInterval(hb); clearInterval(wakeSweep); clearInterval(presenceSweep); });
+wss.on('close', () => { clearInterval(hb); clearInterval(wakeSweep); clearInterval(presenceSweep); clearInterval(ackCleanupSweep); flushAckCleanup(); });
 
 if (require.main === module) {
   const HOST = process.env.HOST || '0.0.0.0';

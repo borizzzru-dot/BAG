@@ -3,7 +3,7 @@ package app.bag.messenger.ui.chat
 import app.bag.messenger.data.Message
 import app.bag.messenger.data.MsgStatus
 
-internal enum class MessageMenuAction { REPLY, COPY, FORWARD, PIN, UNPIN, EDIT, REMIND, RETRY, SELECT, DELETE }
+internal enum class MessageMenuAction { REPLY, COPY, FORWARD, PIN, UNPIN, EDIT, REMIND, RETRY, REPORT_GIF, SELECT, DELETE }
 
 internal fun messageMenuActions(
     message: Message,
@@ -22,6 +22,7 @@ internal fun messageMenuActions(
         add(if (pinnedId == message.id) MessageMenuAction.UNPIN else MessageMenuAction.PIN)
     if (!departed && canEditSelectedMessage(message)) add(MessageMenuAction.EDIT)
     if (!failed) add(MessageMenuAction.REMIND)
+    if (!failed && message.att == null && KlipyReference.parse(message.text) != null) add(MessageMenuAction.REPORT_GIF)
     add(MessageMenuAction.SELECT)
     add(MessageMenuAction.DELETE)
 }

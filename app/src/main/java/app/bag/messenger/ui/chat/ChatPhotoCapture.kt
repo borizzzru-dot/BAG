@@ -12,16 +12,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 private const val CAMERA_CACHE = "camera"
@@ -54,21 +50,20 @@ private class ChatTakePicture : ActivityResultContracts.TakePicture() {
 
 /**
  * Launch the device camera after a deliberate tap and only then ask for permission.
- * Its own shutter/review acts as confirmation. Reuse the normal compressed photo
- * import and always remove the private temporary original (including cancel/failure).
+ * Hand the private temporary original to the local preview. The shutter alone
+ * never sends a message. The receiver of onCaptured owns and cleans the draft.
  */
 @Composable
 internal fun rememberChatPhotoCapture(
     peerId: String,
     onCameraOpening: () -> Unit,
     canOpen: () -> Boolean,
-    sendPhoto: (Uri) -> Boolean,
+    onCaptured: (File) -> Unit,
     onError: (String) -> Unit,
 ): () -> Unit {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val latestPeer by rememberUpdatedState(peerId)
-    val latestSend by rememberUpdatedState(sendPhoto)
+    val latestCaptured by rememberUpdatedState(onCaptured)
     val latestOpening by rememberUpdatedState(onCameraOpening)
     val latestCanOpen by rememberUpdatedState(canOpen)
     val latestError by rememberUpdatedState(onError)
@@ -93,17 +88,8 @@ internal fun rememberChatPhotoCapture(
             draft?.delete()
             latestError("Камера не сохранила фото")
         } else {
-            val sender = latestSend
-            val job = scope.launch {
-                try {
-                    val sent = withContext(Dispatchers.IO) { runCatching { sender(Uri.fromFile(draft)) }.getOrDefault(false) }
-                    if (!sent) latestError("Не удалось отправить фото")
-                } finally {
-                    draft.delete()
-                }
-            }
-            // Handles a screen being disposed before the coroutine enters its body.
-            job.invokeOnCompletion { draft.delete() }
+            try { latestCaptured(draft) }
+            catch (_: Exception) { draft.delete(); latestError("Не удалось подготовить фото") }
         }
     }
     fun openCamera(owner: String) {

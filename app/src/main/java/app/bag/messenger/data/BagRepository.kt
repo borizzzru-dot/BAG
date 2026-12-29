@@ -115,6 +115,11 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private val lastSend = mutableMapOf<String, Long>()
     private val acceptanceWatchdog = AcceptanceWatchdog()
     private val largeResendMutex = Mutex()
+    private val activeResends = ConcurrentHashMap.newKeySet<Pair<String, String>>()
+    private val smallResendSlots = kotlinx.coroutines.sync.Semaphore(8)
+    private var scannedOutboxMap: Map<String, List<Message>>? = null
+    private var scannedOutbox: List<Message> = emptyList()
+    private var lastOutgoingNudge = -10_000L
     private var incomingReplayJob: Job? = null
     private var drainingOps = false
     private var helloWaiter: CompletableDeferred<String?>? = null
@@ -123,6 +128,9 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     // All synchronization/state fields must exist before launching IO coroutines
     // in init. A loaded state may be persisted immediately on another dispatcher.
     private val saveLock = Any()
+    // Immutable snapshots already committed by outbox/ACK/autosave need no
+    // repeated whole-history encryption and disk synchronization.
+    private var persistedSnapshot: AppState? = null
     private var lastPrune = 0L
     @Volatile var turn: JSONObject? = null
     val typingWho = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -167,18 +175,22 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }
         }
         scope.launch {
+            var maintenanceTick = 0
             while (true) {
-                delay(10_000)
+                delay(OUTBOX_TICK_MS)
+                maintenanceTick = (maintenanceTick + 1) % 5
                 if (signaling.state.value == ConnState.ONLINE) {
-                    val unsent = _state.value.messages.values.flatten().filter { it.fromMe && it.status == MsgStatus.SENDING }
-                    if (acceptanceWatchdog.expired(unsent.map { it.chatId to it.id }.toSet(), android.os.SystemClock.elapsedRealtime()) && !signaling.hasQueuedFrames) {
+                    val unsent = pendingOutgoing()
+                    if (acceptanceWatchdog.expired(unsent.map { it.chatId to it.id }.toSet(), android.os.SystemClock.elapsedRealtime(), activeResends.toSet()) && !signaling.hasQueuedFrames) {
                         acceptanceWatchdog.clear()
                         reconnect() // stable ids and local encrypted queue survive reconnect
                         continue
                     }
                     unsent.forEach { resend(it) }
-                    drainOps()
-                    if (_state.value.pendingAudienceUpdate || _state.value.pendingContactsUpdate) sendPrivacy()
+                    if (maintenanceTick == 0) {
+                        drainOps()
+                        if (_state.value.pendingAudienceUpdate || _state.value.pendingContactsUpdate) sendPrivacy()
+                    }
                 }
             }
         }
@@ -187,6 +199,18 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         // отложенные сообщения и напоминания: проверка раз в 15 секунд, пока жив процесс; в остальное время будит AlarmManager
         scope.launch { while (true) { delay(15_000); processDue() } }
         scope.launch { delay(2_000); processDue(); rearmAlarm() }
+    }
+
+    /** Outbox scan is cached by immutable message-map identity; ordinary UI
+     * settings/draft changes and idle watchdog ticks do not traverse history. */
+    @Synchronized private fun pendingOutgoing(): List<Message> {
+        val source = _state.value.messages
+        if (source !== scannedOutboxMap) {
+            scannedOutbox = source.values.asSequence().flatMap { it.asSequence() }
+                .filter { it.fromMe && it.status == MsgStatus.SENDING }.toList()
+            scannedOutboxMap = source
+        }
+        return scannedOutbox
     }
 
     // ---------------- папки чатов ----------------
@@ -264,6 +288,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             if (storageBlocked) return false
             return try {
                 val snapshot = _state.value
+                if (snapshot === persistedSnapshot && atomicState.baseFile.exists()) return true
                 val bytes = vault.encryptLocal(snapshot.toJson().toString().toByteArray(Charsets.UTF_8), "state")
                 KeyVault.atomicWrite(atomicState, bytes)
                 File(file.path + ".tmp").delete()
@@ -273,6 +298,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     attachments.pruneUnused(used)
                 }
                 _persistenceError.value = null
+                persistedSnapshot = snapshot
                 true
             } catch (_: Exception) {
                 _persistenceError.value = "Не удалось записать данные. Проверьте свободное место и доступность защищённого хранилища."
@@ -738,16 +764,48 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private fun scheduleIncomingReplay() {
         if (incomingReplayJob?.isActive == true) return
         incomingReplayJob = scope.launch {
-            delay(15_000)
-            if (signaling.state.value == ConnState.ONLINE) reconnect()
+            // Do not stall the four server delivery slots for another 15s.
+            // Avoid interrupting active socket writes.
+            while (true) {
+                delay(4_000)
+                if (signaling.state.value != ConnState.ONLINE) break
+                if (!signaling.hasQueuedFrames) { reconnect(); break }
+            }
         }
+    }
+
+    private fun sendDeliveryAck(deliveryId: String) {
+        if (!signaling.send(JSONObject().put("type", "delivery-ack").put("deliveryId", deliveryId)))
+            scheduleIncomingReplay()
+    }
+
+    private fun noteDelivery(d: String) {
+        if (d.isNotBlank() && d !in _state.value.deliveredOps)
+            mutate { it.copy(deliveredOps = it.deliveredOps + d) }
+    }
+
+    private fun sendIncomingReceipt(m: JSONObject): Boolean =
+        !_state.value.settings.sendReceipts ||
+            signaling.send(JSONObject().put("type", "ack").put("to", m.optString("from")).put("id", m.optString("id")))
+
+    /** Retry the genuine user receipt on replay only for a known local message,
+     * not for an invalid envelope previously retired from the transport. */
+    private fun knownIncomingMessage(m: JSONObject): Boolean {
+        if (m.optString("type") != "msg") return false
+        val from = m.optString("from").lowercase()
+        val id = m.optString("id")
+        val snapshot = _state.value
+        return snapshot.messages[from].orEmpty().any { !it.fromMe && it.id == id } ||
+            snapshot.chats.any { c -> c.isGroup && from in c.members &&
+                snapshot.messages[c.id].orEmpty().any { !it.fromMe && it.from == from && it.id == id } }
     }
 
     private suspend fun processDurable(m: JSONObject) {
         val deliveryId = m.optString("deliveryId")
         if (deliveryId.isNotBlank() && deliveryId in _state.value.deliveredOps) {
-            if (withContext(Dispatchers.IO) { writeState() }) signaling.send(JSONObject().put("type", "delivery-ack").put("deliveryId", deliveryId))
-            else scheduleIncomingReplay()
+            if (!withContext(Dispatchers.IO) { writeState() }) { scheduleIncomingReplay(); return }
+            if (knownIncomingMessage(m) && !sendIncomingReceipt(m)) { scheduleIncomingReplay(); return }
+            sendDeliveryAck(deliveryId)
             return
         }
         val done = when (m.optString("type")) {
@@ -762,10 +820,16 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             return
         }
         if (deliveryId.isNotBlank()) {
-            mutate { s -> s.copy(deliveredOps = s.deliveredOps + deliveryId) }
-            if (withContext(Dispatchers.IO) { writeState() }) {
-                signaling.send(JSONObject().put("type", "delivery-ack").put("deliveryId", deliveryId))
-            } else scheduleIncomingReplay()
+            // A valid message and its id were durably committed together by
+            // onIncomingMessage. No second whole-history write before freeing
+            // its server delivery slot.
+            if (m.optString("type") == "msg" && deliveryId in _state.value.deliveredOps) {
+                sendDeliveryAck(deliveryId)
+                return
+            }
+            noteDelivery(deliveryId)
+            if (withContext(Dispatchers.IO) { writeState() }) sendDeliveryAck(deliveryId)
+            else scheduleIncomingReplay()
         }
     }
 
@@ -805,7 +869,14 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 val by = msg.acceptedBy + to
                 msg.copy(acceptedBy = by, status = if (msg.status != MsgStatus.DELIVERED && group.members.filter { it != myId }.all { it in by }) MsgStatus.SENT else msg.status)
             }
-        } else if (s.messages[to].orEmpty().any { it.id == id && it.fromMe }) setStatus(to, id, MsgStatus.SENT, MsgStatus.SENDING)
+            if (_state.value.messages[group.id].orEmpty().any { it.id == id && it.status != MsgStatus.SENDING })
+                acceptanceWatchdog.forget(group.id to id)
+        } else if (s.messages[to].orEmpty().any { it.id == id && it.fromMe }) {
+            // Server acceptance is authoritative even if an earlier duplicate
+            // attempt was reported failed. Never demote a delivered message.
+            acceptanceWatchdog.forget(to to id)
+            setStatus(to, id, MsgStatus.SENT)
+        }
     }
 
     private fun handle(m: JSONObject) {
@@ -830,8 +901,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 lastSend.clear()
                 drainOps()
                 // повторная отправка неотправленных
-                _state.value.messages.values.flatten().filter { it.fromMe && it.status == MsgStatus.SENDING }
-                    .forEach { resend(it) }
+                pendingOutgoing().forEach { resend(it) }
             }
             "error" -> helloWaiter?.complete(m.optString("code", "error"))
             "disconnected" -> {
@@ -918,7 +988,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     val mid = m.optString("id")
                     val chat = _state.value.chats.firstOrNull { it.isGroup && target in it.members && _state.value.messages[it.id].orEmpty().any { x -> x.id == mid && x.fromMe } }
                     acceptanceWatchdog.forget((chat?.id ?: target) to mid)
-                    setStatus(chat?.id ?: target, mid, MsgStatus.FAILED)
+                    // A late rejection of a retransmission cannot undo a real acceptance.
+                    setStatus(chat?.id ?: target, mid, MsgStatus.FAILED, MsgStatus.SENDING)
                     if (appInForeground) {
                         val hint = when (m.optString("reason")) {
                             "recipient-update-required" -> "Для большого файла обновите BAG на устройствах получателя и повторите отправку."
@@ -1239,8 +1310,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 Notifier.message(ctx, chatId, nameOf(chatId), text, silent = chat?.silent == true)
             }
         }
-        if (!withContext(Dispatchers.IO) { writeState() }) return false
-        if (_state.value.settings.sendReceipts) signaling.send(JSONObject().put("type", "ack").put("to", from).put("id", id))
+        val deliveryId = m.optString("deliveryId")
+        if (!commitIncomingReceipt(
+                mark = { noteDelivery(deliveryId) },
+                persist = { withContext(Dispatchers.IO) { writeState() } },
+                rollback = { if (deliveryId.isNotBlank()) mutate { it.copy(deliveredOps = it.deliveredOps - deliveryId) } },
+                receipt = { sendIncomingReceipt(m) },
+            )) return false
         _typing.update { it - from }
         return true
     }
@@ -1345,7 +1421,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     /** Durable actions are sent only after their local outbox has been written. */
     private fun drainOps() {
-        if (drainingOps || signaling.state.value != ConnState.ONLINE || myId == null) return
+        if (drainingOps || signaling.state.value != ConnState.ONLINE || myId == null || _state.value.pendingOps.isEmpty()) return
         drainingOps = true
         scope.launch {
             try {
@@ -1706,29 +1782,42 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             id, peer, true, t, System.currentTimeMillis(),
             MsgStatus.SENDING, replyText, att,
         )
-        mutate { s ->
+        // Start durable outbox persistence immediately even when offline or
+        // all bounded send slots are occupied. Wire sends still verify commit.
+        mutateNow(true) { s ->
             val chat = s.chats.find { it.id == peer } ?: Chat(peer)
             s.copy(
                 messages = s.messages + (peer to (s.messages[peer].orEmpty() + msg)),
                 chats = upsertChat(s.chats, chat.copy(lastTime = msg.time, archived = false, draft = "")),
             )
         }
+        if (signaling.state.value != ConnState.ONLINE) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastOutgoingNudge >= 3_000L) {
+                lastOutgoingNudge = now
+                if (signaling.hasSession) signaling.retryPendingConnection() else connectIfReady()
+            }
+        }
         resend(msg)
     }
 
     /** Фото из галереи. Возвращает false, если не удалось подготовить файл. */
-    fun sendPhoto(peer: String, uri: android.net.Uri, caption: String = ""): Boolean {
+    fun sendPhoto(peer: String, uri: android.net.Uri, caption: String = "", canSend: () -> Boolean = { true }): Boolean {
+        if (!canSend()) return false
         val id = UUID.randomUUID().toString()
         val a = attachments.importPhoto(id, uri) ?: return false
+        if (!canSend()) { attachments.fileOf(a)?.delete(); return false }
         sendMessage(peer, caption, null, a, id)
         return true
     }
 
     /** Файл или музыка (до 100 МиБ). Возвращает false, если файл слишком большой или не читается. */
-    fun sendFile(peer: String, uri: android.net.Uri, kind: String): Boolean {
+    fun sendFile(peer: String, uri: android.net.Uri, kind: String, caption: String = "", mimeOverride: String? = null, canSend: () -> Boolean = { true }): Boolean {
+        if (!canSend()) return false
         val id = UUID.randomUUID().toString()
-        val a = attachments.importFile(id, uri, kind) ?: return false
-        sendMessage(peer, "", null, a, id)
+        val a = attachments.importFile(id, uri, kind, mimeOverride) ?: return false
+        if (!canSend()) { attachments.fileOf(a)?.delete(); return false }
+        sendMessage(peer, caption, null, a, id)
         return true
     }
 
@@ -1917,12 +2006,11 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val others = chat.members.filter { it != me && it !in m.acceptedBy }
         if (others.any { keyFor(it) == null }) {
             if (signaling.state.value != ConnState.ONLINE) return
-            scope.launch {
-                val keys = others.map { messagePeerKey(it) }
-                if (keys.all { it == MessagePeerKey.READY }) resend(m)
-                else if (keys.any { it == MessagePeerKey.UNAVAILABLE }) setStatus(m.chatId, m.id, MsgStatus.FAILED, MsgStatus.SENDING)
+            for (peer in others) when (messagePeerKey(peer)) {
+                MessagePeerKey.READY -> Unit
+                MessagePeerKey.RETRY -> return
+                MessagePeerKey.UNAVAILABLE -> { setStatus(m.chatId, m.id, MsgStatus.FAILED, MsgStatus.SENDING); return }
             }
-            return
         }
         val payload = JSONObject().put("text", m.text).put("reply", m.replyText.orEmpty())
             .put("name", _state.value.profile?.name.orEmpty())
@@ -1947,6 +2035,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             if (!sendMessageFrame(m, messagePacket(me, to, m, key, plain, manifest))) { ok = false; break }
             else if (signaling.durableAck) noteAcceptance(m)
         }
+        if (!ok) acceptanceWatchdog.forget(m.chatId to m.id)
         if (ok) keyFor(me)?.let { own ->
             val sid = "s-" + m.id
             val enc = withContext(Dispatchers.Default) {
@@ -1956,23 +2045,26 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             ok = sendMessageFrame(m, JSONObject().put("type", "sync").put("to", me).put("id", sid).put("enc", enc), reportOversize = false)
         }
         if (ok && !signaling.durableAck) setStatus(m.chatId, m.id, MsgStatus.SENT, onlyFrom = MsgStatus.SENDING)
-        else if (m.status != MsgStatus.SENDING) setStatus(m.chatId, m.id, MsgStatus.SENDING)
     }
 
     private fun resend(m: Message) {
         // Group notices use the persistent encrypted operation queue, not regular message replay.
-        if (_state.value.pendingOps.any { it.type == "msg" && it.targetId == m.id }) return
+        if (signaling.state.value != ConnState.ONLINE || _state.value.pendingOps.any { it.type == "msg" && it.targetId == m.id }) return
+        val identity = m.chatId to m.id
+        if (!activeResends.add(identity)) return
+        val large = isLargeAttachment(m)
+        val acquired = if (large) largeResendMutex.tryLock() else smallResendSlots.tryAcquire()
+        if (!acquired) { activeResends.remove(identity); return }
         scope.launch {
-            val large = isLargeAttachment(m)
-            // Only one expensive file payload at a time. Other queued files
-            // will be picked up by the existing 10 s durable resend loop.
-            if (large && !largeResendMutex.tryLock()) return@launch
             try {
-                if (large && !m.chatId.startsWith("g-") && acceptanceWatchdog.pending(m.chatId to m.id)) return@launch
+                if (!acceptanceWatchdog.beginIfAllowed(identity, android.os.SystemClock.elapsedRealtime(), small = !large)) return@launch
                 if (withContext(Dispatchers.IO) { writeState() }) {
                     _state.value.messages[m.chatId].orEmpty().find { it.id == m.id && it.status == MsgStatus.SENDING }?.let { resendNow(it) }
                 }
-            } finally { if (large) largeResendMutex.unlock() }
+            } finally {
+                if (large) largeResendMutex.unlock() else smallResendSlots.release()
+                activeResends.remove(identity)
+            }
         }
     }
 
@@ -2010,7 +2102,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     private fun noteAcceptance(m: Message) =
-        acceptanceWatchdog.note(m.chatId to m.id, android.os.SystemClock.elapsedRealtime(), if (isLargeAttachment(m)) 180_000L else 30_000L)
+        acceptanceWatchdog.note(m.chatId to m.id, android.os.SystemClock.elapsedRealtime(), if (isLargeAttachment(m)) LARGE_ACCEPTANCE_TIMEOUT_MS else MESSAGE_ACCEPTANCE_TIMEOUT_MS)
 
     private suspend fun sendMessageFrame(m: Message, packet: JSONObject, reportOversize: Boolean = true): Boolean {
         return when (signaling.sendAwait(packet)) {
@@ -2041,18 +2133,18 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
         if (m.chatId.startsWith("g-")) { resendGroup(m); return }
         val self = m.chatId == me
-        val key = keyFor(m.chatId)
-        if (key == null) {
-            // открытый ключ собеседника ещё не известен: запросим его у сервера
-            if (signaling.state.value != ConnState.ONLINE) return   // повторим после подключения
-            scope.launch {
-                when (messagePeerKey(m.chatId)) {
-                    MessagePeerKey.READY -> resend(m)
-                    MessagePeerKey.RETRY -> Unit
-                    MessagePeerKey.UNAVAILABLE -> setStatus(m.chatId, m.id, MsgStatus.FAILED, MsgStatus.SENDING)
+        val key = keyFor(m.chatId) ?: run {
+            // Continue this single-flight send as soon as lookup answers,
+            // instead of scheduling a second state write/resend coroutine.
+            if (signaling.state.value != ConnState.ONLINE) return
+            when (messagePeerKey(m.chatId)) {
+                MessagePeerKey.READY -> keyFor(m.chatId) ?: return
+                MessagePeerKey.RETRY -> return
+                MessagePeerKey.UNAVAILABLE -> {
+                    setStatus(m.chatId, m.id, MsgStatus.FAILED, MsgStatus.SENDING)
+                    return
                 }
             }
-            return
         }
         val payload = JSONObject().put("text", m.text).put("reply", m.replyText.orEmpty())
             .put("name", _state.value.profile?.name.orEmpty())
@@ -2160,15 +2252,15 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         for(peer in peers) {
             val key=keyFor(peer) ?: run {
                 when(messagePeerKey(peer)) {
-                    MessagePeerKey.READY -> Unit
-                    MessagePeerKey.UNAVAILABLE -> fail("unknown-account")
-                    MessagePeerKey.RETRY -> Unit
+                    MessagePeerKey.READY -> keyFor(peer) ?: return
+                    MessagePeerKey.UNAVAILABLE -> { fail("unknown-account"); return }
+                    MessagePeerKey.RETRY -> return
                 }
-                return
             }
             val reason=upload(peer,key,m.id,"msg",body.toString(),false)
             if(reason!=null) {
                 if(reason !in setOf("network","busy","expired-or-unavailable")) fail(reason)
+                else if (group != null) acceptanceWatchdog.forget(m.chatId to m.id)
                 return
             }
         }
@@ -2189,6 +2281,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun retry(m: Message) {
         acceptanceWatchdog.forget(m.chatId to m.id)
         setStatus(m.chatId, m.id, MsgStatus.SENDING)
+        if (signaling.state.value != ConnState.ONLINE) scope.launch(Dispatchers.IO) { writeState() }
         resend(m.copy(status = MsgStatus.SENDING))
     }
 
@@ -2299,7 +2392,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         attachments.clear(); avatars.clear()
         vault.clear(); privB64 = null; keyCache.clear(); strangerPubs.clear(); _devices.value = emptyList()
         Transcriber.clearAll(ctx)
-        synchronized(saveLock) { atomicState.delete(); pendingRegistration.delete() }
+        synchronized(saveLock) { persistedSnapshot = null; atomicState.delete(); pendingRegistration.delete() }
         clearPresence(); _typing.value = emptySet()
         _state.value = AppState(settings = Settings(serverUrl = BuildConfig.DEFAULT_SERVER))
         _persistenceError.value = null

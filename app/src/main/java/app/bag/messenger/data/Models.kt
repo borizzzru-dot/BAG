@@ -54,6 +54,8 @@ data class Message(
     /** Короткая подпись для списка чатов и уведомлений. */
     fun preview(): String {
         if (parseBagLocation(text) != null) return "Геопозиция"
+        // A provider reference is encrypted chat transport, not a visible URL or notification body.
+        if (att == null && app.bag.messenger.ui.chat.KlipyReference.parse(text) != null) return "GIF"
         val a = att ?: return text
         return when (a.kind) {
             "photo" -> if (text.isBlank()) "Фото" else "Фото: $text"
@@ -143,6 +145,8 @@ data class Settings(
     /** Разрешены ли звонки по WebRTC (исходящие и входящие). */
     val webrtcCalls: Boolean = true,
     val notifyPreview: Boolean = true,
+    /** Silent, bounded preview of already downloaded visible chat videos. */
+    val inlineVideoAutoplay: Boolean = true,
     /** Масштаб текста в чатах. */
     val textScale: Float = 1f,
     val sendTyping: Boolean = true,
@@ -289,7 +293,7 @@ fun AppState.toJson(): JSONObject = JSONObject().apply {
     put("departedGroups", JSONArray(departedGroups.toList()))
     put("settings", JSONObject().put("server", settings.serverUrl).put("theme", settings.theme.name).put("pal", settings.palette).put("gardenDefaultApplied", true)
         .put("nm", settings.notifyMessages).put("nc", settings.notifyCalls).put("au", settings.autoUpdate)
-        .put("wr", settings.webrtcCalls).put("np", settings.notifyPreview).put("ts", settings.textScale.toDouble())
+        .put("wr", settings.webrtcCalls).put("np", settings.notifyPreview).put("iva", settings.inlineVideoAutoplay).put("ts", settings.textScale.toDouble())
         .put("st", settings.sendTyping).put("sr", settings.sendReceipts).put("ho", settings.hideOnline).put("ka", settings.keepAlive)
         .put("br", settings.bubbleRadius).put("wall", settings.wall).put("acc", settings.accent).put("ls", settings.listStyle)
         .put("sw", settings.swipe).put("an", settings.autoNight).put("dt", settings.dayTheme).put("nt", settings.nightTheme)
@@ -320,6 +324,7 @@ fun appStateFromJson(o: JSONObject, defaultServer: String): AppState {
         autoUpdate = s?.optBoolean("au", true) ?: true,
         webrtcCalls = s?.optBoolean("wr", true) ?: true,
         notifyPreview = s?.optBoolean("np", true) ?: true,
+        inlineVideoAutoplay = s?.optBoolean("iva", true) ?: true,
         textScale = (s?.optDouble("ts", 1.0) ?: 1.0).toFloat().coerceIn(0.8f, 1.4f),
         sendTyping = s?.optBoolean("st", true) ?: true,
         sendReceipts = s?.optBoolean("sr", true) ?: true,

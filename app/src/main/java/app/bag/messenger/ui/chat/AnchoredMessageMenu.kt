@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forward
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
@@ -159,6 +160,7 @@ private fun messageMenuPresentation(action: MessageMenuAction): Pair<String, Ima
     MessageMenuAction.EDIT -> "Изменить" to Icons.Default.Edit
     MessageMenuAction.REMIND -> "Напомнить" to Icons.Default.Schedule
     MessageMenuAction.RETRY -> "Повторить отправку" to Icons.Default.Refresh
+    MessageMenuAction.REPORT_GIF -> "Пожаловаться на GIF" to Icons.Default.Flag
     MessageMenuAction.SELECT -> "Выбрать" to Icons.Default.CheckBox
     MessageMenuAction.DELETE -> "Удалить" to Icons.Default.Delete
 }

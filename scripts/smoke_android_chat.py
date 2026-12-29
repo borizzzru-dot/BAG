@@ -17,6 +17,9 @@ PACKAGE = "app.bag.messenger"
 OUT = Path("build/smoke")
 OUT.mkdir(parents=True, exist_ok=True)
 
+# Synthetic 60s 120x160 H.264 baseline MP4. Never contains user media.
+SMOKE_CHAT_VIDEO = base64.b64decode("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAEtZtZGF0AAACbwYF//9r3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTAgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MToweDExMSBtZT1oZXggc3VibWU9NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhkY3Q9MCBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTUgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0wIHdlaWdodHA9MCBrZXlpbnQ9MjUga2V5aW50X21pbj0yIHNjZW5lY3V0PTQwIGludHJhX3JlZnJlc2g9MCByY19sb29rYWhlYWQ9MjUgcmM9Y3JmIG1idHJlZT0xIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAUWWIhAR8RigADEjHAAFtaOAAIfMnJycnJycnXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXgAAAAAdBmjgI+BRgAAAAB0GaVAI+BRgAAAAHQZpgEfAowAAAAAdBmoAR8CjAAAAAB0GaoBHwKMAAAAAHQZrAEfAowAAAAAdBmuAR8CjAAAAAB0GbABHwKMAAAAAHQZsgEfAowAAAAAdBm0AR8CjAAAAAB0GbYBHwKMAAAAAHQZuAEfAowAAAAAdBm6AR8CjAAAAAB0GbwBHwKMAAAAAHQZvgEfAowAAAAAdBmgAR8CjAAAAAB0GaIBHwKMAAAAAHQZpAEfAowAAAAAdBmmAR8CjAAAAAB0GagBHwKMAAAAAHQZqgEfAowAAAAAdBmsAR8CjAAAAAB0Ga4BHwKMAAAAAHQZsAEfAowAAAAFFliIIBTxGKAAOJscAAaAo4AAi7ycnJycnJyddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddeAAAAAHQZo4CPgUYAAAAAdBmlQCPgUYAAAAB0GaYBHwKMAAAAAHQZqAEfAowAAAAAdBmqAR8CjAAAAAB0GawBHwKMAAAAAHQZrgEfAowAAAAAdBmwAR8CjAAAAAB0GbIBHwKMAAAAAHQZtAEfAowAAAAAdBm2AR8CjAAAAAB0GbgBHwKMAAAAAHQZugEfAowAAAAAdBm8AR8CjAAAAAB0Gb4BHwKMAAAAAHQZoAEfAowAAAAAdBmiAR8CjAAAAAB0GaQBHwKMAAAAAHQZpgEfAowAAAAAdBmoAR8CjAAAAAB0GaoBHwKMAAAAAHQZrAEfAowAAAAAdBmuAR8CjAAAAAB0GbABHwKMAAAABRZYiEBTxGKAAOJscAAaAo4AAi7ycnJycnJyddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddeAAAAAB0GaOAj4FGAAAAAHQZpUAj4FGAAAAAdBmmAR8CjAAAAAB0GagBHwKMAAAAAHQZqgEfAowAAAAAdBmsAR8CjAAAAAB0Ga4BHwKMAAAAAHQZsAEfAowAAAAAdBmyAR8CjAAAAAB0GbQBHwKMAAAAAHQZtgEfAowAAAAAdBm4AR8CjAAAAAB0GboBHwKMAAAAAHQZvAEfAowAAAAAdBm+AR8CjAAAAAB0GaABHwKMAAAAAHQZogEfAowAAAAAdBmkAR8CjAAAAAB0GaYBHwKMAAAAAHQZqAEfAowAAAAAdBmqAR8CjAAAAAB0GawBHwKMAAAAAHQZrgEfAowAAAAAdBmwAR8CjAAAAAUWWIggFPEYoAA4mxwABoCjgACLvJycnJycnJ1111111111111111111111111111111111111111111111111111111111111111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QZqgEfAowAAAAAdBmsAR8CjAAAAAB0Ga4BHwKMAAAAAHQZsAEfAowAAAAAdBmyAR8CjAAAAAB0GbQBHwKMAAAAAHQZtgEfAowAAAAAdBm4AR8CjAAAAAB0GboBHwKMAAAAAHQZvAEfAowAAAAAdBm+AR8CjAAAAAB0GaABHwKMAAAAAHQZogEfAowAAAAAdBmkAR8CjAAAAAB0GaYBHwKMAAAAAHQZqAEfAowAAAAAdBmqAR8CjAAAAAB0GawBHwKMAAAAAHQZrgEfAowAAAAAdBmwAR8CjAAAAAUWWIggFPEYoAA4mxwABoCjgACLvJycnJycnJ1111111111111111111111111111111111111111111111111111111111111111111111114AAAAAdBmjgI+BRgAAAAB0GaVAI+BRgAAAAHQZpgEfAowAAAAAdBmoAR8CjAAAAAB0GaoBHwKMAAAAAHQZrAEfAowAAAAAdBmuAR8CjAAAAAB0GbABHwKMAAAAAHQZsgEfAowAAAAAdBm0AR8CjAAAAAB0GbYBHwKMAAAAAHQZuAEfAowAAAAAdBm6AR8CjAAAAAB0GbwBHwKMAAAAAHQZvgEfAowAAAAAdBmgAR8CjAAAAAB0GaIBHwKMAAAAAHQZpAEfAowAAAAAdBmmAR8CjAAAAAB0GagBHwKMAAAAAHQZqgEfAowAAAAAdBmsAR8CjAAAAAB0Ga4BHwKMAAAAAHQZsAEfAowAAAAFFliIQFPEYoAA4mxwABoCjgACLvJycnJycnJ1111111111111111111111111111111111111111111111111111111111111111111111114AAAAAHQZo4CPgUYAAAAAdBmlQCPgUYAAAAB0GaYBHwKMAAAAAHQZqAEfAowAAAAAdBmqAR8CjAAAAAB0GawBHwKMAAAAAHQZrgEfAowAAAAAdBmwAR8CjAAAAAB0GbIBHwKMAAAAAHQZtAEfAowAAAAAdBm2AR8CjAAAAAB0GbgBHwKMAAAAAHQZugEfAowAAAAAdBm8AR8CjAAAAAB0Gb4BHwKMAAAAAHQZoAEfAowAAAAAdBmiAR8CjAAAAAB0GaQBHwKMAAAAAHQZpgEfAowAAAAAdBmoAR8CjAAAAAB0GaoBHwKMAAAAAHQZrAEfAowAAAAAdBmuAR8CjAAAAAB0GbABHwKMAAAABRZYiCAU8RigADibHAAGgKOAAIu8nJycnJycnXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXgAAAAB0GaOAj4FGAAAAAHQZpUAj4FGAAAAAdBmmAR8CjAAAAAB0GagBHwKMAAAAAHQZqgEfAowAAAAAdBmsAR8CjAAAAAB0Ga4BHwKMAAAAAHQZsAEfAowAAAAAdBmyAR8CjAAAAAB0GbQBHwKMAAAAAHQZtgEfAowAAAAAdBm4AR8CjAAAAAB0GboBHwKMAAAAAHQZvAEfAowAAAAAdBm+AR8CjAAAAAB0GaABHwKMAAAAAHQZogEfAowAAAAAdBmkAR8CjAAAAAB0GaYBHwKMAAAAAHQZqAEfAowAAAAAdBmqAR8CjAAAAAB0GawBHwKMAAAAAHQZrgEPAowAAAAAZBmwA/wKMAAAgAbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAA6mAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAByt0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAA6mAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAHgAAACgAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAOpgAAAAAAABAAAAAAajbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAoAAAJYABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAGTm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAABg5zdGJsAAAAunN0c2QAAAAAAAAAAQAAAKphdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAHgAoABIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAAMGF2Y0MBQsAK/+EAGGdCwArZAgV5fARAAAADAEAAAAMCg8SJkgEABWjLg8sgAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAAoEAAAAAAAAAGHN0dHMAAAAAAAAAAQAAASwAAAgAAAAAQHN0c3MAAAAAAAAADAAAAAEAAAAaAAAAMwAAAEwAAABlAAAAfgAAAJcAAACwAAAAyQAAAOIAAAD7AAABFAAAABxzdHNjAAAAAAAAAAEAAAABAAABLAAAAAEAAATEc3RzegAAAAAAAAAAAAABLAAAAsgAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAABVAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAAVQAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAFUAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAABVAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAAVQAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAFUAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAABVAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAAVQAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAFUAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAABVAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAAVQAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACwAAAAsAAAALAAAACgAAABRzdGNvAAAAAAAAAAEAAAAwAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2MS43LjEwMw==")
+
 def adb(*args, data=None):
     return subprocess.check_output(["adb", "-e", *args], input=data, stderr=subprocess.STDOUT)
 
@@ -105,6 +108,37 @@ def tap(label):
     x1, y1, x2, y2 = bounds(label)
     shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
+def tap_camera_control(tokens, timeout=18):
+    """Find the AOSP camera control by resource-id or accessibility label."""
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        try:
+            for n in nodes():
+                labels = [n.get("resource-id","").rsplit("/",1)[-1].lower(),
+                          n.get("content-desc","").lower(), n.get("text","").lower()]
+                if any(token in label for token in tokens for label in labels) and n.get("enabled") != "false":
+                    x1,y1,x2,y2=map(int,re.findall(r"\d+",n.attrib["bounds"]))
+                    if x2 > x1 and y2 > y1:
+                        shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
+                        return
+        except (subprocess.CalledProcessError, ET.ParseError):
+            pass
+        time.sleep(.5)
+    raise AssertionError(f"Native camera control missing: {tokens}")
+
+
+def capture_camera_into_preview():
+    tap("Прикрепить")
+    tap("Сделать фото")
+    tap_camera_control(("shutter_button", "capture_button", "take photo", "take picture", "shutter"))
+    try:
+        find("Предпросмотр", timeout=4)
+    except AssertionError:
+        tap_camera_control(("done_button", "review_done", "confirm_button", "use photo", "done", "ok"))
+        find("Предпросмотр", timeout=30)
+    find("Отправить медиа")
+
+
 def hold(label, ms):
     x1, y1, x2, y2 = bounds(label)
     x, y = str((x1 + x2) // 2), str((y1 + y2) // 2)
@@ -137,6 +171,48 @@ def find_tab(label, timeout=8):
             pass
         time.sleep(.4)
     raise AssertionError(f"Bottom dock tab not visible: {label}")
+
+def media_tab_content_visible(label, dock_top, visible):
+    # Android UIAutomator may export selected=false on every Compose tab even
+    # when the tab has switched (including clickable=false on real buttons).
+    # Confirm the exact heading AND a pane-specific element above the dock.
+    markers = {
+        "GIF": {"Search KLIPY", "Выбрать GIF на устройстве"},
+        "Стикеры": {"С улыбкой"},
+        "Эмодзи": {"Поиск категории или эмодзи"},
+    }[label]
+    heading = False
+    pane = False
+    for n in visible:
+        x1,y1,x2,y2 = map(int, re.findall(r"\d+", n.get("bounds", "[0,0][0,0]")))
+        if y2 > dock_top or y2 <= y1 or x2 <= x1:
+            continue
+        if n.get("text") == label:
+            heading = True
+        if n.get("text") in markers or n.get("content-desc") in markers:
+            pane = True
+    return heading and pane
+
+def tap_media_tab(label):
+    """Tap the actual bottom dock and verify a real content transition."""
+    for attempt in range(3):
+        node = find_tab(label, timeout=12)
+        x1,y1,x2,y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+        try:
+            if media_tab_content_visible(label,y1,nodes()):
+                return
+        except (subprocess.CalledProcessError, ET.ParseError):
+            pass
+        shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                if media_tab_content_visible(label,y1,nodes()):
+                    return
+            except (subprocess.CalledProcessError, ET.ParseError):
+                pass
+            time.sleep(.25)
+    raise AssertionError(f"Media dock content did not appear: {label}")
 
 def tap_tab(label, current):
     order=["Галерея","Файл","Геопозиция","Статья","Опрос","Событие","Контакт","Музыка","Задачи"]
@@ -315,12 +391,18 @@ def assert_main_nav_geometry():
     top=bounds_for_tag("bag-main-top-bar")
     bottom=bounds_for_tag("bag-main-bottom-bar")
     ratio=(bottom[2]-bottom[0])/(top[2]-top[0])
-    print(f"Main navigation: top={top}, bottom={bottom}, width ratio={ratio:.3f}",flush=True)
+    top_h=top[3]-top[1]
+    bottom_h=bottom[3]-bottom[1]
+    thickness=bottom_h/top_h
+    print(f"Main navigation: top={top}, bottom={bottom}, width ratio={ratio:.3f}, thickness ratio={thickness:.3f}",flush=True)
     assert .88 <= ratio <= .92, f"Main navigation is not 90% of top bar: {ratio}"
-    assert abs((bottom[3]-bottom[1])-(top[3]-top[1])) <= 5, (top,bottom)
+    # Pixel roundoff only; the lower capsule now measures 115% of the upper.
+    assert abs(bottom_h-top_h*1.15) <= 3, (top,bottom,thickness)
     tabs=[tuple(map(int,re.findall(r"\d+",find_tab(name).attrib["bounds"]))) for name in ("Чаты","Контакты","Настройки","Профиль")]
     assert all(bottom[0]<=b[0]<b[2]<=bottom[2] and bottom[1]<=b[1]<b[3]<=bottom[3] for b in tabs), (bottom,tabs)
     assert all(tabs[i][2] <= tabs[i+1][0] for i in range(3)), tabs
+    density=int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
+    assert all(b[2]-b[0] >= 48*density-1 and b[3]-b[1] >= 48*density-1 for b in tabs), (density,tabs)
 
 def assert_story_editor_opaque():
     # Fullscreen editor must cover the chat, keeping controls and footer readable.
@@ -363,9 +445,9 @@ def main():
     if shell("getprop", "ro.kernel.qemu").strip() != "1":
         raise SystemExit("Refusing to modify a non-emulator device")
     if len(sys.argv) not in (2, 3):
-        raise SystemExit("Specify debug APK path and optional phase: garden, glass, features, media or social")
+        raise SystemExit("Specify debug APK path and optional phase: garden, glass, features, media, social or klipy")
     phase = sys.argv[2] if len(sys.argv) == 3 else "all"
-    assert phase in ("all", "garden", "glass", "features", "media", "social"), phase
+    assert phase in ("all", "garden", "glass", "features", "media", "social", "klipy"), phase
     adb("install", "-r", sys.argv[1])
     shell("am", "force-stop", PACKAGE)
     shell("pm", "clear", PACKAGE)
@@ -439,6 +521,7 @@ def main():
             doc += f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n".encode()
             return doc
         media = [
+            ("file", "smoke-gallery-video.mp4", "video/mp4", SMOKE_CHAT_VIDEO),
             ("photo", "smoke-photo.png", "image/png", png),
             ("file", "smoke-note.txt", "text/plain", b"BAG local preview fixture"),
             ("file", "smoke-document.pdf", "application/pdf", pdf_fixture()),
@@ -461,6 +544,17 @@ def main():
         # provider traffic: the offline card must remain useful without consent.
         fake["messages"]["smoke_peer"].append({
             "id": "smoke_location", "me": False, "text": "📍 Геопозиция\n55.755800, 37.617600\nhttps://www.openstreetmap.org/?mlat=55.755800&mlon=37.617600#map=16/55.755800/37.617600",
+            "t": now + 1000, "st": "DELIVERED"})
+    if phase == "klipy":
+        # Debug-only synthetic provider interceptor. This preference cannot
+        # activate anything in a release build and requires run-as on CI.
+        prefs = b'<?xml version="1.0" encoding="utf-8"?><map><boolean name="enabled" value="true"/></map>'
+        enc = base64.b64encode(prefs).decode("ascii")
+        shell("run-as", PACKAGE, "mkdir", "-p", "shared_prefs")
+        shell(f"run-as {PACKAGE} sh -c 'printf %s {enc} | base64 -d > shared_prefs/bag_klipy_fixture.xml'")
+        fake["messages"]["smoke_peer"].append({
+            "id": "fixture_klipy_in", "me": False,
+            "text": "🎞 GIF · KLIPY\nhttps://static.klipy.com/ii/bag-test/fixture-wide.gif\nНазвание: Fixture GIF wide\nИсточник: Fixture creator\nKLIPY-ID: fixture-wide",
             "t": now + 1000, "st": "DELIVERED"})
     # Write via an explicit remote shell, and read the exact fixture back.
     # exec-in may return successfully without forwarding all stdin on some adb versions.
@@ -487,6 +581,95 @@ def main():
             tap("Close app")
             find("Smoke incoming", timeout=30)
         find("Smoke outgoing")
+        if phase == "klipy":
+            def fixture_counter(name):
+                for attempt in range(6):
+                    try:
+                        xml = adb("exec-out", "run-as", PACKAGE, "cat", "shared_prefs/bag_klipy_fixture.xml")
+                        parsed = ET.fromstring(xml)
+                        return int(next((e.get("value") for e in parsed.findall("int") if e.get("name")==name), "0"))
+                    except (subprocess.CalledProcessError, ET.ParseError):
+                        time.sleep(.2)
+                raise AssertionError("Cannot read debug-only provider counters")
+
+            # A received valid URL must remain inert before express consent.
+            find("Показать GIF")
+            time.sleep(.5)
+            assert fixture_counter("requests") == 0, "GIF fetched without consent"
+            capture("klipy-unconsented-chat")
+            tap("Эмодзи")
+            tap_media_tab("GIF")
+            find("Search KLIPY")
+            find("Перед подключением к KLIPY")
+            assert fixture_counter("requests") == 0, "Catalog fetched without consent"
+            tap("Разрешить GIF KLIPY")
+            find("Популярные")
+            find("Hello")
+            find("Lol")
+            capture("klipy-categories")
+            tap("Hello")
+            # Match exact content description only after the actual thumbnail
+            # has decoded, not the loading placeholder with a similar label.
+            for attempt in range(15):
+                ready = next((n for n in nodes() if n.get("content-desc") == "Fixture GIF wide"), None)
+                if ready is not None: break
+                time.sleep(.4)
+            else: raise AssertionError("Synthetic GIF thumbnail never became ready")
+            find("Fixture GIF tall")
+            capture("klipy-staggered-results")
+            x1,y1,x2,y2 = map(int,re.findall(r"\d+",ready.attrib["bounds"]))
+            shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+            find("Прикрепить", timeout=25)
+            assert fixture_counter("shares") == 1, "Expected one explicit share"
+            # This disposable chat starts with one incoming provider fixture and
+            # no outgoing GIF. Verify one new outgoing bubble via the actual UI,
+            # never deserialize the app's encrypted on-disk chat state.
+            deadline = time.monotonic() + 25
+            animated = []
+            while time.monotonic() < deadline:
+                animated = sorted({
+                    tuple(map(int,re.findall(r"\d+",n.attrib["bounds"])))
+                    for n in nodes() if n.get("content-desc") == "Анимированный GIF"
+                }, key=lambda b: b[1])
+                if len(animated) >= 2:
+                    break
+                time.sleep(.3)
+            assert len(animated) == 2, f"Expected incoming and exactly one outgoing GIF: {animated}"
+            incoming, outgoing = animated
+            assert outgoing[0] > incoming[0] and outgoing[1] >= incoming[3], (incoming, outgoing)
+            # The synthetic account is explicitly configured to the offline
+            # loopback endpoint wss://127.0.0.1:1; healthy online has no banner.
+            find("в очереди: 1")
+            # Sample the newly sent drawable, not the pre-existing incoming GIF.
+            bx1,by1,bx2,by2 = outgoing
+            samples = []
+            for _ in range(7):
+                samples.append(bytes(frame_pixel(raw_frame(), (bx1+bx2)//2, (by1+by2)//2)))
+                time.sleep(.16)
+            assert len(set(samples)) >= 2, f"GIF is not animating: {samples}"
+            labels = [v for n in nodes() for v in (n.get("text",""), n.get("content-desc",""))]
+            assert not any("Название:" in v or "Источник:" in v or "https://static.klipy.com" in v or v == "GIF · KLIPY" for v in labels), labels
+            capture("klipy-inline-animation")
+            # Recheck after animation sampling: no asynchronous duplicate share or bubble.
+            assert fixture_counter("shares") == 1, "Duplicate provider share"
+            remaining = {
+                tuple(map(int,re.findall(r"\d+",n.attrib["bounds"])))
+                for n in nodes() if n.get("content-desc") == "Анимированный GIF"
+            }
+            assert len(remaining) == 2, f"Unexpected GIF bubble count: {remaining}"
+            find("в очереди: 1")
+            tap("Эмодзи")
+            tap_media_tab("GIF")
+            find("Популярные")
+            tap("Отключить")
+            find("Перед подключением к KLIPY")
+            back()
+            find("Показать GIF")
+            time.sleep(.5)
+            count = fixture_counter("requests")
+            time.sleep(.6)
+            assert fixture_counter("requests") == count, "Provider request after revoke"
+            capture("klipy-revoked")
         if phase == "garden":
             # System Back from a normal chat in the existing Garden palette.
             back()
@@ -540,6 +723,26 @@ def main():
                     if not leftovers: break
                     time.sleep(.5)
                 else: raise AssertionError("Cancelled camera draft was not removed")
+                # A successfully captured picture still needs an explicit BAG
+                # confirmation; shutter acceptance is not a message send.
+                before_camera = set(shell("run-as", PACKAGE, "ls", "files/att").splitlines())
+                capture_camera_into_preview()
+                find("Фото перед отправкой")
+                find("Повернуть")
+                find("Квадрат")
+                find("Рисовать")
+                capture("camera-local-preview")
+                assert set(shell("run-as", PACKAGE, "ls", "files/att").splitlines()) == before_camera
+                tap("Отменить отправку")
+                find("Прикрепить")
+                assert set(shell("run-as", PACKAGE, "ls", "files/att").splitlines()) == before_camera
+                capture_camera_into_preview()
+                tap("Подпись")
+                shell("input","text","CameraCaption")
+                back()
+                tap("Отправить медиа")
+                find("CameraCaption", timeout=35)
+                assert set(shell("run-as", PACKAGE, "ls", "files/att").splitlines()) > before_camera
             else:
                 print("Camera intent test skipped: emulator has no camera handler",flush=True)
                 back()
@@ -574,18 +777,19 @@ def main():
             find("😀😃")
             capture("emoji-sent")
             tap("Эмодзи")
-            tap("GIF")
-            find("Выбрать GIF на устройстве")
-            find("До слёз")
-            capture("gif-collection")
-            tap("GIF из интернета — KLIPY")
+            tap_media_tab("GIF")
+            find("Search KLIPY")
             find("Каталог KLIPY не подключён")
             find("Ключ API KLIPY")
             capture("klipy-opt-in")
+            tap("На устройстве")
+            find("Выбрать GIF на устройстве")
+            find("До слёз")
+            capture("gif-collection")
             back()
             find("Прикрепить")
             tap("Эмодзи")
-            tap("Стикеры")
+            tap_media_tab("Стикеры")
             find("С улыбкой")
             capture("sticker-collection")
             tap("Эмодзи")
@@ -745,9 +949,27 @@ def main():
             scroll_find("Фото", forward=False)
             tap("Фото")
             find("Просмотр изображения")
+            find("2/2")
             capture("viewer-photo")
+            # Swipe directly on the image to the previous local media; the
+            # neighboring video must open without fetching or sharing anything.
+            x1,y1,x2,y2=bounds("Просмотр изображения")
+            y=(y1+y2)//2
+            shell("input","swipe",str(x1+(x2-x1)//5),str(y),str(x2-(x2-x1)//5),str(y),"420")
+            find("1/2")
+            find("Просмотр видео")
+            find("Пауза")
+            capture("viewer-gallery-video")
+            tap("Следующее медиа")
+            find("2/2")
+            find("Просмотр изображения")
+            # Menu actions remain explicit under the new gallery chrome.
+            tap("Действия с медиа")
             tap("Сохранить в галерею")
+            time.sleep(2)
+            tap("Действия с медиа")
             find("Открыть сохранённый файл", timeout=25)
+            back()
             capture("viewer-saved-to-gallery")
             exported = shell("content","query","--uri","content://media/external/images/media","--projection","_display_name")
             assert "smoke-photo" in exported, "Photo was not published to the device gallery"
@@ -795,7 +1017,7 @@ def main():
             find("Стикеры")
             find("GIF")
             capture("emoji")
-            tap("Стикеры")
+            tap_media_tab("Стикеры")
             find("С улыбкой")
             capture("stickers")
             back()
@@ -934,6 +1156,8 @@ def main():
             shell("am","force-stop",PACKAGE)
             shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
             tap("Настройки")
+            # Verify thickness ratio with the persisted non-default glass scale.
+            assert_main_nav_geometry()
             tap("Визуальная текстура")
             texture_scroll_find("#30BDA7")
             texture_scroll_find("Размер окошек")
@@ -954,6 +1178,7 @@ def main():
             back()
             settings_title = top_title_geometry("Настройки")
             capture("glass-settings")
+            assert_main_nav_geometry()
             tap("Чаты")
             find_tab("Чаты")
             find("Smoke Peer")
@@ -1045,6 +1270,7 @@ def main():
             find("Пригласить друзей")
             find("Smoke Peer")
             capture("glass-contacts")
+            assert_main_nav_geometry()
             contacts_title=top_title_geometry("Контакты")
             # Open the existing synthetic peer profile, not our owner profile.
             tap("Smoke Peer")
@@ -1105,6 +1331,7 @@ def main():
             find("Smoke User")
             find("Ваши разделы")
             capture("glass-profile")
+            assert_main_nav_geometry()
             profile_title=top_title_geometry("Профиль")
             titles=[settings_title,chats_title,contacts_title,profile_title]
             assert max(t[1] for t in titles)-min(t[1] for t in titles)<=4, f"Inconsistent main toolbar text heights: {titles}"
@@ -1117,9 +1344,10 @@ def main():
             # MediaStore and select it in Android's photo picker. The server fixture
             # is loopback-only, so no real recipient can receive the test message.
             clip = OUT / "BAG-smoke-video.mp4"
-            # Fixed, independently generated 2-second blue H.264 test clip; no
-            # reliance on emulator recorder timing or runner-installed codecs.
-            clip.write_bytes(base64.b64decode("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"))
+            # Independently generated 60-second portrait H.264 baseline test clip.
+            # Its 3:4 aspect ratio differs from the initial 16:9 viewer layout;
+            # rendering a thumbnail alone cannot satisfy the playback test below.
+            clip.write_bytes(SMOKE_CHAT_VIDEO)
             assert 0 < clip.stat().st_size < 2_000_000
             shell("mkdir", "-p", "/sdcard/DCIM/Camera")
             adb("push", str(clip), "/sdcard/DCIM/Camera/BAG-smoke-video.mp4")
@@ -1141,8 +1369,32 @@ def main():
             find("Отправить · 1")
             capture("gallery-selected-video")
             tap("Отправить · 1")
+            find("Предпросмотр", timeout=30)
+            find("Отправить медиа")
+            find("Оригинал · до 100 МБ")
+            capture("gallery-local-preview")
+            assert not any(name.endswith(".mp4") for name in shell("run-as",PACKAGE,"ls","files/att").splitlines())
+            tap("Отменить отправку")
+            find("Прикрепить")
+            assert not any(name.endswith(".mp4") for name in shell("run-as",PACKAGE,"ls","files/att").splitlines())
+            tap("Прикрепить")
+            tap("BAG-smoke-video.mp4")
+            tap("Отправить · 1")
+            find("Предпросмотр", timeout=30)
+            tap("Подпись")
+            shell("input","text","VideoCaption")
+            back()
+            capture("gallery-video-caption")
+            tap("Отправить медиа")
+            find("VideoCaption", timeout=35)
+            # The newly sent local clip is visible at the end of this chat.
+            # Verify a real bounded decoder starts muted, not merely its thumbnail.
+            find("Автопредпросмотр видео без звука", timeout=18)
+            capture("gallery-video-autoplay")
             # Direct MediaStore selection must retain the actual video bytes.
             find(".mp4", timeout=25)
+            find("1:00")
+            find("Без звука")
             capture("gallery-video-message")
             stored = [name for name in shell("run-as", PACKAGE, "ls", "files/att").splitlines() if name.endswith(".mp4")]
             assert len(stored) == 1, f"Expected exactly one queued video, found {stored}"
@@ -1152,13 +1404,39 @@ def main():
             assert imported == clip.read_bytes(), "Gallery video bytes changed or were corrupted"
             tap("BAG-smoke-video.mp4")
             find("Просмотр файла")
-            # A two-second fixture can have reached its end by the first
-            # accessibility dump. Both playing and replay controls are valid.
             find("Просмотр видео", timeout=20)
-            capture("viewer-video")
-            if any("Пауза" in (n.get("text", ""), n.get("content-desc", "")) for n in nodes()):
-                tap("Пауза")
-            tap("Воспроизвести")
+            def playback_sample(expected):
+                # nodes() returns a single-pass XML iterator. Materialize one coherent
+                # accessibility snapshot: the elapsed timer precedes the play/pause
+                # button, and repeated scans must not consume either element.
+                snapshot = list(nodes())
+                controls = [n for n in snapshot if n.get("content-desc") == expected]
+                assert len(controls) == 1, "Playback unexpectedly changed state: " + expected
+                elapsed = [n.get("content-desc","").split(": ",1)[1] for n in snapshot
+                           if n.get("content-desc","").startswith("Позиция воспроизведения: ")]
+                assert len(elapsed) == 1, (f"Expected one playback timer, got {elapsed}; "
+                                           f"labels: {[(n.get('text'), n.get('content-desc')) for n in snapshot]}")
+                mins, secs = map(int, elapsed[0].split(":"))
+                return mins * 60 + secs, controls[0]
+            def press_control(node):
+                x1,y1,x2,y2=map(int,re.findall(r"\d+",node.attrib["bounds"]))
+                shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
+            find("Пауза", timeout=12)
+            t1,_ = playback_sample("Пауза")
+            time.sleep(3)
+            t2, pause_control = playback_sample("Пауза")
+            assert t2 >= t1 + 2 and t2 >= 3, (t1,t2,"video stopped or restarted early")
+            capture("viewer-video-playing")
+            press_control(pause_control)
+            paused, _ = playback_sample("Воспроизвести")
+            time.sleep(2)
+            still_paused, resume_control = playback_sample("Воспроизвести")
+            assert still_paused == paused and paused >= t2, (paused,still_paused,t2)
+            press_control(resume_control)
+            time.sleep(2)
+            resumed, _ = playback_sample("Пауза")
+            assert resumed >= paused + 1, (resumed,paused,"video did not resume from current position")
+            capture("viewer-video-resumed")
             tap("Закрыть просмотр")
             find("Прикрепить")
             # External app sends a genuine scoped URI grant (the adb Intent
@@ -1202,6 +1480,11 @@ def main():
             find("в очереди: 2")
     except Exception:
         capture("failure")
+        try:
+            shell("uiautomator", "dump", "/sdcard/bag-smoke.xml")
+            (OUT / "failure-ui.xml").write_bytes(adb("exec-out", "cat", "/sdcard/bag-smoke.xml"))
+        except subprocess.CalledProcessError:
+            pass
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))
         crash = adb("logcat", "-b", "crash", "-d")
         (OUT / "crash.txt").write_bytes(crash)
@@ -1211,7 +1494,7 @@ def main():
         except subprocess.CalledProcessError:
             pass
         raise
-    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "multi-selection, animated emoji picker, poll composer and voting" if phase=="features" else "in-app photo/PDF/text/general-file viewers and deferred offline card" if phase=="media" else "composer draft/send, call actions, gallery camera and location privacy" if phase=="social" else "fullscreen story editor, attachment sheet size/scroll, matching toolbars, optical Liquid Glass and direct gallery video and viewer"))
+    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "multi-selection, animated emoji picker, poll composer and voting" if phase=="features" else "in-app photo/PDF/text/general-file viewers and deferred offline card" if phase=="media" else "composer draft/send, call actions, gallery camera and location privacy" if phase=="social" else "consent-gated KLIPY categories, single direct share, inline animated GIF and revoke" if phase=="klipy" else "fullscreen story editor, attachment sheet size/scroll, matching toolbars, optical Liquid Glass and direct gallery video and viewer"))
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":

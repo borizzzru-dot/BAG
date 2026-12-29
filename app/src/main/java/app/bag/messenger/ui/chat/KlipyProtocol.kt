@@ -29,7 +29,7 @@ internal data class KlipyReference(val mediaUrl: String, val slug: String, val t
     }
     companion object {
         fun parse(text: String): KlipyReference? {
-            if (text.length > 3900) return null
+            if (text.length > 3900 || !text.startsWith("🎞 GIF · KLIPY\n")) return null
             val lines = text.split('\n')
             if (lines.size != 5 || lines[0] != "🎞 GIF · KLIPY" ||
                 !lines[2].startsWith("Название: ") || !lines[3].startsWith("Источник: ") ||
@@ -44,10 +44,20 @@ internal data class KlipyReference(val mediaUrl: String, val slug: String, val t
     }
 }
 
-internal data class KlipyResult(val slug: String, val title: String, val credit: String,
-                                val previewUrl: String?, val gifUrl: String?) {
-    fun reference(): KlipyReference? = gifUrl?.let { KlipyReference(it,slug,title,credit) }
+internal data class KlipyResult(
+    val slug: String, val title: String, val credit: String,
+    val previewUrl: String?, val gifUrl: String?,
+    val previewGifUrl: String? = null, val previewWidth: Int = 1, val previewHeight: Int = 1,
+) {
+    fun reference(): KlipyReference? = gifUrl?.let { KlipyReference(it, slug, title, credit) }
+    val thumbnailUrl: String? get() = previewGifUrl ?: previewUrl
+    val thumbnailFormat: String get() = if (previewGifUrl != null) "gif" else "jpg"
+    val aspect: Float get() = klipyAspect(previewWidth, previewHeight)
 }
+internal data class KlipyCategory(val title: String, val query: String, val previewUrl: String?, val format: String?)
+internal fun mayLoadKlipyMedia(consented: Boolean, visible: Boolean): Boolean = consented && visible
+internal fun klipyAspect(width: Int, height: Int): Float =
+    if (width > 0 && height > 0) (width.toFloat() / height).coerceIn(.45f, 2.8f) else 1f
 internal data class KlipyPage(val items: List<KlipyResult>, val next: Boolean)
 internal object KlipyProtocol {
     const val API = "api.klipy.com"
@@ -72,6 +82,67 @@ internal object KlipyProtocol {
             u.password.isEmpty() && u.fragment == null && u.toString() == raw &&
             u.encodedPath.lowercase(Locale.ROOT).endsWith(".$format")
     }
+    /** Category artwork can use the documented public API asset path, in
+     * addition to the media delivery hosts. No arbitrary API paths allowed. */
+    fun categoryImageFormat(raw: String): String? {
+        if (raw.length !in 12..2800 || !raw.startsWith("https://") ||
+            raw.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+        val u = raw.toHttpUrlOrNull() ?: return null
+        if (!u.isHttps || u.port != 443 || u.username.isNotEmpty() || u.password.isNotEmpty() ||
+            u.fragment != null || u.toString() != raw) return null
+        val ext = u.encodedPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext !in setOf("png", "jpg", "jpeg", "gif", "webp")) return null
+        if (u.host in mediaHosts) return ext
+        return ext.takeIf {
+            u.host == API && u.pathSegments.size == 4 && u.pathSegments.take(3) == listOf("assets", "images", "category") &&
+                u.pathSegments.last().matches(Regex("[\\p{L}\\p{N} _-]{1,100}\\.(png|jpg|jpeg|gif|webp)"))
+        }
+    }
+    fun categoriesUrl(appKey: String, locale: String): HttpUrl {
+        require(key(appKey))
+        return HttpUrl.Builder().scheme("https").host(API).addPathSegments("api/v1").addPathSegment(appKey)
+            .addPathSegments("gifs/categories").addQueryParameter("locale", locale.take(5)).build()
+    }
+    private fun legacyCategoryPreview(query: String): String? =
+        query.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,80}")) }
+            ?.let { "https://api.klipy.com/assets/images/category/$it.png" }
+
+    fun trendingCategory(): KlipyCategory = KlipyCategory("Популярные", "", legacyCategoryPreview("trending"), "png")
+
+    /** Both category response shapes are documented in KLIPY's official
+     * Android demo. Preserve the provided separate label, query and URL.
+     * An invalid preview remains a category in its original slot. */
+    fun parseCategories(body: JSONObject): List<KlipyCategory> {
+        require(body.optBoolean("result"))
+        val payload = body.opt("data")
+        val legacy = payload is org.json.JSONArray
+        val entries = when (payload) {
+            is org.json.JSONArray -> payload
+            is JSONObject -> requireNotNull(payload.optJSONArray("categories"))
+            else -> error("Unexpected categories response")
+        }
+        require(entries.length() <= 64)
+        return (0 until entries.length()).map { index ->
+            val title: String
+            val query: String
+            val raw: String?
+            if (legacy) {
+                val value = entries.opt(index) as? String ?: error("Unexpected category")
+                title = value; query = value; raw = legacyCategoryPreview(value)
+            } else {
+                val row = requireNotNull(entries.optJSONObject(index))
+                title = row.opt("category") as? String ?: error("Missing category")
+                query = row.opt("query") as? String ?: error("Missing query")
+                raw = row.opt("preview_url") as? String
+            }
+            require(query.isNotBlank() && query.length <= 120 && query.none { it.isISOControl() })
+            val label = label(title)
+            require(label.isNotBlank())
+            val format = raw?.let(::categoryImageFormat)
+            KlipyCategory(label, query, raw?.takeIf { format != null }, format)
+        }
+    }
+
     fun resultsUrl(appKey: String, customer: String, query: String, page: Int, locale: String): HttpUrl {
         require(key(appKey) && customerId(customer) && query.length <= 120 && page in 1..10)
         val path = if (query.isBlank()) "trending" else "search"
@@ -89,13 +160,15 @@ internal object KlipyProtocol {
     }
     val reasons = listOf("nudity","violence","hate_speech","harassment","spam","misinformation","copyright",
         "offensive","illegal","broken","low_quality","not_relevant","impersonation","other")
-    private fun variant(item: JSONObject, sizes: List<String>, ext: String, max: Int): String? =
+    private data class Variant(val url: String, val width: Int, val height: Int)
+    private fun variant(item: JSONObject, sizes: List<String>, ext: String, max: Int): Variant? =
         sizes.firstNotNullOfOrNull { size ->
             val v = item.optJSONObject("file")?.optJSONObject(size)?.optJSONObject(ext) ?: return@firstNotNullOfOrNull null
             val url = v.optString("url")
             val bytes = v.optLong("size",0)
             val w = v.optInt("width",0); val h = v.optInt("height",0)
-            url.takeIf { mediaUrl(it,ext) && bytes in 1..max.toLong() && w in 1..1024 && h in 1..1024 }
+            if (mediaUrl(url,ext) && bytes in 1..max.toLong() && w in 1..1024 && h in 1..1024) Variant(url, w, h)
+            else null
         }
     /** Keep the exact order and row count from the API. An unavailable variant
      * has its original slot (not removed or replaced by local media). Reject a
@@ -115,9 +188,12 @@ internal object KlipyProtocol {
                 item.optJSONObject("author")?.optString("name").orEmpty(),
                 (item.opt("author") as? String).orEmpty(), (item.opt("creator") as? String).orEmpty(),
                 (item.opt("source") as? String).orEmpty()).map(::label).firstOrNull { it.isNotBlank() }.orEmpty()
-            KlipyResult(id,label(item.optString("title")).ifBlank { "GIF" },credit,
-                variant(item,listOf("sm","xs","md","hd"),"jpg",MAX_THUMB),
-                variant(item,listOf("md","sm","hd","xs"),"gif",MAX_GIF))
+            val still = variant(item, listOf("sm","xs","md","hd"), "jpg", MAX_THUMB)
+            val motion = variant(item, listOf("xs","sm","md","hd"), "gif", MAX_THUMB)
+            val delivery = variant(item, listOf("md","sm","hd","xs"), "gif", MAX_GIF)
+            val preview = motion ?: still ?: delivery
+            KlipyResult(id, label(item.optString("title")).ifBlank { "GIF" }, credit,
+                still?.url, delivery?.url, motion?.url, preview?.width ?: 1, preview?.height ?: 1)
         }
         return KlipyPage(parsed,data.optBoolean("has_next"))
     }
@@ -171,6 +247,11 @@ internal class KlipyClient(private val http: OkHttpClient = OkHttpClient.Builder
         val body=bytes(request,KlipyProtocol.MAX_JSON,setOf("application/json"))
         return KlipyProtocol.parsePage(JSONObject(body.toString(Charsets.UTF_8)),page)
     }
+    suspend fun categories(key: String, locale: String): List<KlipyCategory> {
+        val request = Request.Builder().url(KlipyProtocol.categoriesUrl(key, locale)).header("Cache-Control", "no-store").build()
+        val body = bytes(request, KlipyProtocol.MAX_JSON, setOf("application/json"))
+        return KlipyProtocol.parseCategories(JSONObject(body.toString(Charsets.UTF_8)))
+    }
     private suspend fun event(key:String,customer:String,action:String,id:String,fields:JSONObject):Boolean {
         require(KlipyProtocol.customerId(customer))
         fields.put("customer_id",customer)
@@ -186,12 +267,24 @@ internal class KlipyClient(private val http: OkHttpClient = OkHttpClient.Builder
         require(reason in KlipyProtocol.reasons)
         return event(key,customer,"report",slug,JSONObject().put("reason",reason))
     }
-    suspend fun media(raw:String,animated:Boolean):ByteArray {
+    suspend fun media(raw:String,animated:Boolean,thumbnailOnly:Boolean=false):ByteArray {
         val ext=if(animated)"gif" else "jpg"
         require(KlipyProtocol.mediaUrl(raw,ext))
         val request=Request.Builder().url(raw).header("Cache-Control","no-store").build()
-        return bytes(request,if(animated)KlipyProtocol.MAX_GIF else KlipyProtocol.MAX_THUMB,
+        return bytes(request,if(animated && !thumbnailOnly)KlipyProtocol.MAX_GIF else KlipyProtocol.MAX_THUMB,
             setOf(if(animated)"image/gif" else "image/jpeg"))
+    }
+    suspend fun categoryMedia(raw: String, format: String): ByteArray {
+        require(KlipyProtocol.categoryImageFormat(raw) == format)
+        val type = when (format) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            else -> error("Unsupported category artwork")
+        }
+        val request = Request.Builder().url(raw).header("Cache-Control", "no-store").build()
+        return bytes(request, KlipyProtocol.MAX_THUMB, setOf(type))
     }
 }
 internal class KlipyLimited: IOException("Лимит запросов KLIPY")

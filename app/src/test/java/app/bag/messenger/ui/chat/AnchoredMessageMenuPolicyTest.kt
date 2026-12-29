@@ -69,4 +69,14 @@ class AnchoredMessageMenuPolicyTest {
         assertFalse(messageMenuCanReact(msg(status = MsgStatus.FAILED), false))
         assertTrue(messageMenuCanReact(sent, false))
     }
+
+    @Test fun providerGifHasReportActionWithoutAnEditActionOrRawPreview() {
+        val ref = KlipyReference("https://static.klipy.com/ii/test/a.gif", "fixture", "Fixture title", "Fixture creator")
+        val message = msg().copy(text = ref.message())
+        val actions = messageMenuActions(message, false, null, true)
+        assertTrue(MessageMenuAction.REPORT_GIF in actions)
+        assertFalse(MessageMenuAction.EDIT in actions)
+        assertEquals("GIF", message.preview())
+        assertFalse(MessageMenuAction.REPORT_GIF in messageMenuActions(msg(), false, null, true))
+    }
 }

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -225,7 +226,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     var remindMsg by remember { mutableStateOf<Message?>(null) }
     var attach by remember { mutableStateOf(false) }
     var mediaPicker by remember { mutableStateOf(false) }
-    var klipyPicker by remember(peerId) { mutableStateOf(false) }
+    var klipyReportRef by remember(peerId) { mutableStateOf<KlipyReference?>(null) }
     var openedAttachmentId by remember(peerId) { mutableStateOf<String?>(null) }
     var recordVideo by remember(peerId) { mutableStateOf(false) }
     val garden = LocalGardenChat.current
@@ -248,7 +249,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         if (text.isBlank()) return
         val e = editing
         if (e != null) { repo.editMessage(peerId, e.id, text); editing = null }
-        else { repo.sendMessage(peerId, text, reply?.text?.let(::locationDisplayText)); reply = null }
+        else { repo.sendMessage(peerId, text, reply?.text?.let(::chatDisplayText)); reply = null }
         text = ""
         mediaPicker = false
     }
@@ -325,6 +326,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeCall by calls.session.collectAsStateWithLifecycle()
     val activeGroupCall by groupCalls.session.collectAsStateWithLifecycle()
+    val callCompanion = app.bag.messenger.ui.call.LocalCallCompanion.current
+    val inPip by app.bag.messenger.PipState.active.collectAsStateWithLifecycle()
     var recMode by remember(peerId) { mutableStateOf<String?>(null) }
     var recSec by remember { mutableIntStateOf(0) }
     var recordingPaused by remember { mutableStateOf(false) }
@@ -432,8 +435,12 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         if (vctl != null) cancelRoundVideo() else finishVoice(true)
     }
     androidx.activity.compose.BackHandler(enabled = selectionMode) { clearSelection() }
-    LaunchedEffect(activeCall != null, activeGroupCall != null) {
-        if (activeCall != null || activeGroupCall != null) { openedAttachmentId = null; contextMenu = null }
+    LaunchedEffect(activeCall != null, activeGroupCall != null, callCompanion != null, inPip) {
+        // An incoming/full-screen call takes priority, but an explicitly minimized
+        // call allows local attachments and keeps the selected media stable.
+        if ((activeCall != null || activeGroupCall != null) && callCompanion == null && !inPip) {
+            openedAttachmentId = null; contextMenu = null
+        }
         if (recMode != null && (activeCall != null || activeGroupCall != null)) {
             if (vctl != null) cancelRoundVideo() else finishVoice(true)
             actions.toast("Запись отменена: начался звонок")
@@ -458,27 +465,55 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             }.onFailure { actions.toast("Не удалось прочитать контакт") }
         }
     }
+    var previewBatch by remember(peerId) { mutableStateOf<PreviewBatch?>(null) }
+    var previewAccount by remember(peerId) { mutableStateOf<String?>(null) }
+    var previewServer by remember(peerId) { mutableStateOf<String?>(null) }
+    var previewPreparing by remember(peerId) { mutableStateOf(false) }
+    fun previewOwnerValid(): Boolean {
+        val current = repo.state.value
+        return previewAccount != null && previewAccount == current.profile?.id &&
+            previewServer == current.accountServer && peerId !in current.departedGroups
+    }
+    fun openMediaPreview(uris: List<android.net.Uri>, cameraDraft: java.io.File? = null, original: Boolean = false) {
+        if (uris.isEmpty() || previewPreparing || previewBatch != null) {
+            cameraDraft?.delete()
+            return
+        }
+        attach = false
+        keyboard?.hide(); focusManager.clearFocus()
+        previewAccount = repo.myId
+        previewServer = repo.state.value.accountServer
+        if (!previewOwnerValid()) { cameraDraft?.delete(); return }
+        previewPreparing = true
+        val choice = uris.distinct().take(MAX_PREVIEW_ITEMS)
+        val job = scope.launch {
+            var held: PreviewBatch? = null
+            try {
+                withContext(Dispatchers.IO) { held = stageMediaPreview(ctx, choice, cameraDraft, original) }
+                if (previewOwnerValid()) { previewBatch = held; held = null }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { actions.toast(e.message ?: "Не удалось открыть выбранные фото или видео") }
+            finally {
+                held?.close()
+                cameraDraft?.delete()
+                previewPreparing = false
+            }
+        }
+        job.invokeOnCompletion { cameraDraft?.delete() }
+        if (uris.size > MAX_PREVIEW_ITEMS) actions.toast("За один раз можно выбрать до 10 файлов")
+    }
     fun sendPicked(uris: List<android.net.Uri>, kind: String) {
         if (uris.isEmpty()) return
+        if (kind == "gallery") { openMediaPreview(uris); return }
         attach = false
         scope.launch {
             var sent = 0
-            var rejectedMedia = 0
             val chosen = uris.distinct().take(10)
             for (uri in chosen) {
-                val (ok, mediaFile) = withContext(Dispatchers.IO) {
-                    val mime = runCatching { ctx.contentResolver.getType(uri) }.getOrNull()
-                    val selectedKind = if (kind == "gallery") galleryAttachmentKind(mime) else kind
-                    val success = runCatching {
-                        if (selectedKind == "photo") repo.sendPhoto(peerId, uri)
-                        else repo.sendFile(peerId, uri, selectedKind)
-                    }.getOrDefault(false)
-                    success to (kind == "gallery" && selectedKind == "file")
-                }
-                if (ok) sent++ else if (mediaFile) rejectedMedia++
+                val ok = withContext(Dispatchers.IO) { runCatching { repo.sendFile(peerId, uri, kind) }.getOrDefault(false) }
+                if (ok) sent++
             }
-            if (rejectedMedia > 0) actions.toast("Отправлено $sent из ${chosen.size}. Видео отправляются в исходном виде: до 100 МБ на файл (у старых версий меньше); проверьте размер и доступность.")
-            else if (sent != chosen.size) actions.toast("Отправлено $sent из ${chosen.size}: проверьте доступность и размер файлов")
+            if (sent != chosen.size) actions.toast("Отправлено $sent из ${chosen.size}: проверьте доступность и размер файлов")
             if (uris.size > 10) actions.toast("За один раз отправляются не более 10 файлов")
         }
     }
@@ -486,10 +521,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         peerId = peerId,
         onCameraOpening = { attach = false; keyboard?.hide(); focusManager.clearFocus() },
         canOpen = { recMode == null && calls.session.value == null && groupCalls.session.value == null },
-        sendPhoto = { uri -> repo.myId != null && peerId !in repo.state.value.departedGroups && repo.sendPhoto(peerId, uri) },
+        onCaptured = { file -> openMediaPreview(listOf(android.net.Uri.fromFile(file)), file) },
         onError = { actions.toast(it) },
     )
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris -> sendPicked(uris, "gallery") }
+    val originalPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> openMediaPreview(uris, original = true) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendPicked(uris, "file") }
     val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> sendPicked(uris, "music") }
     val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -528,6 +564,45 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val shown = if (searching && (query.isNotBlank() || kind != "all")) listBase.filter { kindOk(it) && (query.isBlank() || (it.preview() + " " + it.text).contains(query.trim(), ignoreCase = true)) } else listBase
     val rev = shown.asReversed()
     val listState = rememberLazyListState()
+    val inlineEnvironmentAllowed = inlineVideoEnvironmentAllowed()
+    // At most one settled, mostly visible local video. No decoder for an
+    // offscreen item's prefetched composition, a modal, scroll or a call.
+    // The KLIPY grid now lives inside GardenMediaSheet (mediaPicker), not a
+    // separate picker. Its report dialog and the new staged-media editor also
+    // own the foreground, even when the original attachment sheet is closed.
+    val inlineModalOpen = openedAttachmentId != null || attach || mediaPicker ||
+        klipyReportRef != null || previewPreparing || previewBatch != null ||
+        contextMenu != null || selectionMode || recMode != null ||
+        activeCall != null || activeGroupCall != null || favList || savedPanel ||
+        dialog != null || menu || groupInfo || gcPick != null || confirm != null ||
+        forwarding != null || deleteSelection != null || remindMsg != null
+    val inlineCandidate by remember(listState, rev, state.settings.inlineVideoAutoplay, inlineEnvironmentAllowed,
+        inlineModalOpen) {
+        androidx.compose.runtime.derivedStateOf {
+            if (!state.settings.inlineVideoAutoplay || !inlineEnvironmentAllowed || listState.isScrollInProgress ||
+                inlineModalOpen) null
+            else {
+                val info = listState.layoutInfo
+                mostVisibleVideo(info.viewportStartOffset, info.viewportEndOffset,
+                    info.visibleItemsInfo.mapNotNull { item ->
+                        val m = rev.getOrNull(item.index) ?: return@mapNotNull null
+                        val a = m.att ?: return@mapNotNull null
+                        if (item.key != m.id || a.path == null || a.size !in 1..INLINE_VIDEO_LIMIT_BYTES ||
+                            !galleryMediaCandidate(a) || attachmentPreviewKind(a.kind, a.name, a.mime) != AttachmentPreviewKind.VIDEO)
+                            return@mapNotNull null
+                        VisibleVideoItem(m.id, item.offset, item.size)
+                    })
+            }
+        }
+    }
+    var inlineActive by remember(peerId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(inlineCandidate) {
+        inlineActive = null
+        if (inlineCandidate != null) {
+            delay(500)
+            inlineActive = inlineCandidate
+        }
+    }
     LaunchedEffect(msgs.size) { if (!searching && !selectionMode && contextMenu == null) listState.animateScrollToItem(0) }
     LaunchedEffect(contextMenu?.id, shown, selectionMode, recMode) {
         val id = contextMenu?.id
@@ -535,7 +610,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     }
 
     fun openMessageAttachment(m: Message, explicitDownload: Boolean = false) {
-        if (selectionMode || recMode != null || activeCall != null || activeGroupCall != null) return
+        if (!app.bag.messenger.ui.call.allowAttachmentOpen(selectionMode, recMode != null,
+            activeCall != null || activeGroupCall != null, callCompanion != null, inPip)) return
         val a = m.att ?: return
         val local = repo.attachments.fileOf(a)
         val action = attachmentOpenAction(local != null, a.remoteSha256 != null, a.size, explicitDownload)
@@ -648,14 +724,11 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                     Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             ) {
-                if (pendingCount > 0 && !self && recMode == null) {
+                val queueNotice = outboxNotice(connection, pendingCount)
+                if (queueNotice != null && !self && recMode == null) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(when (connection) {
-                            ConnState.OFFLINE -> "Нет связи с сервером · в очереди: $pendingCount"
-                            ConnState.CONNECTING -> "Подключение к серверу · в очереди: $pendingCount"
-                            ConnState.ONLINE -> "Ожидаем подтверждение сервера: $pendingCount"
-                        }, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                        Text(queueNotice, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (connection == ConnState.OFFLINE) TextButton({ repo.reconnect() }) {
                             Text("Повторить", style = MaterialTheme.typography.labelSmall)
@@ -682,7 +755,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         Box(Modifier.width(3.dp).height(32.dp).background(MaterialTheme.colorScheme.primary))
                         Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                             Text(if (r.fromMe) "Вы" else name, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                            Text(locationDisplayText(r.text), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            Text(chatDisplayText(r.text), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                         }
                         IconButton({ reply = null }) { Icon(Icons.Default.Close, "Отменить ответ") }
                     }
@@ -862,7 +935,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 Icon(Icons.Default.PushPin, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text("Закреплённое сообщение", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                    Text(locationDisplayText(pinnedMsg.text).ifBlank { pinnedMsg.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    Text(chatDisplayText(pinnedMsg.text).ifBlank { pinnedMsg.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton({ repo.pinMessage(peerId, pinnedMsg.id, false) }, Modifier.size(42.dp)) { Icon(Icons.Default.Close, "Открепить", Modifier.size(20.dp)) }
             }
@@ -929,7 +1002,9 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                             },
                             onToggleSelection = { selectedIds = toggleSelectedMessage(selectedIds, m.id) },
                             onOpenAttachment = { openMessageAttachment(m) },
-                            onDownloadAttachment = { openMessageAttachment(m, explicitDownload = true) })
+                            onDownloadAttachment = { openMessageAttachment(m, explicitDownload = true) },
+                            autoplayVideo = inlineCandidate == m.id && inlineActive == m.id,
+                            onVideoPreviewFinished = { if (inlineActive == m.id) inlineActive = null })
                     }
                 }
             }
@@ -985,7 +1060,8 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                             MessageMenuAction.EDIT -> { editing = live; reply = null; text = live.text }
                             MessageMenuAction.REMIND -> { remindMsg = live; dialog = "remind" }
                             MessageMenuAction.RETRY -> repo.retry(live)
-                            MessageMenuAction.SELECT -> selectedIds = setOf(live.id)
+                            MessageMenuAction.REPORT_GIF -> klipyReportRef = KlipyReference.parse(live.text)
+                             MessageMenuAction.SELECT -> selectedIds = setOf(live.id)
                             MessageMenuAction.DELETE -> deleteSelection = DeleteSelection(setOf(live.id))
                         }
                     }
@@ -1017,12 +1093,32 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             confirmButton = {}, dismissButton = { TextButton({ forwarding = null }) { Text("Отмена") } },
         )
     }
+    if (previewPreparing) AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Подготовка выбранных файлов") },
+        text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
+        confirmButton = {},
+    )
+    previewBatch?.let { batch ->
+        DisposableEffect(batch) { onDispose { batch.close() } }
+        MediaSendPreview(batch, name, ::previewOwnerValid, onDismiss = { previewBatch = null },
+            onFinished = { sent, total ->
+                previewBatch = null
+                actions.toast("Добавлено в очередь: $sent из $total")
+            },
+            send = { uri, mime, compressed, caption ->
+                if (!previewOwnerValid()) false
+                else if (compressed) repo.sendPhoto(peerId, uri, caption, ::previewOwnerValid)
+                else repo.sendFile(peerId, uri, "file", caption, mime, ::previewOwnerValid)
+            },
+        )
+    }
     if (attach && !departed) GardenAttachmentSheet(
         peerId, recentAttachments, state.contacts.filter { it.id != peerId }, onDismiss = { attach = false },
         onGallery = { attach = false; photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
         onGalleryUris = { sendPicked(it, "gallery") },
         onCamera = capturePhoto,
-        onOriginalImage = { attach = false; filePicker.launch(arrayOf("image/*", "video/*")) },
+        onOriginalImage = { attach = false; originalPicker.launch(arrayOf("image/*", "video/*")) },
         onFile = { attach = false; filePicker.launch(arrayOf("*/*")) },
         onMusic = { attach = false; musicPicker.launch(arrayOf("audio/*")) },
         onPhone = { attach = false; phonePicker.launch(Intent(Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) },
@@ -1033,7 +1129,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     if (mediaPicker && !departed) GardenMediaSheet(
         recentAttachments.filter { it.mime.equals("image/gif", true) },
         draft = text, onDraftChange = ::updateDraft, onSendDraft = ::sendDraft,
-         draftContext = if (editing != null) "Редактирование" else reply?.let { "Ответ: ${locationDisplayText(it.text).take(70)}" },
+         draftContext = if (editing != null) "Редактирование" else reply?.let { "Ответ: ${chatDisplayText(it.text).take(70)}" },
          onDismiss = { mediaPicker = false }, onEmoji = { e -> if (text.length + e.length <= 4000) updateDraft(text + e) },
         onArt = { key, gif ->
             mediaPicker = false
@@ -1045,15 +1141,15 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             }
         },
         onGifFile = { mediaPicker = false; gifPicker.launch(arrayOf("image/gif")) }, onRecent = { sendRecent(it) },
-        onKlipy = { mediaPicker = false; klipyPicker = true },
+        onKlipy = { ref ->
+            if (repo.myId != null && peerId !in repo.state.value.departedGroups) {
+                repo.sendMessage(peerId, ref.message(), reply?.text?.let(::chatDisplayText))
+                reply = null
+            }
+            mediaPicker = false
+        },
     )
-    if (klipyPicker && !departed) KlipyGifPicker(onDismiss = { klipyPicker = false }, onSend = { ref ->
-        if (repo.myId != null && peerId !in repo.state.value.departedGroups) {
-            repo.sendMessage(peerId, ref.message(), reply?.text?.let(::locationDisplayText))
-            reply = null
-        }
-        klipyPicker = false
-    })
+    klipyReportRef?.let { ref -> KlipyReportReference(ref, { klipyReportRef = null }, actions.toast) }
     if (groupInfo) GroupInfoSheet(peerId, { groupInfo = false }, ::leaveChat)
     gcPick?.let { v ->
         GroupCallPicker(chat?.members.orEmpty().filter { it != repo.myId }, v, { ids -> gcPick = null; actions.startGroupCall(ids, v) }, { gcPick = null })
@@ -1074,7 +1170,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         }, onDismiss = { dialog = null })
         "remind" -> remindMsg?.let { rm ->
             WhenDialog("Напомнить о сообщении", remindOptions(), onPick = { at ->
-                repo.addReminder(peerId, rm.id, locationDisplayText(rm.text).ifBlank { rm.preview() }, at); remindMsg = null; dialog = null
+                repo.addReminder(peerId, rm.id, chatDisplayText(rm.text).ifBlank { rm.preview() }, at); remindMsg = null; dialog = null
                 actions.toast("Напомню " + whenText(at))
             }, onDismiss = { remindMsg = null; dialog = null })
         }
@@ -1120,16 +1216,44 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
 
     // One viewer per chat, not per lazy-list bubble. It stays stable if a new
     // message arrives/scrolls underneath and dismisses if the selected message is removed.
-    openedAttachmentId?.let { id ->
-        val a = msgs.firstOrNull { it.id == id }?.att
-        if (a == null) LaunchedEffect(id) { openedAttachmentId = null }
+    if (!inPip) openedAttachmentId?.let { id ->
+        val message = msgs.firstOrNull { it.id == id }
+        val a = message?.att
+        if (a == null || message == null) LaunchedEffect(id) { openedAttachmentId = null }
         else {
             val downloads by repo.attachmentDownloads.collectAsStateWithLifecycle()
             val local = repo.attachments.fileOf(a)
-            AttachmentViewer(a, local, { openedAttachmentId = null }, actions.toast,
-                download = downloads[peerId to id],
-                onDownload = if (a.remoteSha256 != null && local == null && a.size > 0L) ({ repo.downloadAttachment(peerId, id) }) else null,
-            )
+            // Only this conversation's existing checked local files are swipe
+            // neighbors. A large/deferred file is never downloaded by a swipe.
+            val galleryIds by produceState<List<String>>(emptyList(), msgs, local?.path) {
+                value = withContext(Dispatchers.IO) {
+                    msgs.mapNotNull { candidate ->
+                        val item = candidate.att ?: return@mapNotNull null
+                        if (!galleryEligibleAttachment(item)) return@mapNotNull null
+                        val f = repo.attachments.fileOf(item) ?: return@mapNotNull null
+                        val p = localAttachmentPresentation(item.kind, item.name, item.mime, f)
+                        candidate.id.takeIf { !p.active && p.mime != "image/gif" && p.kind in setOf(AttachmentPreviewKind.IMAGE, AttachmentPreviewKind.VIDEO) }
+                    }
+                }
+            }
+            val idx = galleryIds.indexOf(id)
+            val mediaInfo = if (galleryEligibleAttachment(a)) ChatMediaInfo(
+                sender = if (message.fromMe) "Вы" else repo.nameOf(message.from.ifBlank { peerId }),
+                chat = name,
+                date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+                    .format(java.util.Date(message.time)),
+                index = idx.coerceAtLeast(0), count = if (idx >= 0) galleryIds.size else 1,
+                caption = message.text.take(4000),
+                previous = galleryIds.getOrNull(idx - 1)?.let { prev -> { openedAttachmentId = prev } },
+                next = if (idx >= 0) galleryIds.getOrNull(idx + 1)?.let { next -> { openedAttachmentId = next } } else null,
+            ) else null
+            androidx.compose.runtime.key(id) {
+                AttachmentViewer(a, local, { openedAttachmentId = null }, actions.toast,
+                    download = downloads[peerId to id],
+                    onDownload = if (a.remoteSha256 != null && local == null && a.size > 0L) ({ repo.downloadAttachment(message.chatId, id) }) else null,
+                    mediaInfo = mediaInfo,
+                )
+            }
         }
     }
 }
@@ -1192,26 +1316,17 @@ private fun ContactPickDialog(contacts: List<Pair<String, String>>, onDismiss: (
     )
 }
 
+private fun chatDisplayText(text: String): String = if (KlipyReference.parse(text) != null) "GIF" else locationDisplayText(text)
+
 private fun sizeText(b: Long): String = when {
     b >= 1_000_000 -> "%.1f МБ".format(b / 1_000_000.0)
     b >= 1000 -> "${b / 1000} КБ"
     else -> "$b Б"
 }
 
-/** The thumbnail decodes only a scaled keyframe; playback uses the original file. */
-private fun videoAttachmentThumbnail(file: java.io.File): android.graphics.Bitmap? {
-    if (android.os.Build.VERSION.SDK_INT < 27) return null
-    return runCatching {
-        val retriever = android.media.MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(file.path)
-            retriever.getScaledFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
-        } finally { runCatching { retriever.release() } }
-    }.getOrNull()
-}
-
 @Composable
-private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit, onOpen: () -> Unit, onDownload: () -> Unit, onLong: () -> Unit = {}) {
+private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, onVote: (Int) -> Unit, onAddContact: (String, String) -> Unit, onRsvp: (String) -> Unit, onOpen: () -> Unit, onDownload: () -> Unit, onLong: () -> Unit = {},
+    autoplayVideo: Boolean = false, onVideoPreviewFinished: () -> Unit = {}) {
     val ctx = LocalContext.current
     val actions = LocalActions.current
     val repo = LocalRepo.current
@@ -1282,31 +1397,43 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
             value = null
             value = withContext(Dispatchers.IO) {
                 if (image) BoundedImages.decodeFile(local.path, 800)?.asImageBitmap()
-                else videoAttachmentThumbnail(local)?.asImageBitmap()
+                else null
             }
         }
-        val bmp = thumbnail
+        val videoMeta by produceState<InlineVideoMeta?>(null, local.path, image) {
+            value = if (image) null else withContext(Dispatchers.IO) { readInlineVideoMeta(local) }
+        }
+        val bmp = if (image) thumbnail else videoMeta?.thumbnail?.asImageBitmap()
         val map = image && a.name == "location-map.png" && parseBagLocation(m.text) != null
         Column(Modifier.widthIn(max = 240.dp).combinedClickable(onClick = onOpen, onLongClick = onLong)) {
             Box(
                 Modifier.width(240.dp).then(if (map) Modifier.aspectRatio(320f / 210f)
-                    else if (!image || bmp == null) Modifier.aspectRatio(16f / 9f)
+                    else if (!image) Modifier.aspectRatio(videoMeta?.let { if (it.width > 0 && it.height > 0) (it.width.toFloat()/it.height).coerceIn(.75f, 2f) else 16f/9f } ?: 16f/9f)
+                    else if (bmp == null) Modifier.aspectRatio(16f / 9f)
                     else Modifier.heightIn(max = 320.dp))
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
-                if (bmp != null) Image(bmp, if (map) "Карта с отметкой местоположения" else if (image) "Фото" else "Видео",
+                if (bmp != null) Image(bmp, if (map) "Карта с отметкой местоположения" else if (image) "Фото" else "Видео: ${a.name}",
                     if (image && !map) Modifier.width(240.dp).heightIn(max = 320.dp) else Modifier.fillMaxSize(),
                     contentScale = if (map) ContentScale.Fit else ContentScale.Crop)
-                if (!image) Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = .55f), CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.PlayArrow, "Открыть видео", Modifier.size(32.dp), tint = Color.White)
+                if (!image) {
+                    if (autoplayVideo && videoMeta?.permitsPreview(local.length()) == true) {
+                        val meta = videoMeta!!
+                        MutedInlineVideo(local, meta.width.toFloat() / meta.height, Modifier.fillMaxSize(), onVideoPreviewFinished)
+                    }
+                    Box(Modifier.size(46.dp).background(Color.Black.copy(alpha = .50f), CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.PlayArrow, "Открыть видео: ${a.name}", Modifier.size(28.dp), tint = Color.White)
+                    }
+                    Row(Modifier.align(Alignment.TopStart).padding(6.dp)
+                        .background(Color.Black.copy(alpha = .64f), RoundedCornerShape(12.dp)).padding(horizontal = 7.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (videoMeta?.durationMs?.let { it > 0L } == true) Text(inlineVideoDuration(videoMeta!!.durationMs),
+                            color = Color.White, style = MaterialTheme.typography.labelSmall)
+                        Icon(Icons.Default.VolumeOff, "Без звука", Modifier.size(14.dp), tint = Color.White)
+                    }
                 } else if (bmp == null) Icon(Icons.Outlined.Image, "Открыть фото", Modifier.size(38.dp), tint = MaterialTheme.colorScheme.primary)
-            }
-            if (!map && (!image || a.kind == "file")) {
-                Text(a.name.ifBlank { if (image) "Фото" else "Видео" }, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 5.dp))
-                Text(sizeText(a.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         return
@@ -1425,6 +1552,7 @@ private fun Bubble(
     selectionEnabled: Boolean = true, selectionMode: Boolean = false, selectedMessage: Boolean = false,
     onOpenMenu: (Rect) -> Unit = {}, onAnchorChanged: (Rect) -> Unit = {},
     onToggleSelection: () -> Unit = {}, onOpenAttachment: () -> Unit = {}, onDownloadAttachment: () -> Unit = {},
+    autoplayVideo: Boolean = false, onVideoPreviewFinished: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     var bounds by remember(m.id) { mutableStateOf(Rect.Zero) }
@@ -1513,10 +1641,11 @@ private fun Bubble(
                         style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary,
                     ) else if (!m.forwarded) Row(Modifier.padding(bottom = 4.dp)) {
                         Box(Modifier.width(3.dp).height(28.dp).background(MaterialTheme.colorScheme.primary))
-                        Text(locationDisplayText(it), Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(chatDisplayText(it), Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onOpen = onOpenAttachment, onDownload = onDownloadAttachment, onLong = ::showContext) }
+                m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onOpen = onOpenAttachment, onDownload = onDownloadAttachment, onLong = ::showContext,
+                    autoplayVideo = autoplayVideo, onVideoPreviewFinished = onVideoPreviewFinished) }
                 val providerGif = remember(m.text, m.att) { if (m.att == null) KlipyReference.parse(m.text) else null }
                 if (location != null) {
                     Text("Геопозиция", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)

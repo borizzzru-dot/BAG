@@ -112,11 +112,11 @@ class AttachmentStore(private val ctx: Context) {
     }.getOrNull()
 
     /** Файл или музыка. Возвращает null, если файл больше лимита или не читается. */
-    fun importFile(msgId: String, uri: Uri, kind: String): Attachment? = runCatching {
+    fun importFile(msgId: String, uri: Uri, kind: String, mimeOverride: String? = null): Attachment? = runCatching {
         val name = displayName(uri)
         val f = fileFor(msgId, name)
         val total = ctx.contentResolver.openInputStream(uri)!!.use { input -> copyAtomic(f, input) }
-        Attachment(kind, cleanName(name), ctx.contentResolver.getType(uri) ?: "application/octet-stream", total, f.path)
+        Attachment(kind, cleanName(name), mimeOverride ?: ctx.contentResolver.getType(uri) ?: "application/octet-stream", total, f.path)
     }.getOrNull()
 
     fun base64(a: Attachment): String? =
