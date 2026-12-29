@@ -9,10 +9,7 @@ internal fun gardenCoordinates(lat: String, lon: String): Pair<Double, Double>? 
     return a to b
 }
 internal fun gardenLocationMessage(lat: Double, lon: Double): String {
-    require(lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0)
-    val a = String.format(Locale.US, "%.6f", lat)
-    val b = String.format(Locale.US, "%.6f", lon)
-    return "📍 Геопозиция\n$a, $b\nhttps://www.openstreetmap.org/?mlat=$a&mlon=$b#map=16/$a/$b"
+    return app.bag.messenger.data.BagLocation(lat, lon).message()
 }
 internal fun gardenArticleMessage(title: String, body: String, link: String): String? {
     val t = title.trim()

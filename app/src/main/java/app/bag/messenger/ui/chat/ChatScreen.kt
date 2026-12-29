@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
@@ -139,6 +140,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.Notifier
 import app.bag.messenger.data.Message
 import app.bag.messenger.data.MsgStatus
+import app.bag.messenger.data.parseBagLocation
+import app.bag.messenger.data.locationDisplayText
 import app.bag.messenger.net.ConnState
 import app.bag.messenger.ui.common.Avatar
 import app.bag.messenger.ui.common.ConfirmDialog
@@ -629,7 +632,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         Box(Modifier.width(3.dp).height(32.dp).background(MaterialTheme.colorScheme.primary))
                         Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                             Text(if (r.fromMe) "Вы" else name, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                            Text(r.text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            Text(locationDisplayText(r.text), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                         }
                         IconButton({ reply = null }) { Icon(Icons.Default.Close, "Отменить ответ") }
                     }
@@ -756,7 +759,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                                     onClick = {
                                         val e = editing
                                         if (e != null) { repo.editMessage(peerId, e.id, text); editing = null }
-                                        else { repo.sendMessage(peerId, text, reply?.text); reply = null }
+                                        else { repo.sendMessage(peerId, text, reply?.text?.let(::locationDisplayText)); reply = null }
                                         text = ""
                                     },
                                     onLongClick = { if (editing == null && text.isNotBlank()) dialog = "later" },
@@ -823,7 +826,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                 Icon(Icons.Default.PushPin, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text("Закреплённое сообщение", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                    Text(pinnedMsg.text.ifBlank { pinnedMsg.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    Text(locationDisplayText(pinnedMsg.text).ifBlank { pinnedMsg.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton({ repo.pinMessage(peerId, pinnedMsg.id, false) }, Modifier.size(42.dp)) { Icon(Icons.Default.Close, "Открепить", Modifier.size(20.dp)) }
             }
@@ -988,7 +991,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
         }, onDismiss = { dialog = null })
         "remind" -> remindMsg?.let { rm ->
             WhenDialog("Напомнить о сообщении", remindOptions(), onPick = { at ->
-                repo.addReminder(peerId, rm.id, rm.text.ifBlank { rm.preview() }, at); remindMsg = null; dialog = null
+                repo.addReminder(peerId, rm.id, locationDisplayText(rm.text).ifBlank { rm.preview() }, at); remindMsg = null; dialog = null
                 actions.toast("Напомню " + whenText(at))
             }, onDismiss = { remindMsg = null; dialog = null })
         }
@@ -1151,10 +1154,13 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
                 value = withContext(Dispatchers.IO) { a.path?.let { BoundedImages.decodeFile(it, 800)?.asImageBitmap() } }
             }
             val photo = bmp
+            val map = a.name == "location-map.png" && parseBagLocation(m.text) != null
             if (photo != null) Image(
-                photo, "Фото", Modifier.width(240.dp).heightIn(max = 320.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onOpen),
-                contentScale = ContentScale.Crop,
-            ) else Text("Фото недоступно", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                photo, if (map) "Карта с отметкой местоположения" else "Фото", Modifier.width(240.dp)
+                    .then(if (map) Modifier.aspectRatio(320f / 210f) else Modifier.heightIn(max = 320.dp))
+                    .clip(RoundedCornerShape(12.dp)).clickable(onClick = onOpen),
+                contentScale = if (map) ContentScale.Fit else ContentScale.Crop,
+            ) else Text(if (map) "Карта недоступна" else "Фото недоступно", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         "file", "music" -> if (a.kind == "file" && (a.mime.equals("image/gif", true) || (a.mime.equals("image/png", true) && a.name.startsWith("bag-sticker_")))) {
             InlineBagMedia(a, onOpen)
@@ -1274,6 +1280,7 @@ private fun Bubble(
     val threshold = with(density) { 72.dp.toPx() }
     val mine = m.fromMe
     val canEdit = canEditSelectedMessage(m)
+    val location = remember(m.text) { parseBagLocation(m.text) }
     LaunchedEffect(selectionMode) { if (selectionMode) { menu = false; dx = 0f } }
     val cc = app.bag.messenger.ui.theme.LocalChatColors.current
     val bg = cc?.let { if (mine) it.outBubble else it.inBubble } ?: if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
@@ -1348,11 +1355,15 @@ private fun Bubble(
                         style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary,
                     ) else if (!m.forwarded) Row(Modifier.padding(bottom = 4.dp)) {
                         Box(Modifier.width(3.dp).height(28.dp).background(MaterialTheme.colorScheme.primary))
-                        Text(it, Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(locationDisplayText(it), Modifier.padding(start = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onOpen = onOpenAttachment, onLong = { if (selectionEnabled) onSelect() }) }
-                if (m.text.isNotBlank()) {
+                if (location != null) {
+                    Text("Геопозиция", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    if (m.att == null) LocationMapPreview(location, Modifier.width(240.dp), enabled = !selectionMode)
+                    OpenLocationMapButton(location, enabled = !selectionMode)
+                } else if (m.text.isNotBlank()) {
                     val st = MaterialTheme.typography.bodyLarge
                     val emojiCount = remember(m.text, m.att) { if (m.att == null) animatedEmojiCount(m.text) else 0 }
                     if (emojiCount > 0) {
@@ -1366,12 +1377,12 @@ private fun Bubble(
                             ),
                         )
                     } else Text(m.text, style = st.copy(fontSize = st.fontSize * scale, lineHeight = st.lineHeight * scale), modifier = Modifier.padding(top = if (m.att != null) 4.dp else 0.dp))
-                    if (m.text.startsWith("📍 Геопозиция") || m.text.startsWith("📝 ")) {
+                    if (m.text.startsWith("📝 ")) {
                         val link = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE).find(m.text)?.value
                         if (link != null) {
                             val context = LocalContext.current
                             TextButton({ runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))) } }) {
-                                Text(if (m.text.startsWith("📍")) "Открыть карту" else "Открыть ссылку")
+                                Text("Открыть ссылку")
                             }
                         }
                     }

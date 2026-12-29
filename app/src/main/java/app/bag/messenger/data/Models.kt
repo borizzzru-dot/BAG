@@ -53,6 +53,7 @@ data class Message(
 ) {
     /** Короткая подпись для списка чатов и уведомлений. */
     fun preview(): String {
+        if (parseBagLocation(text) != null) return "Геопозиция"
         val a = att ?: return text
         return when (a.kind) {
             "photo" -> if (text.isBlank()) "Фото" else "Фото: $text"

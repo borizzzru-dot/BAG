@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.bag.messenger.data.Attachment
+import app.bag.messenger.data.BagLocation
+import app.bag.messenger.ui.common.LocalRepo
 import app.bag.messenger.data.BoundedImages
 import app.bag.messenger.data.Contact
 import app.bag.messenger.ui.common.Avatar
@@ -371,7 +373,7 @@ internal fun GardenAttachmentSheet(
                                 }
                             }
                         }
-                        "location" -> LocationPicker(onText)
+                        "location" -> LocationPicker(peerId, onText, onDismiss)
                         "article" -> ArticlePicker(onText)
                         "event" -> EventPicker(onEvent)
                         "task" -> TaskPicker(onText)
@@ -459,8 +461,9 @@ private suspend fun readLocation(ctx: Context): Location? {
 }
 
 @Composable
-private fun LocationPicker(onText: (String) -> Unit) {
+private fun LocationPicker(peerId: String, onText: (String) -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
+    val repo = LocalRepo.current
     val scope = rememberCoroutineScope()
     var lat by remember { mutableStateOf("") }
     var lon by remember { mutableStateOf("") }
@@ -482,7 +485,10 @@ private fun LocationPicker(onText: (String) -> Unit) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissions ->
         if (permissions.values.any { it }) locate() else note = "Доступ к геопозиции не предоставлен. Можно ввести координаты вручную."
     }
-    Box(Modifier.fillMaxWidth().height(86.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+    val point = gardenCoordinates(lat, lon)?.let { BagLocation(it.first, it.second) }
+    var preview by remember(point) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    if (point != null) LocationMapPreview(point, Modifier.fillMaxWidth(), enabled = !busy) { preview = it }
+    else Box(Modifier.fillMaxWidth().height(86.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
         Icon(Icons.Outlined.LocationOn, "Геопозиция", Modifier.size(44.dp), tint = MaterialTheme.colorScheme.primary)
     }
     Text("Поделиться местоположением", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -494,8 +500,14 @@ private fun LocationPicker(onText: (String) -> Unit) {
     }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Определяю положение…" else "Моя геопозиция") }
     OutlinedTextField(lat, { lat = it.take(24) }, label = { Text("Широта") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
     OutlinedTextField(lon, { lon = it.take(24) }, label = { Text("Долгота") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
-    val point = gardenCoordinates(lat, lon)
-    Button({ point?.let { onText(gardenLocationMessage(it.first, it.second)) } }, enabled = point != null && !busy, modifier = Modifier.fillMaxWidth()) { Text("Отправить геопозицию") }
+    Button({
+        val map = preview
+        if (point != null && map != null) {
+            if (repo.sendLocationMap(ctx, peerId, point, map)) onDismiss()
+            else note = "Не удалось подготовить карту. Повторите или отправьте точку без карты."
+        }
+    }, enabled = point != null && preview != null && !busy, modifier = Modifier.fillMaxWidth()) { Text("Отправить геопозицию с картой") }
+    TextButton({ point?.let { onText(it.message()) } }, enabled = point != null && !busy, modifier = Modifier.fillMaxWidth()) { Text("Отправить без карты") }
 }
 
 private val emojiGroups = linkedMapOf(
