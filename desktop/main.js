@@ -87,7 +87,7 @@ function activeDialogParent(){
 }
 function closePresentationWindows(){for(const w of camWins.values())if(!w.isDestroyed())w.close();}
 function presentationState(){
- return [...camWins].filter(([,w])=>!w.isDestroyed()).map(([name,w])=>({name,top:w.isAlwaysOnTop(),visible:w.isVisible(),minimized:w.isMinimized(),bounds:w.getBounds(),protected:w.isContentProtected?.()===true}));
+ return [...camWins].filter(([,w])=>!w.isDestroyed()).map(([name,w])=>({name,top:w.isAlwaysOnTop(),visible:w.isVisible(),minimized:w.isMinimized(),focused:w.isFocused(),bounds:w.getBounds(),protected:w.isContentProtected?.()===true}));
 }
 function reconcileDisplays(){
  for(const [name,w] of camWins)if(!w.isDestroyed()){
@@ -509,6 +509,13 @@ function setupIpc() {
   sensitive('call-pip:fit',(v)=>{autoPipFit=v==='cover'?'cover':'contain';return true;});
   sensitive('call-pip:state',()=>{const w=camWins.get('bag-cam-auto');return w&&!w.isDestroyed()?{open:true,visible:w.isVisible(),top:w.isAlwaysOnTop(),bounds:w.getBounds(),protected:!!w.isContentProtected?.(),focused:w.isFocused()}: {open:false};});
   sensitive('call-windows:state',()=>presentationState());
+  sensitive('call-window:focus',name=>{
+    if(!focusCallActive||quitting||!MANUAL_WINDOWS.has(name))return false;
+    const w=camWins.get(name);
+    if(!w||w.isDestroyed()||callCaptureActive&&(!captureExcludeSupported()||!w.isContentProtected()))return false;
+    if(w.isMinimized())w.restore();
+    w.show();w.focus();return true;
+  });
   ipcMain.on('pop:top',(e,name,on)=>{try{trusted(e);}catch{return;}if(!MANUAL_WINDOWS.has(name)||!focusCallActive)return;const w=camWins.get(name);if(w&&!w.isDestroyed())w.setAlwaysOnTop(on===true,'floating');});
   ipcMain.handle('prefs:get', () => ({ closeToTray: prefs.closeToTray, autostart: app.getLoginItemSettings().openAtLogin }));
   ipcMain.handle('prefs:set', (_e, p) => {

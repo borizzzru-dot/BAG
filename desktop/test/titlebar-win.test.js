@@ -127,6 +127,7 @@ test('actual Windows independent call windows: native bounds, top pin, singleton
   a=await launch(0,dir);
   await a.until(`(async()=>document.documentElement.dataset.captionOverlay==='on'&&!(await native.callWindowState()).hidden)()`,30000);
   assert.equal(await a.ev(`window.open('about:blank','bag-cam-remote')===null`),true);
+  assert.equal(await a.ev(`native.focusCallWindow('bag-cam-remote')`),false);
   await a.ev(`native.callFocusActive(true)`);
   for(const name of names)await a.ev(`window.open('about:blank',${JSON.stringify(name)})!==null`);
   await a.until(`native.callWindowsState().then(w=>w.length===4&&w.every(x=>x.visible&&!x.top))`,10000);
@@ -136,6 +137,9 @@ test('actual Windows independent call windows: native bounds, top pin, singleton
   for(const w of result.windows){const b=w.bounds,r=result.area;assert(b.x>=r.x&&b.y>=r.y&&b.x+b.width<=r.x+r.w&&b.y+b.height<=r.y+r.h,JSON.stringify({name:w.name,b,r}));}
   await a.ev(`native.popTop('bag-cam-screen',true);native.popTop('bag-chat',true)`);
   await a.until(`native.callWindowsState().then(ws=>ws.filter(w=>w.top).map(w=>w.name).sort().join('|')==='bag-cam-screen|bag-chat')`);
+  assert.equal(await a.ev(`native.focusCallWindow('untrusted')`),false);
+  assert.equal(await a.ev(`native.focusCallWindow('bag-cam-screen')`),true);
+  await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-cam-screen'&&w.focused))`);
   assert.equal(await a.ev(`window.open('about:blank','bag-cam-screen')===window.open('','bag-cam-screen')`),true);
   assert.equal(await a.ev(`window.open('','bag-chat').open('about:blank','untrusted')===null`),true);
   await a.ev(`window.open('','bag-cam-local').close()`);

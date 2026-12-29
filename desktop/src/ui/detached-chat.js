@@ -61,7 +61,7 @@ export function createDetachedChat({native,node,title,onRedock,onFocus,onKey,bef
     return true;
   }
   function unload(e){if(!redock({close:false})){e.preventDefault();e.returnValue=false;}}
-  function focus(){try{win.focus();}catch{}}
+  function focus(){try{if(native.focusCallWindow)native.focusCallWindow('bag-chat').catch(()=>{});else win.focus();}catch{}}
   try{
     doc=win.document;
     // The about:blank origin and CSP are inherited from the trusted opener.

@@ -522,7 +522,7 @@ function setView(who,next){
  refreshVideos();
 }
 function openPop(who){
- if(pops[who]&&!pops[who].closed){pops[who].focus();return true;}
+ if(pops[who]&&!pops[who].closed){ctx.native.focusCallWindow('bag-cam-'+who).catch(()=>{});return true;}
  popupProtection.delete('bag-cam-'+who);
  const w=window.open('about:blank','bag-cam-'+who,who==='screen'?'width=760,height=480':'width=450,height=290');
  if(!w){toast('Не удалось открыть отдельное окно');return false;}

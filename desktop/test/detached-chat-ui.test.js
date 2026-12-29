@@ -68,8 +68,10 @@ test('actual call menu detaches live chat, keeps transport and composer; child d
   await a.until("!__bag.isDetachedCallChatFocused('detach_bob')");
   await b.ev("(()=>{const t=document.querySelector('.composer textarea');t.value='unread while child unfocused';t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()");
   await a.until("document.querySelector('.call .chatb').dataset.n==='1'");
-  await a.ev("chatFixture.focus()");
-  await a.until("__bag.isDetachedCallChatFocused('detach_bob')&&document.querySelector('.call .chatb').dataset.n===''");
+  assert.equal(await a.ev("native.focusCallWindow('bag-chat')"),true);
+  await a.until("native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-chat'&&w.focused))");
+  try{await a.until("__bag.isDetachedCallChatFocused('detach_bob')&&document.querySelector('.call .chatb').dataset.n===''");}
+  catch(e){console.log('Detached focus badge evidence',await a.ev(`(async()=>({childFocus:chatFixture.document.hasFocus(),childHidden:chatFixture.document.hidden,mainFocus:document.hasFocus(),state:await native.callWindowsState(),badge:document.querySelector('.call .chatb').dataset.n,peer:__bag.openChat,clientFocused:__bag.client.focused}))()`));throw e;}
   // Actual pending Save As in the detached viewer must veto redocking. On
   // Linux (unprotected child) share preparation must fail before any capture.
   await a.ev(`(async()=>{const cv=document.createElement('canvas');cv.width=cv.height=32;cv.getContext('2d').fillRect(0,0,32,32);const blob=await new Promise(r=>cv.toBlob(r,'image/png'));await __bag.client.sendAttachment('detach_bob',{kind:'photo',name:'privacy-fixture.png',mime:'image/png',blob});})()`);
