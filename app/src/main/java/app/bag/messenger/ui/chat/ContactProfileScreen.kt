@@ -5,6 +5,10 @@ package app.bag.messenger.ui.chat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,12 +43,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.ui.common.Avatar
 import app.bag.messenger.ui.common.ConfirmDialog
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.LocalRepo
+import app.bag.messenger.ui.common.ProfileActionLayout
+import app.bag.messenger.ui.common.PROFILE_ACTION_GAP_DP
+import app.bag.messenger.ui.common.PROFILE_ACTION_HORIZONTAL_PADDING_DP
+import app.bag.messenger.ui.common.PROFILE_ACTION_ICON_DP
+import app.bag.messenger.ui.common.PROFILE_ACTION_ICON_GAP_DP
+import app.bag.messenger.ui.common.profileActionLayout
 
 /** Профиль собеседника: главные действия сверху, опасные — ниже и красным. */
 @Composable
@@ -66,11 +84,11 @@ fun ContactProfileScreen(peerId: String, onBack: () -> Unit, onOpenChat: (String
             Text("@$peerId", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(if (peerId in online) "в сети" else "не в сети", color = if (peerId in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton({ onOpenChat(peerId) }, Modifier.weight(1f)) { Icon(Icons.Default.Chat, null); Spacer(Modifier.width(6.dp)); Text("Написать") }
-                FilledTonalButton({ actions.startCall(peerId, false) }, Modifier.weight(1f)) { Icon(Icons.Default.Call, null); Spacer(Modifier.width(6.dp)); Text("Звонок") }
-                FilledTonalButton({ actions.startCall(peerId, true) }, Modifier.weight(1f)) { Icon(Icons.Default.Videocam, null); Spacer(Modifier.width(6.dp)); Text("Видео") }
-            }
+            ContactQuickActions(
+                onMessage = { onOpenChat(peerId) },
+                onVoice = { actions.startCall(peerId, false) },
+                onVideo = { actions.startCall(peerId, true) },
+            )
             Spacer(Modifier.height(16.dp))
             repo.safetyNumber(peerId)?.let { num ->
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -92,6 +110,67 @@ fun ContactProfileScreen(peerId: String, onBack: () -> Unit, onOpenChat: (String
     confirm?.let { c ->
         if (c == "clear") ConfirmDialog("Очистить переписку?", "Все сообщения будут удалены с этого устройства.", "Очистить", { repo.clearChat(peerId) }, { confirm = null })
         else ConfirmDialog("Удалить контакт?", "Контакт, чат и переписка будут удалены с этого устройства.", "Удалить", { repo.deleteChat(peerId); repo.removeContact(peerId); onBack() }, { confirm = null })
+    }
+}
+
+private data class ContactQuickAction(val icon: ImageVector, val label: String, val click: () -> Unit)
+
+/** Keep three actions in one row whenever their complete translated captions fit. */
+@Composable
+private fun ContactQuickActions(onMessage: () -> Unit, onVoice: () -> Unit, onVideo: () -> Unit) {
+    val items = listOf(
+        ContactQuickAction(Icons.Default.Chat, "Написать", onMessage),
+        ContactQuickAction(Icons.Default.Call, "Звонок", onVoice),
+        ContactQuickAction(Icons.Default.Videocam, "Видео", onVideo),
+    )
+    val style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, lineHeight = 15.sp)
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    // Measure the font which is actually used, rather than guessing character
+    // counts or defeating the user's system text size.
+    val longest = items.maxOf {
+        textMeasurer.measure(AnnotatedString(it.label), style = style, softWrap = false, maxLines = 1).size.width
+    }
+    val longestDp = with(density) { longest.toDp() }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        val layout = profileActionLayout(maxWidth.value, longestDp.value)
+        if (layout == ProfileActionLayout.THREE_COLUMNS) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(PROFILE_ACTION_GAP_DP.dp)) {
+                items.forEach { QuickActionButton(it, style, vertical = true, modifier = Modifier.weight(1f)) }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items.forEach {
+                    QuickActionButton(it, style, vertical = layout == ProfileActionLayout.FULL_WIDTH_COLUMNS,
+                        modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionButton(action: ContactQuickAction, style: TextStyle, vertical: Boolean, modifier: Modifier = Modifier) {
+    FilledTonalButton(
+        onClick = action.click,
+        modifier = modifier.heightIn(min = if (vertical) 62.dp else 48.dp),
+        contentPadding = PaddingValues(horizontal = PROFILE_ACTION_HORIZONTAL_PADDING_DP.dp, vertical = 6.dp),
+    ) {
+        @Composable fun Caption() {
+            Text(action.label, style = style, maxLines = 1, softWrap = false,
+                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        }
+        if (vertical) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Icon(action.icon, null, Modifier.size(PROFILE_ACTION_ICON_DP.dp))
+                Spacer(Modifier.height(3.dp))
+                Caption()
+            }
+        } else {
+            Icon(action.icon, null, Modifier.size(PROFILE_ACTION_ICON_DP.dp))
+            Spacer(Modifier.width(PROFILE_ACTION_ICON_GAP_DP.dp))
+            Caption()
+        }
     }
 }
 

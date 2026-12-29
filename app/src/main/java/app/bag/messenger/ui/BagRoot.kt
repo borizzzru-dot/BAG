@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,7 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,7 +95,7 @@ import app.bag.messenger.call.shouldMirrorPreview
 import app.bag.messenger.ui.theme.LocalGlass
 import app.bag.messenger.ui.theme.glassPanel
 import app.bag.messenger.ui.theme.glassShape
-import app.bag.messenger.ui.theme.glassWindowHeight
+import app.bag.messenger.ui.theme.mainNavigationChromeHeight
 import app.bag.messenger.ui.theme.glassSpacing
 import app.bag.messenger.ui.call.CallScreen
 import app.bag.messenger.ui.call.GroupCallScreen
@@ -103,6 +105,9 @@ import app.bag.messenger.ui.chat.ContactProfileScreen
 import app.bag.messenger.ui.chats.ArchiveScreen
 import app.bag.messenger.ui.chats.ChatListScreen
 import app.bag.messenger.ui.common.LocalActions
+import app.bag.messenger.ui.common.MAIN_CHROME_PADDING_DP
+import app.bag.messenger.ui.common.mainNavigationItemHeight
+import app.bag.messenger.ui.common.mainNavigationWidth
 import app.bag.messenger.ui.common.LocalCalls
 import app.bag.messenger.ui.common.LocalGroupCalls
 import app.bag.messenger.ui.common.LocalRepo
@@ -335,16 +340,25 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
     val glassEnv = LocalGlass.current
     val glass = glassEnv != null
     val shape = glassShape(RoundedCornerShape(30.dp))
-    val fontScale = LocalDensity.current.fontScale
-    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+    val topHeight = mainNavigationChromeHeight()
+    val edgePadding = glassSpacing(MAIN_CHROME_PADDING_DP.dp)
+    val gap = 2.dp
+    val tabHeight = mainNavigationItemHeight(topHeight.value, edgePadding.value).dp
+    BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+        val width = mainNavigationWidth(maxWidth.value, glass, edgePadding.value, gap.value).dp
         Surface(
-            Modifier.fillMaxWidth().glassPanel(shape, shapeAdjusted = true), shape = shape,
+            Modifier.width(width).testTag("bag-main-bottom-bar")
+                .semantics {
+                    testTagsAsResourceId = true
+                    contentDescription = "Основная навигация"
+                }.glassPanel(shape, shapeAdjusted = true), shape = shape,
             color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 0.dp, shadowElevation = if (glass) 0.dp else 4.dp,
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(glassSpacing(5.dp)),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Modifier.fillMaxWidth().heightIn(min = topHeight).padding(edgePadding),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 tabs.forEach { t ->
                     val sel = route == t.route
@@ -359,7 +373,7 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                     )
                     val tile = glassShape(RoundedCornerShape(24.dp))
                     Column(
-                        Modifier.weight(1f).heightIn(min = glassWindowHeight(60.dp) + (20f * (fontScale - 1f).coerceAtLeast(0f)).dp)
+                        Modifier.weight(1f).heightIn(min = tabHeight)
                             .clip(tile).background(bg, tile)
                             .then(if (glass && sel) Modifier.border(1.dp, Brush.linearGradient(
                                 0f to Color.White.copy(alpha = .58f),
@@ -372,24 +386,24 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                                     "${t.label}, непрочитанных: $unread" else t.label
                             }
                             .clickable(role = Role.Tab) { onSelect(t.route) }
-                            .padding(horizontal = 2.dp, vertical = 5.dp),
+                            .padding(horizontal = 1.dp, vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         when (t.route) {
                             "chats" -> if (unread > 0) androidx.compose.material3.BadgedBox(
-                                badge = { androidx.compose.material3.Badge { Text(if (unread > 99) "99+" else unread.toString()) } },
-                            ) { Icon(if (sel) t.selected else t.icon, null, Modifier.size(24.dp), tint = fg) }
-                            else Icon(if (sel) t.selected else t.icon, null, Modifier.size(24.dp), tint = fg)
+                                badge = { androidx.compose.material3.Badge { Text(if (unread > 99) "99+" else unread.toString(), fontSize = 9.sp, maxLines = 1) } },
+                            ) { Icon(if (sel) t.selected else t.icon, null, Modifier.size(20.dp), tint = fg) }
+                            else Icon(if (sel) t.selected else t.icon, null, Modifier.size(20.dp), tint = fg)
                             "profile" -> app.bag.messenger.ui.common.Avatar(
-                                me.ifBlank { "Я" }, meId, 24.dp,
-                                modifier = if (sel) Modifier.border(1.5.dp, fg, androidx.compose.foundation.shape.CircleShape) else Modifier,
+                                me.ifBlank { "Я" }, meId, 20.dp,
+                                modifier = if (sel) Modifier.border(1.dp, fg, androidx.compose.foundation.shape.CircleShape) else Modifier,
                             )
-                            else -> Icon(if (sel) t.selected else t.icon, null, Modifier.size(24.dp), tint = fg)
+                            else -> Icon(if (sel) t.selected else t.icon, null, Modifier.size(20.dp), tint = fg)
                         }
-                        Spacer(Modifier.height(3.dp))
-                        Text(t.label, fontSize = 11.sp, lineHeight = 13.sp, color = fg,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        Spacer(Modifier.height(2.dp))
+                        Text(t.label, fontSize = 10.sp, lineHeight = 12.sp, color = fg,
+                            softWrap = false, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
                     }
                 }

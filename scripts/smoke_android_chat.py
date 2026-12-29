@@ -215,15 +215,29 @@ def assert_chat_return_clean(baseline, composer, close, tag, ime_was_open=False)
     assert mean<=5 and bad<=.035, f"Stale composer pixels after Back ({tag}): mean={mean:.1f}, changed={bad:.3f}"
     capture(tag+"-back-settled")
 
-def scroll_find(label, forward=True):
+def scroll_find(label, forward=True, *, gutter=False, max_swipes=5):
     _,w,h,_=raw_frame()
-    for _ in range(5):
+    # Glass settings include full-width horizontal sliders and a HEX editor.
+    # Swipe in their outer gutter, rather than dragging a control inadvertently.
+    x=max(8,w//20) if gutter else w//2
+    low,high=h*3//4,h//3
+    for step in range(max_swipes+1):
         try:
             return find(label, timeout=3)
         except AssertionError:
-            y1,y2=(h*3//4,h//3) if forward else (h//3,h*3//4)
-            shell("input","swipe",str(w//2),str(y1),str(w//2),str(y2),"350")
+            if step==max_swipes:
+                break
+            y1,y2=(low,high) if forward else (high,low)
+            shell("input","swipe",str(x),str(y1),str(x),str(y2),"500" if gutter else "350")
+    try:
+        visible = [n.get("text") or n.get("content-desc") for n in nodes()]
+    except (subprocess.CalledProcessError, ET.ParseError):
+        visible=[]
+    print(f"Unable to scroll to {label}; last viewport labels: {visible[:70]}",flush=True)
     raise AssertionError(f"Unable to scroll to {label}")
+
+def texture_scroll_find(label):
+    return scroll_find(label, gutter=True, max_swipes=12)
 
 def assert_sheet_positions():
     _,w,h,_=raw_frame()
@@ -282,6 +296,31 @@ def top_title_geometry(label):
     assert matches, f"Missing toolbar title {label}"
     x1,y1,x2,y2=min(matches,key=lambda b:b[1])
     return (y1,y2-y1)
+
+def bounds_for_tag(tag, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            for n in nodes():
+                if n.get("resource-id", "").endswith(tag):
+                    bs = tuple(map(int, re.findall(r"\d+", n.attrib["bounds"])))
+                    if bs[2]>bs[0] and bs[3]>bs[1]:
+                        return bs
+        except (subprocess.CalledProcessError, ET.ParseError):
+            pass
+        time.sleep(.3)
+    raise AssertionError(f"Missing measured surface: {tag}")
+
+def assert_main_nav_geometry():
+    top=bounds_for_tag("bag-main-top-bar")
+    bottom=bounds_for_tag("bag-main-bottom-bar")
+    ratio=(bottom[2]-bottom[0])/(top[2]-top[0])
+    print(f"Main navigation: top={top}, bottom={bottom}, width ratio={ratio:.3f}",flush=True)
+    assert .88 <= ratio <= .92, f"Main navigation is not 90% of top bar: {ratio}"
+    assert abs((bottom[3]-bottom[1])-(top[3]-top[1])) <= 5, (top,bottom)
+    tabs=[tuple(map(int,re.findall(r"\d+",find_tab(name).attrib["bounds"]))) for name in ("Чаты","Контакты","Настройки","Профиль")]
+    assert all(bottom[0]<=b[0]<b[2]<=bottom[2] and bottom[1]<=b[1]<b[3]<=bottom[3] for b in tabs), (bottom,tabs)
+    assert all(tabs[i][2] <= tabs[i+1][0] for i in range(3)), tabs
 
 def assert_story_editor_opaque():
     # Fullscreen editor must cover the chat, keeping controls and footer readable.
@@ -514,6 +553,20 @@ def main():
             send = bounds("Отправить")
             tabs = bounds("Стикеры")
             assert send[3] <= tabs[1] and tuple(map(int,re.findall(r"\d+",draft.get("bounds",""))))[3] <= tabs[1]
+            # Compact media dock: centered and clearly narrower than the
+            # screen, with every visible tab retaining at least a 48dp target.
+            density = int(re.findall(r"\d+", shell("wm", "density"))[-1]) / 160.0
+            media_rects = [
+                tuple(map(int, re.findall(r"\d+", find_tab(label).get("bounds", ""))))
+                for label in ("Эмодзи", "GIF", "Стикеры")
+            ]
+            for x1, y1, x2, y2 in media_rects:
+                assert x2 - x1 >= 47 * density and y2 - y1 >= 47 * density, media_rects
+                assert y2 - y1 <= 60 * density, media_rects
+            left, right = min(b[0] for b in media_rects), max(b[2] for b in media_rects)
+            screen_w = int(re.findall(r"(\d+)x\d+", shell("wm", "size"))[-1])
+            assert right - left <= 250 * density, media_rects
+            assert abs((left + right) / 2 - screen_w / 2) <= 8 * density, media_rects
             capture("emoji-draft")
             tap("Отправить")
             find("Прикрепить")
@@ -839,11 +892,11 @@ def main():
             assert sum(d>12 for d in mode_deltas)>=4, f"Glass modes visually indistinguishable: {mode_deltas}"
             tap("Реалистичный")
             find("Реалистичный")
-            scroll_find("Цвет стекла")
+            texture_scroll_find("Цвет стекла")
             tap("Мята")
             # State is encrypted at rest; verify persisted settings through the
             # actual user interface across process restarts, not plaintext files.
-            scroll_find("#30BDA7")
+            texture_scroll_find("#30BDA7")
             capture("glass-custom-color")
             def scale_controls():
                 # Require the size label, its percentage, and the entire slider
@@ -865,9 +918,9 @@ def main():
                                     values.append(value)
                         if len(values)==1 and sb[3] < h-40 and sb[3]-sb[1]>=20:
                             return values[0],slider
-                    shell("input","swipe",str(w//2),str(h*3//4),str(w//2),str(h//2),"350")
+                    shell("input","swipe",str(max(8,w//20)),str(h*3//4),str(max(8,w//20)),str(h//2),"450")
                 raise AssertionError("Glass size label, value or slider missing")
-            scroll_find("Размер окошек")
+            texture_scroll_find("Размер окошек")
             initial_size, slider = scale_controls()
             assert initial_size=="100%", "Unexpected default glass size"
             x1,y1,x2,y2=map(int,re.findall(r"\d+",slider.attrib["bounds"]))
@@ -882,10 +935,10 @@ def main():
             shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
             tap("Настройки")
             tap("Визуальная текстура")
-            scroll_find("#30BDA7")
-            scroll_find("Размер окошек")
+            texture_scroll_find("#30BDA7")
+            texture_scroll_find("Размер окошек")
             assert scale_controls()[0]==size, "Glass panel size did not survive restart"
-            scroll_find("Сбросить настройки стекла")
+            texture_scroll_find("Сбросить настройки стекла")
             tap("Сбросить настройки стекла")
             back()
             time.sleep(1.5)
@@ -893,9 +946,9 @@ def main():
             shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
             tap("Настройки")
             tap("Визуальная текстура")
-            scroll_find("HEX-цвет")
+            texture_scroll_find("HEX-цвет")
             assert not any("#30BDA7" in n.get("text","") for n in nodes()), "Glass tint did not reset"
-            scroll_find("Размер окошек")
+            texture_scroll_find("Размер окошек")
             assert scale_controls()[0]=="100%", "Glass size did not reset"
             capture("glass-custom-reset")
             back()
@@ -977,6 +1030,7 @@ def main():
             assert_chat_return_clean(glass_list,glass_composer,lambda:tap("Назад"),"glass-focused",ime_was_open=ime_shown or moved)
             find("Контакты")
             capture("glass-chats")
+            assert_main_nav_geometry()
             chats_title=top_title_geometry("Чаты")
             tap("Меню")
             tap("Статусы")
@@ -992,6 +1046,17 @@ def main():
             find("Smoke Peer")
             capture("glass-contacts")
             contacts_title=top_title_geometry("Контакты")
+            # Open the existing synthetic peer profile, not our owner profile.
+            tap("Smoke Peer")
+            find("@smoke_peer")
+            quick=[bounds(label) for label in ("Написать","Звонок","Видео")]
+            print(f"Peer quick actions: {quick}",flush=True)
+            assert max(b[1] for b in quick)-min(b[1] for b in quick)<=5, quick
+            assert max(b[3] for b in quick)-min(b[3] for b in quick)<=5, quick
+            assert all(quick[i][2]<=quick[i+1][0] for i in range(2)), quick
+            capture("glass-contact-profile-actions")
+            back()
+            find("Пригласить друзей")
             tap("Профиль")
             find("Smoke User")
             find("Ваши разделы")

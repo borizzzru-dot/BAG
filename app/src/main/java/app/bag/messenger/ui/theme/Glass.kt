@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -43,10 +44,18 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import app.bag.messenger.data.GlassCustomization
+import app.bag.messenger.ui.common.MAIN_GLASS_TOP_INSET_DP
+import app.bag.messenger.ui.common.MAIN_CHROME_PADDING_DP
+import app.bag.messenger.ui.common.mainChromeHeight
+import app.bag.messenger.ui.common.MAIN_TOP_BAR_HEIGHT_DP
 import com.kyant.backdrop.Backdrop
 
 /**
@@ -95,6 +104,13 @@ internal fun customizedGlassShape(shape: Shape, corners: Int): Shape {
         bottomStart = ScaledGlassCorner(shape.bottomStart, factor),
     )
 }
+
+/** Actual compact main search/header capsule height, including minimum interactive icon height. */
+@Composable
+internal fun mainNavigationChromeHeight(): Dp = mainChromeHeight(
+    glassWindowHeight(MAIN_TOP_BAR_HEIGHT_DP.dp).value,
+    glassSpacing(MAIN_CHROME_PADDING_DP.dp).value,
+).dp
 
 /** For a surrounding Surface, use this same shape for Surface clipping and the glass renderer. */
 @Composable
@@ -249,7 +265,7 @@ fun Modifier.glassBubble(shape: Shape, tint: Color, mine: Boolean, fallback: Col
  * Measured floating app bar; content is never drawn underneath the title or
  * actions. A compact bar can grow with accessibility/font settings.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun GlassTopAppBar(
     title: @Composable () -> Unit,
@@ -261,7 +277,12 @@ fun GlassTopAppBar(
         val glass = LocalGlass.current != null
         val row: @Composable () -> Unit = {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = glassWindowHeight(48.dp)).padding(horizontal = 4.dp, vertical = glassSpacing(2.dp)),
+                Modifier.fillMaxWidth().heightIn(min = mainNavigationChromeHeight())
+                    .testTag("bag-main-top-bar").semantics {
+                        testTagsAsResourceId = true
+                        contentDescription = "Верхняя панель"
+                    }
+                    .padding(horizontal = 4.dp, vertical = glassSpacing(MAIN_CHROME_PADDING_DP.dp)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 navigationIcon()
@@ -272,7 +293,7 @@ fun GlassTopAppBar(
             }
         }
         if (glass) {
-            Box(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp)
+            Box(Modifier.statusBarsPadding().padding(horizontal = MAIN_GLASS_TOP_INSET_DP.dp, vertical = 4.dp)
                 .glassPanel(RoundedCornerShape(24.dp))) { row() }
         } else {
             Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding()) { row() }

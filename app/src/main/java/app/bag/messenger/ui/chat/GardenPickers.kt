@@ -97,19 +97,28 @@ private val mediaTabs = listOf(
 
 /** Bottom dock: independent floating capsule; its height is reserved, never overlaid on the list. */
 @Composable
-private fun PickerTabs(tabs: List<PickerTab>, selected: String, select: (String) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp)) {
-        val compact = tabs.size > 3
-        val itemWidth = if (compact) maxOf(76.dp, (maxWidth - 14.dp) / tabs.size) else (maxWidth - 18.dp) / tabs.size
-        val dockScroll = rememberScrollState()
+private fun PickerTabs(tabs: List<PickerTab>, selected: String, compactMedia: Boolean = false, select: (String) -> Unit) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = if (compactMedia) 5.dp else 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         val density = LocalDensity.current
-        LaunchedEffect(selected, itemWidth, maxWidth, compact) {
-            if (compact) {
+        val compact = tabs.size > 3
+        val media = if (compactMedia) mediaDockMetrics(maxWidth.value, density.fontScale) else null
+        val itemWidth = media?.itemWidthDp?.dp
+            ?: if (compact) maxOf(76.dp, (maxWidth - 14.dp) / tabs.size) else (maxWidth - 18.dp) / tabs.size
+        val rowPadding = if (compactMedia) MEDIA_DOCK_INNER_PADDING_DP.dp else 5.dp
+        val gap = if (compactMedia) MEDIA_DOCK_GAP_DP.dp else 3.dp
+        val dockWidth = media?.widthDp?.dp ?: maxWidth
+        val scrollable = compact || media?.requiresScroll == true
+        val dockScroll = rememberScrollState()
+        LaunchedEffect(selected, itemWidth, dockWidth, scrollable) {
+            if (scrollable) {
                 val index = tabs.indexOfFirst { it.key == selected }.coerceAtLeast(0)
-                val step = with(density) { (itemWidth + 3.dp).roundToPx() }
-                val viewport = with(density) { (maxWidth - 10.dp).roundToPx() }.coerceAtLeast(1)
+                val step = with(density) { (itemWidth + gap).roundToPx() }
+                val viewport = with(density) { (dockWidth - rowPadding * 2).roundToPx() }.coerceAtLeast(1)
                 val left = index * step
-                val trailing = minOf(tabs.size * step, (index + 2) * step)
+                val trailing = minOf(tabs.size * step, (index + if (compactMedia) 1 else 2) * step)
                 val desired = when {
                     left < dockScroll.value -> left
                     trailing > dockScroll.value + viewport -> trailing - viewport
@@ -119,28 +128,37 @@ private fun PickerTabs(tabs: List<PickerTab>, selected: String, select: (String)
             }
         }
         Surface(
-            Modifier.fillMaxWidth(), shape = RoundedCornerShape(32.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 5.dp,
+            if (compactMedia) Modifier.width(dockWidth) else Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(if (compactMedia) 25.dp else 32.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = if (compactMedia) 3.dp else 5.dp,
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f)),
         ) {
             Row(
-                Modifier.fillMaxWidth().then(if (compact) Modifier.horizontalScroll(dockScroll) else Modifier).padding(5.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxWidth().then(if (scrollable) Modifier.horizontalScroll(dockScroll) else Modifier).padding(rowPadding),
+                horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically,
             ) {
                 tabs.forEach { tab ->
                     val active = selected == tab.key
                     Column(
-                        Modifier.width(itemWidth).heightIn(min = 60.dp).clip(RoundedCornerShape(26.dp))
+                        Modifier.width(itemWidth).heightIn(min = if (compactMedia) MEDIA_DOCK_MIN_TOUCH_DP.dp else 60.dp)
+                            .clip(RoundedCornerShape(if (compactMedia) 20.dp else 26.dp))
                             .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
                             .semantics { this.selected = active; contentDescription = tab.label }
-                            .clickable(role = Role.Tab) { select(tab.key) }.padding(horizontal = 3.dp, vertical = 8.dp),
+                            .clickable(role = Role.Tab) { select(tab.key) }
+                            .padding(horizontal = 3.dp, vertical = if (compactMedia) 5.dp else 8.dp),
                         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(tab.icon, null, Modifier.size(23.dp), tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                        Spacer(Modifier.height(3.dp))
+                        Icon(tab.icon, null, Modifier.size(if (compactMedia) 18.dp else 23.dp),
+                            tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                        Spacer(Modifier.height(if (compactMedia) 2.dp else 3.dp))
+                        val labelStyle = if (compactMedia) MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp)
+                            else MaterialTheme.typography.labelSmall
                         Text(tab.label, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            maxLines = if (compactMedia) 1 else 2, softWrap = !compactMedia,
+                            overflow = if (compactMedia) TextOverflow.Ellipsis else TextOverflow.Clip,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            style = labelStyle, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 }
             }
@@ -735,7 +753,7 @@ internal fun GardenMediaSheet(
                 }
             }
         }
-        PickerTabs(mediaTabs, tab) { tab = it }
+        PickerTabs(mediaTabs, tab, compactMedia = true) { tab = it }
     }
     editor?.let { kind ->
         CustomMediaEditor(kind, customStore, onClose = { editor = null }) { item, send ->
