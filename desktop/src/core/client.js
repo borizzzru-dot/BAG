@@ -1,6 +1,7 @@
 // Клиент протокола BAG (тот же, что в Android: BagRepository + Signaling).
 // Никакого UI и хранилища внутри: состояние — обычный объект, сохранение — через onChange.
 import * as C from './crypto.js';
+import { SocialState } from './social.js';
 import { LEGACY_BAG_SERVER, serverCandidates, validRoutingBody, callEnvelope, scopedDevice } from './call-policy.js';
 
 export const isGroupId = (id) => typeof id === 'string' && id.startsWith('g-');
@@ -160,6 +161,7 @@ export class BagClient extends Emitter {
     this.conn = 'offline'; // offline | connecting | online
     this.online = new Set(); this.typing = new Map(); this.devices = [];
     this.turn = null; this.myDeviceId = ''; this.stranger = new Map(); this.lookups = new Map();
+    this.social = new SocialState(this);
     this.#stopped = true; this.#backoff = 1000;
   }
   #ws = null; #stopped; #backoff; #timers = {}; #lastRx = 0; #linkWaiter = null; #saveT = null; #asks = new Set();
@@ -187,7 +189,7 @@ export class BagClient extends Emitter {
     this.#ws = null; this.#setConn('offline');
   }
   reconnect() { try { this.#ws?.close(); } catch {} }
-  #setConn(c) { if (this.conn !== c) { this.conn = c; this.emit('conn', c); } }
+  #setConn(c) { if (this.conn !== c) { this.conn = c; if (c !== 'online') this.social.reset(); this.emit('conn', c); } }
 
   #open() {
     if (this.#stopped) return;
@@ -206,7 +208,7 @@ export class BagClient extends Emitter {
     ws.onopen = () => {
       if (this.#ws!==ws) return;
       this.#lastRx = Date.now();
-      ws.send(JSON.stringify({ type: 'hello', id: p.id, name: p.name, token: p.token, device: this.device, pub: p.pub, hidden: !!this.state.settings.hideOnline }));
+      ws.send(JSON.stringify({ type: 'hello', id: p.id, name: p.name, token: p.token, device: this.device, pub: p.pub, hidden: !!this.state.settings.hideOnline, storyViews: this.state.settings.storyViews !== false }));
     };
     ws.onmessage = (ev) => {
       if (this.#ws!==ws) return;
@@ -288,11 +290,12 @@ export class BagClient extends Emitter {
 
   // ---------- события сервера ----------
   async #handle(m) {
+    if (this.social.handle(m)) return;
     for (const w of [...this.#asks]) if (w.pred(m)) { w.res(m); return; }   // ответы на разовые запросы (вход по QR)
     switch (m.type) {
       case 'hello-ok':
         this.turn = m.turn || null; this.myDeviceId = scopedDevice(m.dev); this.#backoff = 1000;
-        this.#setConn('online'); this.#heartbeat();
+        this.social.onHello(m); this.#setConn('online'); this.#heartbeat();
         this.send({ type: 'devices' });
         this.subscribeAll();
         this.#resendPending();
@@ -311,6 +314,8 @@ export class BagClient extends Emitter {
         const l = this.lookups.get(m.id); this.lookups.delete(m.id);
         l?.res({ id: m.id, found: !!m.found, name: m.name || null, online: !!m.online, pub: m.pub || null });
         if (m.online) this.online.add(m.id);
+        const contact = this.state.contacts.find(x => x.id === m.id);
+        if (contact && m.found && m.name && contact.name !== m.name) { contact.name = String(m.name).slice(0, 40); this.changed(); }
         break;
       }
       case 'pubkey': this.learnPub(m.id, m.pub); break;
@@ -319,7 +324,6 @@ export class BagClient extends Emitter {
       case 'devices': this.devices = (m.list || []).map((d) => ({ id: d.d, name: d.name, added: d.added, seen: d.seen, online: !!d.online, current: !!d.current })); this.emit('devices', this.devices); break;
       case 'devices-changed': this.send({ type: 'devices' }); break;
       case 'revoked': this.#stopped = true; this.emit('revoked'); break;
-      case 'avatar': this.emit('avatar', m.id, m.data); break;
       case 'msg': await this.#onMsg(m); break;
       case 'vote': await this.#onVote(m); break;
       case 'sync': await this.#onSync(m); break;
@@ -341,8 +345,9 @@ export class BagClient extends Emitter {
   }
 
   subscribeAll() {
-    const ids = this.state.contacts.map((c) => c.id);
-    if (ids.length) this.send({ type: 'subscribe', ids });
+    const ids = [...new Set([this.me, ...this.state.contacts.map(c => c.id)])].filter(Boolean).slice(0,1000);
+    this.send({ type: 'subscribe', ids, replace: true });
+    this.social.contactsChanged();
   }
 
   // ---------- контакты и чаты ----------
@@ -742,9 +747,14 @@ export class BagClient extends Emitter {
   async cancelLinkCode(code) { this.send({ type: 'link-cancel', lid: (await C.linkKeys(code)).lid }); }
   refreshDevices() { this.send({ type: 'devices' }); }
   revokeDevice(d) { this.send({ type: 'device-revoke', d }); }
-  setName(name) { this.state.profile.name = name.trim(); this.changed(); this.reconnect(); }
+  setName(name) { const n=String(name).trim().slice(0,40); if(n && n!==this.state.profile.name){this.state.profile.name=n;this.changed();this.reconnect();} }
+  setBio(bio) { this.state.profile.bio=String(bio).trim().slice(0,160); this.changed(); }
+  setArchived(peer, value) { if(peer===this.me)return false; const ch=this.#chat(peer); ch.archived=!!value; if(value)ch.pinned=false; this.changed(); return true; }
+  setPinnedChat(peer, value) { const ch=this.#chat(peer); ch.pinned=!!value; if(value)ch.archived=false; this.changed(); }
+  setFavoriteContact(peer, value) { const c=this.state.contacts.find(x=>x.id===peer);if(c){c.fav=!!value;this.changed();} }
+  removeContact(peer) { this.state.contacts=this.state.contacts.filter(x=>x.id!==peer); this.online.delete(peer); this.subscribeAll(); this.changed(); }
   setHideOnline(v) { this.state.settings.hideOnline = !!v; this.changed(); this.send({ type: 'privacy', hideOnline: !!v }); }
-  sendAvatar(dataB64) { this.send({ type: 'avatar', data: dataB64 }); }
+  sendAvatar(dataB64) { return this.social.setAvatar(dataB64); }
 }
 
 export function parseAtt(a) {

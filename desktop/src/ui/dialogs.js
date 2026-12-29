@@ -1,4 +1,5 @@
 import { h, clear, avatar, fmtLastSeen, fmtSize } from './util.js';
+import { renderProfile, renderStoryPrivacy } from './social-ui.js';
 import { ico } from './icons.js';
 import { CallManager } from '../core/call.js';
 import { FILTERS, searchChat } from './search.js';
@@ -6,7 +7,7 @@ import { ctx, savePrefs, applyTheme, toast, errText, open } from './ctx.js';
 
 export function modal(title, body, { cls = '', buttons = [], onClose } = {}) {
   const close = () => { ov.remove(); document.removeEventListener('keydown', esc, true); onClose?.(); };
-  const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  const esc = (e) => { if (document.querySelector('.social-dialog[open]')) return; if (e.key === 'Escape') { e.stopPropagation(); close(); } };
   const f = buttons.length ? h('div', { class: 'dlg-f' }, buttons.map((b) => h('button', { class: 'btn ' + (b.cls || ''), onclick: async () => { if ((await b.onclick?.(close)) !== false && !b.keep) close(); } }, b.label))) : null;
   const ov = h('div', { class: 'ov', onmousedown: (e) => { if (e.target === ov) close(); } },
     h('div', { class: 'dlg ' + cls }, h('div', { class: 'dlg-h' }, h('h2', null, title), h('button', { class: 'ibtn', onclick: close, title: 'Закрыть' }, ico('x'))), h('div', { class: 'dlg-b' }, body), f));
@@ -141,13 +142,7 @@ export async function openSettings(tab = 'profile') {
     };
   };
   const panes = {
-    async profile(p) {
-      const name = h('input', { class: 'inp', value: st.profile.name, maxLength: 40 });
-      p.append(h('div', { class: 'row', style: { margin: '10px 0' } }, avatar(st.profile.id, st.profile.name, 56), h('div', null, h('b', null, st.profile.name), h('div', { class: 'hint sel' }, 'ID: ' + st.profile.id))),
-        h('label', { class: 'field' }, h('span', null, 'Имя (видят собеседники)'), name),
-        h('button', { class: 'btn primary', onclick: () => { const v = name.value.trim(); if (!v) return; c.setName(v); toast('Имя сохранено'); } }, 'Сохранить'),
-        h('p', { class: 'hint' }, 'Один аккаунт работает на Android и Windows: переписка, контакты и ключи шифрования синхронизируются между устройствами.'));
-    },
+    async profile(p,reg) { renderProfile(p,reg); },
     async devices(p, reg) {
       const list = h('div'); const codeBox = h('div');
       const drawList = () => { clear(list); if (!c.devices.length) list.append(h('p', { class: 'hint' }, 'Загрузка…'));
@@ -185,12 +180,13 @@ export async function openSettings(tab = 'profile') {
         setrow('Сворачивать в трей при закрытии', 'Чтобы звонки и сообщения приходили, пока окно закрыто', sw(pr.closeToTray, (v) => ctx.native.prefsSet({ closeToTray: v }))),
         setrow('Запускать вместе с Windows', 'Окно откроется свёрнутым в трей', sw(pr.autostart, (v) => ctx.native.prefsSet({ autostart: v }))));
     },
-    async privacy(p) {
+    async privacy(p,reg) {
       p.append(setrow('Скрыть статус «в сети»', 'Собеседники не увидят, когда вы онлайн', sw(st.settings.hideOnline, (v) => c.setHideOnline(v))),
         setrow('Отчёты о доставке', 'Собеседник видит двойную галочку, когда сообщение доставлено', sw(st.settings.sendReceipts, (v) => { st.settings.sendReceipts = v; c.changed(); })),
         h('p', { class: 'hint' }, 'Сообщения, вложения и сигналы звонков шифруются на вашем устройстве (ECDH P-256 + AES-256-GCM); сервер видит только адресата и размер. Аудио и видео звонков идут напрямую между устройствами (или через ваш TURN-сервер) и шифруются WebRTC. Ключи не защищены прямой секретностью — как и в Android-версии. Сверяйте «номер безопасности» в карточке контакта.'),
         h('p', { class: 'hint' }, 'На обновлённом сервере недоставленные сообщения остаются в ограниченной очереди до подтверждения сохранения получателем, но не более 14 суток. Серверная копия файла доступна для скачивания до 14 суток. При заполнении очереди отправка может быть отклонена. На старом сервере сроки могут быть короче. Сервер не хранит полный архив переписки.'),
         h('p', { class: 'hint' }, 'Закрытый ключ хранится на этом компьютере в зашифрованном виде (Windows DPAPI: расшифровать может только ваша учётная запись Windows). История переписки лежит в профиле приложения без отдельного шифрования.'));
+      renderStoryPrivacy(p,reg);
     },
     async look(p) {
       const { THEMES, buildVars, resolveTheme, ACCENT_PRESETS } = await import('./themes.js');

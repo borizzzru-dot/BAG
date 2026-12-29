@@ -10,8 +10,8 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/crypto.test.js test/vault.test.js test/search.test.js test/xenc.test.js test/group.test.js test/groupchat.test.js test/themes.test.js test/integration.test.js test/sttmodel.test.cjs test/video-orientation.test.js test/share-audio.test.js test/call-policy.test.js",
-    "test:ui": "node --test test/ui.test.js",
+    "test": "node --test test/crypto.test.js test/vault.test.js test/search.test.js test/xenc.test.js test/group.test.js test/groupchat.test.js test/themes.test.js test/integration.test.js test/sttmodel.test.cjs test/video-orientation.test.js test/share-audio.test.js test/call-policy.test.js test/social.test.js",
+    "test:ui": "node --test test/ui.test.js test/social-ui.test.js",
     "dist": "electron-builder --win nsis portable --x64 --publish never"
   },
   "devDependencies": {
