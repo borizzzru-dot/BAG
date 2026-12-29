@@ -549,6 +549,7 @@ internal fun GardenMediaSheet(
     var tab by remember { mutableStateOf("emoji") }
     var filter by remember(tab) { mutableStateOf(if (tab == "emoji") "Лица" else "Коллекция") }
     var query by remember(tab) { mutableStateOf("") }
+    var emojiPulse by remember(tab, filter) { mutableStateOf<Pair<String, Int>?>(null) }
     var recent by remember { mutableStateOf(readList(ctx, "recent")) }
     var favorites by remember { mutableStateOf(readList(ctx, "fav")) }
     fun used(key: String) { recent = (listOf(key) + recent.filterNot { it == key }).take(60); writeList(ctx, "recent", recent) }
@@ -557,7 +558,7 @@ internal fun GardenMediaSheet(
         val heading = mediaTabs.first { it.key == tab }.label
         SheetHeading(heading, onDismiss) { if (tab == "emoji") TextButton(onDismiss) { Text("Готово") } }
         PickerSearch(query, { query = it }, if (tab == "emoji") "Поиск категории или эмодзи" else "Поиск по названию")
-        val categories = listOf("Недавние", "Избранное") + if (tab == "emoji") emojiGroups.keys.toList() else listOf("Коллекция")
+        val categories = listOf("Недавние", "Избранное") + if (tab == "emoji") listOf("Живые эмодзи") + emojiGroups.keys.toList() else listOf("Коллекция")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             categories.forEach { c -> Surface(onClick = { filter = c }, shape = RoundedCornerShape(20.dp),
                 color = if (c == filter) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -569,11 +570,15 @@ internal fun GardenMediaSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Удерживайте элемент, чтобы добавить в избранное.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (tab == "emoji") {
-                val all = emojiGroups.values.flatten().distinct()
+                val all = (emojiGroups.values.flatten() + LiveEmojis).distinct()
                 val shown = when {
-                    query.isNotBlank() -> emojiGroups.filter { (k, v) -> k.contains(query, true) || v.any { it.contains(query) } }.values.flatten().distinct()
+                    query.isNotBlank() -> (
+                        emojiGroups.filter { (k, v) -> k.contains(query, true) || v.any { it.contains(query) } }.values.flatten() +
+                            if ("Живые эмодзи".contains(query, true)) LiveEmojis else LiveEmojis.filter { it.contains(query) }
+                        ).distinct()
                     filter == "Недавние" -> recent.filter { it in all }
                     filter == "Избранное" -> favorites.filter { it in all }
+                    filter == "Живые эмодзи" -> LiveEmojis
                     else -> emojiGroups[filter].orEmpty()
                 }
                 if (shown.isEmpty()) Text("Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -583,8 +588,16 @@ internal fun GardenMediaSheet(
                         row.forEach { e ->
                             Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(13.dp))
                                 .background(if (e in favorites) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
-                                .combinedClickable(onClick = { used(e); onEmoji(e) }, onLongClick = { favorite(e) }), contentAlignment = Alignment.Center) {
-                                Text(e, fontSize = 29.sp)
+                                .combinedClickable(onClick = {
+                                    used(e); onEmoji(e)
+                                    if (e in LiveEmojis) emojiPulse = e to ((emojiPulse?.second ?: 0) + 1)
+                                }, onLongClick = { favorite(e) }), contentAlignment = Alignment.Center) {
+                                val pulse = emojiPulse
+                                val playToken = pulse?.takeIf { it.first == e }?.second
+                                    ?: if (pulse == null && filter == "Живые эмодзи" && e == LiveEmojis.first()) 0 else null
+                                if (e in LiveEmojis && playToken != null)
+                                    AnimatedEmojiGlyph(e, playToken = playToken)
+                                else Text(e, fontSize = 29.sp)
                             }
                         }
                         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }

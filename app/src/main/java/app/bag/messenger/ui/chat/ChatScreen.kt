@@ -1267,7 +1267,18 @@ private fun Bubble(
                 m.att?.let { a -> AttachmentContent(m, a, inContacts, onVote, onAddContact, onRsvp, onLong = { menu = true }) }
                 if (m.text.isNotBlank()) {
                     val st = MaterialTheme.typography.bodyLarge
-                    Text(m.text, style = st.copy(fontSize = st.fontSize * scale, lineHeight = st.lineHeight * scale), modifier = Modifier.padding(top = if (m.att != null) 4.dp else 0.dp))
+                    val emojiCount = remember(m.text, m.att) { if (m.att == null) animatedEmojiCount(m.text) else 0 }
+                    if (emojiCount > 0) {
+                        AnimatedEmojiGlyph(
+                            value = m.text,
+                            messageKey = "${m.chatId}:${m.id}",
+                            modifier = Modifier.padding(vertical = 3.dp),
+                            style = st.copy(
+                                fontSize = (if (emojiCount == 1) 40.sp else 32.sp) * scale,
+                                lineHeight = (if (emojiCount == 1) 50.sp else 42.sp) * scale,
+                            ),
+                        )
+                    } else Text(m.text, style = st.copy(fontSize = st.fontSize * scale, lineHeight = st.lineHeight * scale), modifier = Modifier.padding(top = if (m.att != null) 4.dp else 0.dp))
                     if (m.text.startsWith("📍 Геопозиция") || m.text.startsWith("📝 ")) {
                         val link = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE).find(m.text)?.value
                         if (link != null) {
