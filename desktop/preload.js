@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('native', {
   klipyClearKey: () => ipcRenderer.invoke('klipy:clear-key'),
   klipyRequest: request => ipcRenderer.invoke('klipy:request', request),
   klipyCancel: id => ipcRenderer.send('klipy:cancel', id),
+  titleBarTheme: (colors) => ipcRenderer.invoke('caption:theme', colors),
   appearanceState: () => ipcRenderer.invoke('appearance:get'),
   onAppearanceChanged: on('appearance:changed'),
   info: () => ipcRenderer.invoke('app:info'),

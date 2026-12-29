@@ -1,0 +1,49 @@
+/* Window Controls Overlay: native minimize/maximize/close are deliberately
+ * not painted or handled by HTML. Reserve the real Chromium geometry, even
+ * when the window is maximized or moved across a DPI-scaled monitor. */
+:root{--bag-caption-height:0px;--bag-caption-bg:var(--panel);--bag-caption-fg:var(--text);--bag-caption-gleam:var(--panel);--bag-caption-edge:var(--line)}
+#bag-caption{display:none}
+html[data-caption-overlay=on]{--bag-caption-height:env(titlebar-area-height,36px)}
+html[data-caption-overlay=on] #bag-caption{
+  display:block;position:fixed;inset:0 0 auto;height:var(--bag-caption-height);
+  z-index:120;background:var(--bag-caption-bg);color:var(--bag-caption-fg);
+  pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag;
+}
+html[data-caption-overlay=on] #bag-caption .bag-caption-drag{
+  position:absolute;top:env(titlebar-area-y,0px);left:env(titlebar-area-x,0px);
+  width:env(titlebar-area-width,100%);height:var(--bag-caption-height);
+  display:flex;align-items:center;gap:9px;padding:0 13px;
+  pointer-events:auto;app-region:drag;-webkit-app-region:drag;
+  user-select:none;box-sizing:border-box;overflow:hidden;
+  border-bottom:1px solid var(--bag-caption-edge);
+  background:var(--bag-caption-bg);
+  font:600 13px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.04em;
+}
+html[data-caption-overlay=on][data-caption-glass=on] #bag-caption{background:transparent}
+html[data-caption-overlay=on][data-caption-glass=on] #bag-caption .bag-caption-drag{
+  /* Rounded glass rhythm and subtle directional sheen, fading to the
+     opaque native area. Native controls remain their real OS hit targets. */
+  background:linear-gradient(110deg,var(--bag-caption-bg),color-mix(in srgb,var(--bag-caption-gleam) 92%,transparent) 23%,var(--bag-caption-bg) 84%);
+  -webkit-backdrop-filter:blur(var(--bag-blur,4px));backdrop-filter:blur(var(--bag-blur,4px));
+  box-shadow:inset 0 1px 0 var(--g-edge,transparent),0 1px 8px rgba(0,0,0,.08);
+}
+html[data-caption-overlay=on] #bag-caption img{display:block;width:20px;height:20px;object-fit:contain;border-radius:5px;flex:none;pointer-events:none}
+html[data-caption-overlay=on] #bag-caption span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;pointer-events:none}
+html[data-caption-overlay=on] #root{height:calc(100% - var(--bag-caption-height));top:var(--bag-caption-height)}
+/* Also reserve the title bar in overlays whose fixed positioning otherwise
+   ignores #root. Dialogs/calls/media cannot cover native caption buttons. */
+html[data-caption-overlay=on] :is(.ov,.call,.gcall,.lightbox,.callbar,.bag-media-overlay,.media-viewer){top:var(--bag-caption-height)}
+html[data-caption-overlay=on] :is(.menu,.bag-art-creator,.klipy-report){max-height:calc(100vh - var(--bag-caption-height) - 12px)}
+@media(forced-colors:active){
+  html[data-caption-overlay=on] #bag-caption,html[data-caption-overlay=on] #bag-caption .bag-caption-drag{
+    background:Canvas;color:CanvasText;box-shadow:none;border-bottom-color:CanvasText;
+  }
+}
+html[data-caption-overlay=on] .lightbox img{max-height:calc(100vh - var(--bag-caption-height) - 20px)}
+html[data-caption-overlay=on] :is(.bag-art-creator,.klipy-report){max-height:calc(100vh - var(--bag-caption-height) - 24px);transform:translateY(calc(var(--bag-caption-height) / 2))}
+/* Match BAG's high-quality texture only on supported GPUs. The native
+ * controls still have their opaque color, unaffected by the SVG effect. */
+html[data-caption-overlay=on][data-caption-glass=on][data-glass-mode=refraction][data-glass-depth=on] #bag-caption .bag-caption-drag{
+  -webkit-backdrop-filter:blur(var(--bag-blur,4px)) url(#bag-lens);
+  backdrop-filter:blur(var(--bag-blur,4px)) url(#bag-lens);
+}
