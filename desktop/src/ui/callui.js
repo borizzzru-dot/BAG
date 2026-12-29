@@ -22,11 +22,12 @@ export function initCallUI() {
   const syncAudio = (st) => {
     const live = st.getAudioTracks();
     for (const t of live) if (!auds.has(t.id)) {
-      const a = h('audio', { autoplay: true }); a.dataset.k = auds.size ? 'sys' : 'voice'; a.srcObject = new MediaStream([t]); document.body.append(a); auds.set(t.id, a);
+      const a = h('audio', { autoplay: true }); a.dataset.k = calls.remoteAudioRole(t); a.srcObject = new MediaStream([t]); document.body.append(a); auds.set(t.id, a);
       a.volume = volOf(a); if (ctx.prefs.spk && a.setSinkId) a.setSinkId(ctx.prefs.spk).catch(() => {});
       a.play().catch(() => {}); dlog('звонок', 'входящая звуковая дорожка ' + (auds.size));
     }
-    for (const [id, a] of auds) if (!live.some((t) => t.id === id)) { a.remove(); auds.delete(id); }
+    for (const t of live) { const a = auds.get(t.id); if (a?.paused && !t.muted) a.play().catch(() => {}); }
+    for (const [id, a] of auds) if (!live.some((t) => t.id === id)) { a.pause(); a.srcObject = null; a.remove(); auds.delete(id); }
   };
   els.audio = { get volume() { return 1; }, set volume(v) { auds.forEach((a) => { if (a.dataset.k !== 'sys') a.volume = v; }); } };
 
@@ -327,7 +328,12 @@ function build(s) {
   els.who = h('div', { class: 'who' }, h('div', null, avatar(s.peer, c.nameOf(s.peer), 120), h('h2', null, c.nameOf(s.peer)), els.status = h('p')));
   els.pipLbl = h('div', { class: 'lbl' }, 'Вы показываете экран');
   els.pip = h('div', { class: 'pip', title: 'Нажмите, чтобы поменять местами', onclick: () => { overlay.classList.toggle('swapped'); refreshVideos(); } }, local, els.pipLbl);
-  els.shareBadge = h('div', { class: 'share-badge' }, '● Вы показываете экран');
+  els.shareStatus = h('div', null, '● Вы показываете экран');
+  els.shareLevel = h('span', null, '100%');
+  els.shareRange = h('input', { type: 'range', min: 0, max: 100, step: 1, value: ctx.prefs.shareSendVolume ?? 100, 'aria-label': 'Громкость звука экрана', style: { width: '110px', verticalAlign: 'middle' }, oninput: e => {
+    const v = Number(e.target.value); ctx.calls.setShareAudioVolume(v); ctx.prefs.shareSendVolume = v; savePrefs(); els.shareLevel.textContent = v + '%';
+  }});
+  els.shareBadge = h('div', { class: 'share-badge' }, els.shareStatus, h('label', null, 'Громкость звука экрана ', els.shareRange, ' ', els.shareLevel));
   els.mic = ctlBtn('mic', 'Микрофон', () => calls.toggleMic());
   els.cam = ctlBtn('video', 'Камера', () => calls.toggleCam().catch(() => toast('Камера недоступна')));
   els.chatB = h('button', { class: 'cbtn chatb', title: 'Чат', onclick: toggleChat }, ico('chat'));
@@ -477,7 +483,10 @@ function update(s) {
   els.share.querySelector('.lb').textContent = els.share.title;
   els.share.style.display = s.phase === 'active' ? '' : 'none';
   els.shareBadge.style.display = s.sharing ? 'block' : 'none';
-  els.shareBadge.textContent = '● Вы показываете экран' + (s.shareAudio ? ' со звуком' : '');
+  els.shareStatus.textContent = '● Вы показываете экран' + (s.shareAudio ? ' со звуком' : ' без звука');
+  els.shareRange.disabled = !s.shareAudio;
+  els.shareRange.value = ctx.prefs.shareSendVolume ?? 100;
+  els.shareLevel.textContent = s.shareAudio ? els.shareRange.value + '%' : 'недоступно';
   const bar = document.querySelector('.callbar span:last-child'); if (bar) bar.textContent = dur;
   refreshVideos();
 }

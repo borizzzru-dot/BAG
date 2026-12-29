@@ -3,14 +3,14 @@ import { Emitter } from './client.js';
 import { callIceServers, browserNetworkBudget, videoBudget, availableOutgoing, tuneRtpSender, CallScope, scopedCallId, scopedDevice } from './call-policy.js';
 import * as X from './xenc.js';
 import { toB64, fromB64 } from './crypto.js';
-import { SHARE_AUDIO_CONSTRAINTS, ownAudioExcluded, describeShareAudio } from './shareaudio.js';
+import { SHARE_AUDIO_CONSTRAINTS, ownAudioExcluded, describeShareAudio, createShareAudio, shareVolume } from './shareaudio.js';
 
 const CAM_RES = { 360: [640, 360], 720: [1280, 720], 1080: [1920, 1080] };
 const RING_MS = 45000, CONNECT_MS = 30000;
 // потолки битрейта показа экрана — как в Android
 const SHARE_BPS = { 720: [2_500_000, 3_500_000], 1080: [4_000_000, 6_000_000], native: [6_000_000, 9_000_000] };
 
-export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100, camBps: 4000000, adaptiveVideo: true, degr: 'balanced', camWide: true, volSys: 100, vfx: {}, vidv: 2, shareAudioBps: 192000, ringVol: 100, autoAnswer: false, front: true, autoRec: false, callChat: 'side', xenc: 'auto', view: { remote: 'show', local: 'show' }, pipSize: 'M', pipCorner: 'br', fit: 'contain', strangers: true, recSelf: true, ringName: '' });
+export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100, camBps: 4000000, adaptiveVideo: true, degr: 'balanced', camWide: true, volSys: 100, vfx: {}, vidv: 2, shareAudioBps: 192000, shareSendVolume: 100, ringVol: 100, autoAnswer: false, front: true, autoRec: false, callChat: 'side', xenc: 'auto', view: { remote: 'show', local: 'show' }, pipSize: 'M', pipCorner: 'br', fit: 'contain', strangers: true, recSelf: true, ringName: '' });
 
 export class CallManager extends Emitter {
   /** @param client BagClient  @param getPrefs () => defaultMediaPrefs()-подобный объект  @param env окружение (для тестов): {mediaDevices, RTCPeerConnection, AudioContext, native} */
@@ -21,7 +21,7 @@ export class CallManager extends Emitter {
     this.s = null; // текущая сессия
     this.pc = null; this.mic = null; this.cam = null; this.screen = null; this.sysAudio = null; this.mix = null;
     this.pendingOffer = null; this.pendingIce = []; this.remoteSet = false;
-    this.completedCalls=new Map(); this.timers = {}; this.sysSender = null; this.restartAttempts = 0; this.remote = new MediaStream(); this.ringtone = null;
+    this.completedCalls=new Map(); this.timers = {}; this.sysSender = null; this.restartAttempts = 0; this.remote = new MediaStream(); this.remoteAudioRoles = new Map(); this.ringtone = null;
     client.on('call-signal', (m) => this.#onSignal(m).catch((e) => console.error('call signal', e)));
     client.on('call-undelivered', (m) => {
       const s = this.s; if (s && !s.incoming && s.phase === 'ringing' && m.to === s.peer && (!m.cid || m.cid===this.callScope?.cid)) this.#finish('Абонент не в сети', 'missed');
@@ -102,6 +102,12 @@ export class CallManager extends Emitter {
       this.#xHook();
       const st = this.remote;
       if (!st.getTracks().includes(e.track)) st.addTrack(e.track);
+      if (e.track.kind === 'audio') {
+        const audio = pc.getTransceivers().filter(t => t.receiver.track?.kind === 'audio');
+        this.remoteAudioRoles.set(e.track.id, audio.indexOf(e.transceiver) > 0 ? 'sys' : 'voice');
+        e.track.onunmute = () => this.emit('remote', st);
+        e.track.onmute = () => this.emit('remote', st);
+      }
       e.track.onended = () => { try { st.removeTrack(e.track); } catch {} this.emit('remote', st); };
       if (e.track.kind === 'video') {
         if (this.s && !this.s.video) this.#set({ video: true });
@@ -111,7 +117,8 @@ export class CallManager extends Emitter {
       this.emit('remote', st);
     };
     pc.oniceconnectionstatechange = () => { if(this.pc===pc) this.#onIce(pc.iceConnectionState); };
-    pc.onnegotiationneeded = () => { if (this.negotiationOn) this.#renegotiate().catch((e) => console.error('reneg', e)); };
+    pc.onnegotiationneeded = () => { if (this.negotiationOn) { this.renegPending = true; this.#renegotiate().catch((e) => console.error('reneg', e)); } };
+    pc.onsignalingstatechange = () => { if (this.pc === pc && this.renegPending && pc.signalingState === 'stable') this.#renegotiate().catch(e => console.error('reneg', e)); };
     return pc;
   }
   // ---------- шифрование кадров ----------
@@ -173,7 +180,8 @@ export class CallManager extends Emitter {
   }
   async #renegotiate() {
     const s = this.s, pc = this.pc;
-    if (!s || !pc || pc.signalingState !== 'stable' || !this.remoteSet) return;
+    if (!s || !pc || !this.renegPending || this.making || pc.signalingState !== 'stable' || !this.remoteSet) return;
+    this.renegPending = false;
     this.#xHook();
     this.making = true;
     try {
@@ -181,7 +189,7 @@ export class CallManager extends Emitter {
       await pc.setLocalDescription(offer);
       if(this.pc!==pc||this.s?.peer!==s.peer)return;
       await this.#sendSignal({ type: 'call-sdp', to: s.peer, sdpType: 'offer', sdp: pc.localDescription.sdp });
-    } finally { if(this.pc===pc)this.making = false; }
+    } finally { if(this.pc===pc) { this.making = false; if (this.renegPending && pc.signalingState === 'stable') queueMicrotask(() => this.#renegotiate().catch(e => console.error('reneg', e))); } }
   }
 
   // ---------- публичное API ----------
@@ -306,6 +314,9 @@ export class CallManager extends Emitter {
     this.localStream().getVideoTracks().forEach((t) => this.localStream().removeTrack(t)); this.localStream().addTrack(cam);
     this.#set({ video: true, camOn: true }); this.#tune(); this.emit('local', this.localStream());
   }
+  remoteAudioRole(track) { return this.remoteAudioRoles.get(track.id) || 'voice'; }
+  setShareAudioVolume(value) { if (this.sysAudio) this.sysAudio.gain.gain.value = shareVolume(value) / 100; }
+  #disposeShareAudio() { const a = this.sysAudio; this.sysAudio = null; if (a) { a.source.onended = null; a.source.stop(); a.close(); } }
   #videoSender() { return this.pc?.getSenders().find((x) => x.track?.kind === 'video') || this.pc?.getTransceivers().find((t) => t.receiver.track?.kind === 'video' && t.currentDirection !== 'stopped' && t.direction !== 'recvonly')?.sender || null; }
   #videoTransceiver() { return this.pc?.getTransceivers().find((t) => t.receiver.track?.kind === 'video') || null; }
 
@@ -313,13 +324,14 @@ export class CallManager extends Emitter {
   async startShare({ id, audio }) {
     const s = this.s, pc = this.pc; if (!s || !pc || s.phase !== 'active' || s.sharing) return false;
     const p = this.getPrefs(), native = this.env.native;
-    await native?.chooseScreen(id, !!(audio && p.shareAudio));
+    const grant = await native?.chooseScreen(id, !!(audio && p.shareAudio !== false));
+    const wantAudio = !!(audio && p.shareAudio !== false && grant?.audioAllowed !== false);
     const hq = p.shareRes === '720' ? { width: { max: 1280 }, height: { max: 720 } } : p.shareRes === 'native' ? {} : { width: { max: 1920 }, height: { max: 1080 } };
     const video = { ...hq, frameRate: { ideal: Number(p.shareFps) || 30, max: Number(p.shareFps) || 30 } };
     let stream = null;
     // Звук просим только с исключением звука самого приложения (иначе собеседник услышит в показе самого себя).
     // Попытки «без исключения» нет намеренно: обычная петля системного звука содержит голос из звонка.
-    const tries = audio ? [{ ...SHARE_AUDIO_CONSTRAINTS }, false] : [false];
+    const tries = wantAudio ? [{ ...SHARE_AUDIO_CONSTRAINTS }, false] : [false];
     for (let i = 0; i < tries.length && !stream; i++) {
       try {
         if (i > 0) await native?.chooseScreen(id, !!tries[i]);
@@ -331,14 +343,14 @@ export class CallManager extends Emitter {
         if (i === tries.length - 2 && audio) this.emit('notice', 'Звук системы недоступен — показываем только экран');
       }
     }
-    const vt = stream.getVideoTracks()[0]; if (!vt) return false;
+    const vt = stream.getVideoTracks()[0]; if (!vt || this.pc !== pc || !this.s || this.s.sharing) { stream.getTracks().forEach(t => t.stop()); return false; }
     vt.contentHint = Number(p.shareFps) > 15 ? 'motion' : 'detail';
     vt.onended = () => this.stopShare();
     this.screen = stream;
     let at = stream.getAudioTracks()[0] || null;
     if (at) {
       this.#log('Показ экрана: звук компьютера — ' + describeShareAudio(at));
-      if (!ownAudioExcluded(at)) {
+      if (!wantAudio || !ownAudioExcluded(at, grant?.excluded)) {
         // ОС не смогла отделить звук звонка от системного — отправка вернула бы собеседнику его же голос
         this.#log('Показ экрана: звук компьютера не передаётся — захват не исключает звук звонка (нужна Windows 11 или новее)');
         stream.removeTrack(at); at.onended = null; at.stop(); at = null;
@@ -353,15 +365,25 @@ export class CallManager extends Emitter {
     // звук компьютера идёт отдельной дорожкой (как в VAV): не смешивается с микрофоном и не искажается обработкой голоса
     if (at) {
       try {
-        at.onended = null;
-        if (this.sysSender) await this.sysSender.replaceTrack(at);
-        else this.sysSender = pc.addTrack(at, stream);
+        const processed = await createShareAudio(this.env.AudioContext, at, p.shareSendVolume);
+        if (this.pc !== pc || this.screen !== stream) { processed.close(); at.stop(); return false; }
+        this.sysAudio = processed;
+        at.onended = () => {
+          if (this.sysAudio !== processed) return;
+          this.sysSender?.replaceTrack(null).catch(() => {});
+          this.#disposeShareAudio();
+          this.#set({ shareAudio: false });
+          this.emit('notice', 'Захват звука экрана завершён');
+        };
+        if (this.sysSender) await this.sysSender.replaceTrack(processed.out);
+        else this.sysSender = pc.addTrack(processed.out, new MediaStream([processed.out]));
+        this.#xHook();
         const sp = this.sysSender.getParameters(); if (!sp.encodings?.length) sp.encodings = [{}];
         sp.encodings[0].maxBitrate = Number(p.shareAudioBps) || 192000; await this.sysSender.setParameters(sp).catch(() => {});
         this.#log('Показ экрана: звук компьютера передаётся отдельной дорожкой');
-      } catch (e) { this.#log('Показ экрана: не удалось передать звук — ' + e?.message); this.emit('notice', 'Не удалось передать звук компьютера'); }
+      } catch (e) { this.#disposeShareAudio(); at.stop(); at = null; this.#log('Показ экрана: не удалось передать звук — ' + e?.message); this.emit('notice', 'Не удалось передать звук компьютера'); }
     }
-    this.#set({ sharing: true, video: true, shareAudio: !!(at && this.sysSender?.track) });
+    this.#set({ sharing: true, video: true, shareAudio: !!(at && this.sysAudio && this.sysSender?.track) });
     this.#tune(); this.emit('screen', stream);
     return true;
   }
@@ -369,6 +391,7 @@ export class CallManager extends Emitter {
     const s = this.s, pc = this.pc; if (!s || !s.sharing) return;
     const st = this.screen; this.screen = null;
     try { await this.sysSender?.replaceTrack(null); } catch {}
+    this.#disposeShareAudio();
     st?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
     const sender = this.#videoSender();
     if (sender) { try { await sender.replaceTrack(this.cam || null); } catch {} }
@@ -416,7 +439,7 @@ export class CallManager extends Emitter {
       const degradation=sharing?'maintain-resolution':(['balanced','maintain-resolution','maintain-framerate'].includes(p.degr)?p.degr:'balanced');
       for(const sender of pc.getSenders()) {
         if(this.pc!==pc) break;
-        if(sender.track?.kind==='audio') await tuneRtpSender(sender,{audio:true});
+        if(sender.track?.kind==='audio' && sender !== this.sysSender) await tuneRtpSender(sender,{audio:true});
         else if(sender.track?.kind==='video') await tuneRtpSender(sender,{maxBitrate:target,degradationPreference:degradation});
       }
     } catch {} finally { if(this.tuning===pc) this.tuning=null; }
@@ -427,7 +450,7 @@ export class CallManager extends Emitter {
     const old = this.mic; this.getPrefs().mic = deviceId;
     const t = await this.#getMic(); t.enabled = this.s.micOn; this.mic = t;
     if (this.mix) { const { ctx, micGain } = this.mix; const n = ctx.createMediaStreamSource(new MediaStream([t])); n.connect(micGain); }
-    else await this.pc.getSenders().find((x) => x.track?.kind === 'audio')?.replaceTrack(t);
+    else await this.pc.getSenders().find((x) => x !== this.sysSender && x.track === old)?.replaceTrack(t);
     old?.stop();
   }
   async switchCam(deviceId) {
@@ -505,6 +528,7 @@ export class CallManager extends Emitter {
           await this.#sendSignal({ type: 'call-sdp', to: from, sdpType: 'answer', sdp: ans.sdp });
         } else if (pc.signalingState === 'have-local-offer') {
           await pc.setRemoteDescription({ type: 'answer', sdp: m.sdp });
+          this.#xHook();
         }
         return;
       }
@@ -530,17 +554,19 @@ export class CallManager extends Emitter {
   // ---------- завершение ----------
   #stopLocal() {
     [this.mic, this.cam].forEach((t) => t?.stop()); this.mic = this.cam = null;
+    this.#disposeShareAudio();
     this.screen?.getTracks().forEach((t) => { t.onended = null; t.stop(); }); this.screen = null;
     if (this.mix) { try { this.mix.sysTrack.stop(); this.mix.ctx.close(); } catch {} this.mix = null; }
     this.ls = null;
   }
-  #closePc() { const pc = this.pc; this.pc = null; this.sysSender = null; if (pc) { pc.onicecandidate = pc.ontrack = pc.oniceconnectionstatechange = pc.onnegotiationneeded = null; try { pc.close(); } catch {} } }
-  #reset() { for (const k of Object.keys(this.timers)) clearTimeout(this.timers[k]); this.timers = {}; this.pendingIce = []; this.iceQueue = []; this.callScope=null; this.tuning=null; this.making = false; this.xst = null; this.xkRaw = null; this.peerXk = null; }
+  #closePc() { const pc = this.pc; this.pc = null; this.sysSender = null; if (pc) { pc.onicecandidate = pc.ontrack = pc.oniceconnectionstatechange = pc.onnegotiationneeded = pc.onsignalingstatechange = null; try { pc.close(); } catch {} } }
+  #reset() { for (const k of Object.keys(this.timers)) clearTimeout(this.timers[k]); this.timers = {}; this.pendingIce = []; this.iceQueue = []; this.callScope=null; this.tuning=null; this.making = false; this.renegPending = false; this.xst = null; this.xkRaw = null; this.peerXk = null; }
   #finish(note, result) {
     const s = this.s; if (!s) return;
     const dur = s.startedAt ? Date.now() - s.startedAt : 0;
     this.#ringStop(); this.#ringback(false); this.#rememberCompleted(); this.#reset(); this.#stopLocal(); this.#closePc();
     this.pendingOffer = null; this.s = null;
+    this.remote = new MediaStream(); this.remoteAudioRoles.clear(); this.emit('remote', this.remote);
     this.emit('session', null); this.emit('screen', null);
     this.emit('ended', note, result, s, dur);
   }
