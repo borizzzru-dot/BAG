@@ -31,7 +31,7 @@ function create(file, fetchImpl = globalThis.fetch) {
     try {
       const r = await fetchImpl(`https://fcm.googleapis.com/v1/projects/${key.project_id}/messages:send`, {
         method: 'POST', signal: AbortSignal.timeout(10000), headers: { authorization: 'Bearer ' + await access(), 'content-type': 'application/json' },
-        body: JSON.stringify({ message: { token, data: { k: 'wake', t: kind }, android: { priority: 'HIGH', ttl: kind === 'call' ? '45s' : '86400s' } } }),
+        body: JSON.stringify({ message: { token, data: { k: 'wake', t: kind }, android: { priority: 'HIGH', ttl: kind === 'call' ? '45s' : '86400s', ...(kind === 'msg' ? { collapse_key: 'bag-msg-wake' } : {}) } } }),
       });
       if (r.ok) return 'ok';
       const t = await r.text();

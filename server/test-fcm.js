@@ -15,10 +15,16 @@ const fake = async (url, o) => { calls.push([url, o]); if (url.includes('oauth2'
 (async () => {
   const c = create(f, fake);
   assert.strictEqual(await c.wake('tok-live', 'call'), 'ok');
+  assert.strictEqual(await c.wake('tok-message', 'msg'), 'ok');
   assert.strictEqual(await c.wake('dead', 'msg'), 'gone');
   assert.strictEqual(await c.wake('bad-payload', 'msg'), 'err'); // generic errors must not erase a valid registration
   const send = JSON.parse(calls[1][1].body).message;
   assert.deepStrictEqual(send.data, { k: 'wake', t: 'call' }); assert.strictEqual(send.android.priority, 'HIGH');
+  assert.strictEqual(send.android.ttl, '45s'); assert.ok(!Object.hasOwn(send.android, 'collapse_key'));
+  const msg = JSON.parse(calls[2][1].body).message;
+  assert.deepStrictEqual(msg.data, { k: 'wake', t: 'msg' }); assert.strictEqual(msg.android.priority, 'HIGH');
+  assert.strictEqual(msg.android.ttl, '86400s'); assert.strictEqual(msg.android.collapse_key, 'bag-msg-wake');
+  assert.deepStrictEqual(Object.keys(msg).sort(), ['android','data','token']);
   assert.strictEqual(create('/nonexistent', fake), null);
   console.log('OK: fcm');
 })();
