@@ -265,7 +265,7 @@ fun ChatListScreen(
                     },
                 state = listState,
                 contentPadding = PaddingValues(top = 8.dp, bottom = if (selected.isEmpty() && !searching) 92.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
                 item(key = "stories") {
                     androidx.compose.animation.AnimatedVisibility(
@@ -275,7 +275,7 @@ fun ChatListScreen(
                     ) { app.bag.messenger.ui.status.StoriesBar(onOpenChat) }
                 }
                 item(key = "folders") {
-                    Column(Modifier.padding(horizontal = 12.dp)) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val all = listOf("all" to "Все", "unread" to "Непрочитанные", "pinned" to "Закреплённые") + state.folders.map { it.id to it.name }
                             items(all.size, key = { all[it].first }) { i ->
@@ -387,10 +387,11 @@ fun ChatRow(
             else -> false
         }
     })
-    val tileShape = RoundedCornerShape(26.dp)
+    val rowShape = androidx.compose.ui.graphics.RectangleShape
+    Column {
     SwipeToDismissBox(
         dismiss,
-        modifier = Modifier.padding(horizontal = 12.dp).clip(tileShape),
+        modifier = Modifier.fillMaxWidth().clip(rowShape),
         enableDismissFromStartToEnd = !selectionMode, enableDismissFromEndToStart = !selectionMode,
         backgroundContent = {
             val end = dismiss.dismissDirection == SwipeToDismissBoxValue.EndToStart
@@ -412,10 +413,16 @@ fun ChatRow(
         },
     ) {
         BoxWithConstraints(
-            Modifier.fillMaxWidth().bagTile(selected = selected, shape = tileShape)
+            Modifier.fillMaxWidth().background(
+                when {
+                    selected -> MaterialTheme.colorScheme.primary.copy(alpha = .14f)
+                    dismiss.dismissDirection != SwipeToDismissBoxValue.Settled -> MaterialTheme.colorScheme.surface
+                    else -> Color.Transparent
+                }
+            )
                 .semantics { selectedSemantics = selected }
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                .defaultMinSize(minHeight = 80.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+                .defaultMinSize(minHeight = 72.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             val compact = maxWidth < 290.dp || LocalDensity.current.fontScale > 1.25f
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -450,6 +457,9 @@ fun ChatRow(
             }
         }
     }
+    HorizontalDivider(Modifier.padding(start = 82.dp, end = 16.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
+    }
 }
 
 @Composable
@@ -472,7 +482,7 @@ private fun SearchResults(query: String, modifier: Modifier, onOpenChat: (String
         if (people.isNotEmpty()) {
             item { TileSectionTitle("Чаты и контакты") }
             items(people, key = { "p" + it.id }) { c ->
-                Row(Modifier.fillMaxWidth().bagTile().clickable { onOpenChat(c.id) }.defaultMinSize(minHeight = 68.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable { onOpenChat(c.id) }.defaultMinSize(minHeight = 68.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     TileAvatar(c.name, c.id, 44.dp); Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) { Text(c.name, style = MaterialTheme.typography.titleMedium); Text("@${c.id}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
@@ -510,7 +520,7 @@ private fun NewChatSheet(onDismiss: () -> Unit, onOpenChat: (String) -> Unit, on
             item { ActionTile(Icons.Default.Groups, "Создать группу", "Выбрать участников", onClick = { group = true }) }
             if (state.contacts.isNotEmpty()) item { TileSectionTitle("Контакты") }
             items(state.contacts.sortedBy { it.name.lowercase() }, key = { it.id }) { c ->
-                Row(Modifier.fillMaxWidth().bagTile().clickable { repo.addContact(c.id, c.name); onOpenChat(c.id) }
+                Row(Modifier.fillMaxWidth().clickable { repo.addContact(c.id, c.name); onOpenChat(c.id) }
                     .defaultMinSize(minHeight = 66.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     TileAvatar(c.name, c.id, 44.dp); Spacer(Modifier.width(12.dp)); Text(c.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 }
