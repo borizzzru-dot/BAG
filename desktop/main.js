@@ -478,7 +478,17 @@ function setupIpc() {
     tray?.setToolTip(count > 0 ? `BAG — непрочитанных: ${count}` : 'BAG');
   });
   ipcMain.on('show', showWin);
-  sensitive('call-pip:capture-state',active=>{callCaptureActive=active===true;if(callCaptureActive)for(const w of camWins.values())if(!w.isDestroyed()&&(!captureExcludeSupported()||!w.isContentProtected()))w.close();return true;});
+  sensitive('call-pip:capture-state',active=>{
+    callCaptureActive=active===true;
+    if(callCaptureActive)for(const w of camWins.values()){
+      if(w.isDestroyed()||captureExcludeSupported()&&w.isContentProtected())continue;
+      // Native hide is synchronous and not vetoable by beforeunload. A
+      // pending close must never leave an unprotected camera/chat visible.
+      try{w.hide();if(w.isVisible())throw Error('presentation hide failed');w.close();}
+      catch(e){callCaptureActive=false;throw e;}
+    }
+    return true;
+  });
   sensitive('call-focus:active',active=>{focusCallActive=active===true;if(!focusCallActive){leaveCallFocus(true);closePresentationWindows();}return callFocusState();});
   sensitive('call-focus:set',want=>changeCallFocus(want===true));
   sensitive('call-focus:state',()=>callFocusState());

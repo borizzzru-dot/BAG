@@ -15,7 +15,7 @@ let focusEngaged=false,focusPending=false,focusActiveSent=false,focusChatRestore
 let nativeWindow = {enabled:false,hidden:false,exclude:false}, autoPop = null, autoTrack = null, autoStream = null;
 let prepareTicket = null, nativeCapture = false, autoDenied = false;
 const popupProtection = new Map();
-let windowLayout=newWindowLayout(),floatObserver=null,callUiAbort=null;const mode=who=>windowLayout.modes[who]||'show';
+let windowLayout=newWindowLayout(),floatObserver=null,callUiAbort=null,inputAbort=null;const mode=who=>windowLayout.modes[who]||'show';
 function sharingVisuals(){return !!(prepareTicket||ctx.calls.s?.sharing);}
 function maintainCaptureState(){
   const active=sharingVisuals();
@@ -26,6 +26,10 @@ const els = {};
 
 export function initCallUI() {
   const calls = ctx.calls, c = ctx.client;
+  inputAbort?.abort();inputAbort=new AbortController();const inputSignal=inputAbort.signal;
+  const releaseTalk=()=>{calls.setTalking(false);els.ptt?.classList.remove('talk');};
+  window.addEventListener('blur',releaseTalk,{signal:inputSignal});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseTalk();},{signal:inputSignal});
   // каждая входящая звуковая дорожка (голос, звук компьютера собеседника) играет в своём элементе — Chromium иначе воспроизводит только первую
   const auds = new Map();
   let isolated=null;
@@ -81,12 +85,13 @@ export function initCallUI() {
   els.audio = { get volume() { return 1; }, set volume(v) { auds.forEach((a) => { if (a.dataset.k !== 'sys') a.volume = v; }); } };
 
   calls.on('log', (t) => dlog('звонок', t));
-  c.on('message', (from) => { if (overlay && ctx.calls.s?.peer === from && !chatOn) { chatUnread++; updateChatBadge(); } });
+  c.on('message',from=>{if(overlay&&ctx.calls.s?.peer===from&&!chatOn&&!ctx.isDetachedCallChatFocused?.(from)){chatUnread++;updateChatBadge();}});
+  window.addEventListener('bag-detached-chat-read',e=>{if(overlay&&ctx.calls.s?.peer===e.detail){chatUnread=0;updateChatBadge();}},{signal:inputSignal});
   calls.on('remote', (st) => { syncAudio(st); refreshVideos(); });
   calls.on('local', () => refreshVideos());
   calls.on('screen', () => { maintainCaptureState();refreshVideos(); });
   ctx.native.callWindowState?.().then(state=>{nativeWindow=state;refreshVideos();}).catch(()=>{});
-  ctx.native.onCallWindowState?.(state=>{nativeWindow=state;autoDenied=false;refreshVideos();});
+  ctx.native.onCallWindowState?.(state=>{nativeWindow=state;if(state.hidden)releaseTalk();autoDenied=false;refreshVideos();});
   ctx.native.onCallPipProtection?.((name,protectedCapture)=>{popupProtection.set(name,protectedCapture);if(sharingVisuals()&&!protectedCapture){if(name==='bag-cam-auto')autoDenied=true;refreshVideos();}});
   ctx.native.onCallWindowClosed?.(name=>{
     if(name==='bag-cam-auto'){if(nativeWindow.hidden)autoDenied=true;return;}
@@ -98,7 +103,16 @@ export function initCallUI() {
   ctx.native.onCallPipFit?.(fit=>{ctx.prefs.autoPipFit=fit==='cover'?'cover':'contain';savePrefs();refreshVideos();});
   ctx.native.callPipFit?.(ctx.prefs.autoPipFit||'contain')?.catch(()=>{});
   calls.prepareShareVisuals=async ticket=>{
+    // A detached chat may veto a normal close while a media save is pending.
+    // Do not start capture until it redocks, or its native exclusion is verified.
+    const windows=await ctx.native.callWindowsState();
+    if(windows.some(w=>w.name==='bag-chat'&&!w.protected)){
+      if(ctx.prepareDetachedChatForShare?.()!==true){
+        toast('Завершите отправку файла в отдельном чате перед показом экрана');throw Error('detached chat not ready');
+      }
+    }
     prepareTicket=ticket;refreshVideos();await maintainCaptureState();
+    if((await ctx.native.callWindowsState()).some(w=>w.visible&&!w.protected))throw Error('unprotected presentation visible');
     // Скрываем кадр собеседника ДО захвата, а не после отправки первых кадров.
     await new Promise(resolve=>{let done=false;const finish=()=>{if(!done){done=true;resolve();}};requestAnimationFrame(()=>requestAnimationFrame(finish));setTimeout(finish,100);});
   };
@@ -118,15 +132,19 @@ export function initCallUI() {
     if (s && result === 'missed' && s.incoming) { c.state.chats[s.peer] ||= { unread: 0, lastTime: 0 }; toast('Пропущенный звонок: ' + c.nameOf(s.peer), 5000); if (c.state.settings.notify) ctx.native.notify({ title: c.nameOf(s.peer), body: 'Пропущенный звонок', chat: s.peer }); }
     ctx.native.attention(false);
   });
-  calls.on('session', render);
+  calls.on('session',s=>{if(s?.phase!=='active')releaseTalk();render(s);});
   ctx.native.onCallFocusState?.(applyFocusState);
   window.addEventListener('keydown', (e) => {
     if(e.key==='Escape'&&focusEngaged){e.preventDefault();e.stopPropagation();toggleVideoFocus(false);return;}
-    if (e.key === 'Escape' && overlay && !popEl && !moreBox && !openMenu && !document.fullscreenElement && !(chatOn && e.target?.closest?.('.app'))) minimize(true); });
+    if (e.key === 'Escape' && overlay && !popEl && !moreBox && !openMenu && !document.fullscreenElement && !(chatOn && e.target?.closest?.('.app'))) minimize(true); },{signal:inputSignal});
   // «нажми и говори»: пока удерживается пробел (вне полей ввода)
-  const typing = (e) => e.target?.matches?.('input, textarea, select') || document.querySelector('.dlg');
-  window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.repeat && overlay && ctx.prefs.ptt && !typing(e)) { e.preventDefault(); calls.setTalking(true); els.ptt?.classList.add('talk'); } });
-  window.addEventListener('keyup', (e) => { if (e.code === 'Space' && overlay && ctx.prefs.ptt) { calls.setTalking(false); els.ptt?.classList.remove('talk'); } });
+  const typing=e=>e.target?.closest?.('input,textarea,select,[contenteditable=true],.app,.dlg')||document.querySelector('.dlg');
+  window.addEventListener('keydown',e=>{
+    if(e.code==='Space'&&!e.repeat&&overlay&&!overlay.classList.contains('min')&&calls.s?.phase==='active'&&ctx.prefs.ptt&&document.hasFocus()&&!typing(e)&&!e.target?.closest?.('button,a')){
+      e.preventDefault();calls.setTalking(true);els.ptt?.classList.add('talk');
+    }
+  },{signal:inputSignal});
+  window.addEventListener('keyup',e=>{if(e.code==='Space')releaseTalk();},{signal:inputSignal});
 }
 
 function setFocusCallActive(on){
@@ -263,7 +281,7 @@ function renderWindowLayout(bigRole,bigSrc,smallRole,smallSrc,ownSrc){
  const grid=windowLayout.grid&&!focusEngaged&&n>=2&&!!bigSrc;
  overlay.classList.toggle('grid-view',grid);overlay.dataset.gridCount=String(n);
  els.gridBtn?.setAttribute('aria-pressed',String(grid));
- if(els.gridBtn){els.gridBtn.title=grid?'Крупный план':'Сетка видео';els.gridBtn.setAttribute('aria-label',els.gridBtn.title);}
+ if(els.gridBtn){els.gridBtn.disabled=!canGrid;els.gridBtn.title=grid?'Крупный план':'Сетка видео';els.gridBtn.setAttribute('aria-label',els.gridBtn.title);}
  for(const [tools,role,src] of [[els.mainTools,windowRole(bigRole),bigSrc],[els.pipTools,windowRole(smallRole),smallSrc],[els.selfTools,'local',ownSrc]]){
    if(!tools)continue;
    tools.style.display=src&&role&&!focusEngaged?'flex':'none';
@@ -679,7 +697,7 @@ function build(s) {
   remote.addEventListener('pointermove',e=>{if(focusDown&&e.buttons&1&&Math.hypot(e.clientX-focusDown[0],e.clientY-focusDown[1])>6)focusDragged=true;});
   remote.addEventListener('click',e=>{clearTimeout(focusClick);if(e.button!==0||e.detail>1||focusDragged)return;focusClick=setTimeout(()=>{if(overlay&&els.remote===remote)toggleVideoFocus();},180);});
   remote.addEventListener('dblclick',()=>clearTimeout(focusClick));
-  remote.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();toggleVideoFocus();}});
+  remote.addEventListener('keydown',e=>{if(e.key===' '&&ctx.prefs.ptt)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();toggleVideoFocus();}});
   els.pip.addEventListener('contextmenu', localMenu);
   els.shareBadge.addEventListener('contextmenu', shareMenu);
   els.who.addEventListener('contextmenu', remoteMenu); els.who.style.pointerEvents = 'auto';

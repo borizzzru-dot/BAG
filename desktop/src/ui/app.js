@@ -37,8 +37,10 @@ const DEFAULT_SERVER = 'wss://bag.al29bag.site';
 let ui = {};                       // ссылки на живые элементы основного экрана
 let renderQ = 0;
 let detached=null;
-function chatFocus(f){const c=ctx.client;if(!c)return;const doc=ui.chat?.ownerDocument||document;c.focused=doc===document&&typeof f==='boolean'?f:doc.hasFocus();if(c.focused&&ctx.openChat)c.markRead(ctx.openChat);if(!c.focused)stopInlinePreview();native.attention(false);queue();}
+function chatFocus(f){const c=ctx.client;if(!c)return;const doc=ui.chat?.ownerDocument||document;c.focused=doc===document&&typeof f==='boolean'?f:doc.hasFocus();if(c.focused&&ctx.openChat){c.markRead(ctx.openChat);if(doc!==document)window.dispatchEvent(new CustomEvent('bag-detached-chat-read',{detail:ctx.openChat}));}if(!c.focused)stopInlinePreview();native.attention(false);queue();}
 ctx.closeDetachedCallChat=()=>detached?.redock({force:true})??true;
+ctx.prepareDetachedChatForShare=()=>detached?.redock()??true;
+ctx.isDetachedCallChatFocused=peer=>!!(detached&&ctx.openChat===peer&&!detached.window.closed&&detached.document.hasFocus()&&!detached.document.hidden);
 ctx.focusDetachedCallChat=peer=>{if(detached&&ctx.openChat===peer){detached.focus();return true;}return false;};
 ctx.openDetachedCallChat=peer=>{
   if(!ctx.calls?.busy||!peer||!ui.chat)return false;
