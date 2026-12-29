@@ -6,6 +6,8 @@ import app.bag.messenger.net.ConnState
 import app.bag.messenger.net.Signaling
 import app.bag.messenger.net.FrameSendResult
 import app.bag.messenger.Notifier
+import app.bag.messenger.crypto.DeveloperBiometricBinding
+import app.bag.messenger.crypto.DeveloperBiometricVault
 import app.bag.messenger.crypto.Crypto
 import app.bag.messenger.crypto.KeyVault
 import java.util.concurrent.ConcurrentHashMap
@@ -23,6 +25,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -127,6 +131,12 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     val myDeviceId: String? get() = devices.value.firstOrNull { it.current }?.id
 
     init {
+        // Purge opt-in credentials as soon as the logged-in device/account changes.
+        scope.launch {
+            state.map { developerBiometricBinding() }.distinctUntilChanged().collect { binding ->
+                DeveloperBiometricVault(ctx).reconcile(binding)
+            }
+        }
         scope.launch {
             signaling.events.collect {
                 try { handle(it) } catch (e: CancellationException) { throw e }
@@ -572,6 +582,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     suspend fun managedKlipyKey(): String? =
         klipyRequest("klipy-key-get", "klipy-key-result")?.optString("key")
             ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{8,200}")) }
+
+    internal fun developerBiometricBinding(): String? {
+        val s = _state.value
+        val p = s.profile ?: return null
+        if (!supportsManagedKlipy) return null
+        return DeveloperBiometricBinding.from(p.id, p.token, p.pub, s.accountServer.ifBlank { s.settings.serverUrl })
+    }
 
     suspend fun openKlipyDeveloper(password: String): KlipyDeveloperSession? {
         if (password.length !in 1..128) return null
@@ -2272,6 +2289,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             _persistenceError.value = "Сначала подключите другое устройство и проверьте доступ к аккаунту."
             return
         }
+        DeveloperBiometricVault(ctx).clear()
         saveJob?.cancel()
         signaling.stop()
         _storyPolicyConfirmed.value = null
