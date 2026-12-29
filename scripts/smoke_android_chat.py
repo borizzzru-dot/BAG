@@ -556,9 +556,25 @@ def main():
             shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
             find("Прикрепить", timeout=25)
             assert fixture_counter("shares") == 1, "Expected one explicit share"
-            find("Анимированный GIF", timeout=25)
-            # Native drawable really changes pixels, not just a static GIF card.
-            bx1,by1,bx2,by2 = bounds("Анимированный GIF")
+            # This disposable chat starts with one incoming provider fixture and
+            # no outgoing GIF. Verify one new outgoing bubble via the actual UI,
+            # never deserialize the app's encrypted on-disk chat state.
+            deadline = time.monotonic() + 25
+            animated = []
+            while time.monotonic() < deadline:
+                animated = sorted({
+                    tuple(map(int,re.findall(r"\d+",n.attrib["bounds"])))
+                    for n in nodes() if n.get("content-desc") == "Анимированный GIF"
+                }, key=lambda b: b[1])
+                if len(animated) >= 2:
+                    break
+                time.sleep(.3)
+            assert len(animated) == 2, f"Expected incoming and exactly one outgoing GIF: {animated}"
+            incoming, outgoing = animated
+            assert outgoing[0] > incoming[0] and outgoing[1] >= incoming[3], (incoming, outgoing)
+            find("в очереди: 1")
+            # Sample the newly sent drawable, not the pre-existing incoming GIF.
+            bx1,by1,bx2,by2 = outgoing
             samples = []
             for _ in range(7):
                 samples.append(bytes(frame_pixel(raw_frame(), (bx1+bx2)//2, (by1+by2)//2)))
@@ -567,13 +583,14 @@ def main():
             labels = [v for n in nodes() for v in (n.get("text",""), n.get("content-desc",""))]
             assert not any("Название:" in v or "Источник:" in v or "https://static.klipy.com" in v or v == "GIF · KLIPY" for v in labels), labels
             capture("klipy-inline-animation")
-            # Exactly one outgoing encrypted reference exists after the tap.
-            for attempt in range(10):
-                current = json.loads(adb("exec-out","run-as",PACKAGE,"cat","files/bag_state.json"))
-                sent = [m for m in current["messages"]["smoke_peer"] if m.get("me") and "KLIPY-ID: fixture-wide" in m.get("text","")]
-                if sent: break
-                time.sleep(.3)
-            assert len(sent) == 1, sent
+            # Recheck after animation sampling: no asynchronous duplicate share or bubble.
+            assert fixture_counter("shares") == 1, "Duplicate provider share"
+            remaining = {
+                tuple(map(int,re.findall(r"\d+",n.attrib["bounds"])))
+                for n in nodes() if n.get("content-desc") == "Анимированный GIF"
+            }
+            assert len(remaining) == 2, f"Unexpected GIF bubble count: {remaining}"
+            find("в очереди: 1")
             tap("Эмодзи")
             tap_media_tab("GIF")
             find("Популярные")
