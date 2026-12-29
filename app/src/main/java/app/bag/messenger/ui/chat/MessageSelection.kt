@@ -4,6 +4,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -130,8 +132,8 @@ internal fun MessageSelectionBar(
         compact = true,
         navigationIcon = { IconButton(onClose) { Icon(Icons.Default.Close, "Снять выделение") } },
         title = {
-            Text("Выбрано: ${messages.size}", fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(messages.size.toString(), Modifier.semantics { contentDescription = "Выбрано: ${messages.size}" },
+                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         actions = {
             IconButton(onCopy, enabled = messages.isNotEmpty()) { Icon(Icons.Default.ContentCopy, "Копировать выбранные") }
