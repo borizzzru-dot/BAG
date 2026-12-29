@@ -843,6 +843,8 @@ def main():
             match = re.search(r"_id=(\d+)",candidate)
             assert match, "Cannot locate synthetic MediaStore video id"
             share_uri = "content://media/external/video/media/" + match.group(1)
+            before_share = json.loads(adb("exec-out","run-as",PACKAGE,"cat","files/bag_state.json"))
+            prior_ids = {m["id"] for m in before_share["messages"]["smoke_peer"]}
             shell("am","start","-W","-n",f"{PACKAGE}/.ShareMediaActivity","-a","android.intent.action.SEND",
                   "-t","video/mp4","--eu","android.intent.extra.STREAM",share_uri,"--grant-read-uri-permission")
             find("Поделиться через BAG")
@@ -854,7 +856,9 @@ def main():
             tap("Отправить")
             find("Прикрепить",timeout=35)
             capture("external-share-complete")
-            assert "BAG-smoke-video.mp4" in shell("run-as",PACKAGE,"cat","files/bag_state.json"), "Shared video missing from local queue/state"
+            after_share = json.loads(adb("exec-out","run-as",PACKAGE,"cat","files/bag_state.json"))
+            added = [m for m in after_share["messages"]["smoke_peer"] if m["id"] not in prior_ids]
+            assert len(added)==1 and added[0].get("att",{}).get("n")=="BAG-smoke-video.mp4", "Shared video missing or duplicated in queue/state"
     except Exception:
         capture("failure")
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))
