@@ -1,0 +1,34 @@
+name: Published Windows security diagnostics
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/verify-published-defender.yml'
+      - '.github/scripts/verify-published-defender.ps1'
+permissions:
+  contents: read
+jobs:
+  authenticode-defender:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify published SHA256, Authenticode and available native Defender
+        shell: pwsh
+        run: ./.github/scripts/verify-published-defender.ps1
+  dependency-advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: be2ef27f7360524229ee47b225344fb166935285
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Published lockfile dependencies and npm advisory report
+        working-directory: desktop
+        shell: bash
+        run: |
+          node -e 'const p=require("./package-lock.json");console.log("Electron",p.packages["node_modules/electron"].version,"electron-builder",p.packages["node_modules/electron-builder"].version);'
+          npm audit --package-lock-only --json > "$RUNNER_TEMP/bag-npm-audit.json" || true
+          node -e 'const j=require(process.env.RUNNER_TEMP+"/bag-npm-audit.json"); if(!j.metadata) throw Error("npm advisory scan unavailable"); console.log(JSON.stringify(j.metadata.vulnerabilities)); for(const [name,x] of Object.entries(j.vulnerabilities??{}))console.log(JSON.stringify({name,severity:x.severity,isDirect:x.isDirect,range:x.range,via:x.via.map(v=>typeof v==="string"?v:{name:v.name,severity:v.severity,url:v.url,title:v.title}),fixAvailable:x.fixAvailable}));'
