@@ -1,3 +1,4 @@
+import { uiDocument } from './detached-chat.js';
 import { defaultMediaPrefs } from '../core/call.js';
 import { resolveTheme, buildVars } from './themes.js';
 import { normalizeGlass, requestedQuality, buildGlassDesign } from './glass-design.js';
@@ -41,8 +42,8 @@ mq.forEach(x=>x.addEventListener('change',applyTheme));
 ctx.native?.appearanceState?.().then(v=>{if(v){nativeAppearance=v;applyTheme();}}).catch(()=>{});
 ctx.native?.onAppearanceChanged?.(v=>{nativeAppearance=v||{};applyTheme();});
 export function toast(text, ms = 3200) {
-  const el = document.createElement('div'); el.className = 'toast'; el.textContent = text;
-  document.getElementById('toasts').append(el); setTimeout(() => el.remove(), ms);
+  const doc=uiDocument(),el=doc.createElement('div'); el.className='toast';el.textContent=text;
+  doc.getElementById('toasts')?.append(el); setTimeout(() => el.remove(), ms);
 }
 export const open = (url) => ctx.native.openExternal(url);
 export const ERR = {

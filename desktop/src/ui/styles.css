@@ -190,3 +190,45 @@ html[data-call-focus=on] .call.focus-video{inset:0!important;border:0!important;
 .call .self-pip .self-close{position:absolute;right:5px;top:5px;display:grid;place-items:center;width:30px;height:30px;padding:0;border:1px solid #ffffff5a;border-radius:50%;background:#111b;color:#fff;font:22px/1 system-ui,sans-serif;cursor:pointer}
 .call .self-pip .self-close:focus-visible{outline:2px solid #8ac5ff}
 .call.focus-video .self-pip .self-label{display:none}
+
+/* Native/inline call presentation, separate from media state. */
+.call .call-top-actions{display:flex;gap:8px;flex-shrink:0}
+.call .grid-b[aria-pressed=true]{background:#ffffff26}
+.call .tile-tools{position:absolute;right:6px;top:6px;display:flex;gap:4px;z-index:5;pointer-events:auto}
+.call .main-tile-tools{right:18px;top:58px}
+.call .tile-tools button{display:grid;place-items:center;width:32px;height:32px;border:1px solid #ffffff57;border-radius:8px;background:#10151ccc;color:#fff;font:20px/1 system-ui;cursor:pointer;padding:0}
+.call .tile-tools button:hover,.call .tile-tools button:focus-visible{background:#335f85;outline:2px solid #8ac5ff;outline-offset:-2px}
+.call .self-pip .tile-tools{left:4px;right:auto}
+.call .self-pip .tile-tools button{width:26px;height:26px;font-size:16px}
+.call:not(.focus-video) .self-close{display:none}
+.call .window-chips{position:absolute;z-index:4;left:14px;top:72px;right:128px;display:flex;flex-wrap:wrap;gap:6px;max-height:90px;overflow:auto;pointer-events:none}
+.call .window-chips button{pointer-events:auto;background:#172331ef;color:#fff;border:1px solid #ffffff40;border-radius:10px;min-height:32px;padding:5px 9px;font:12px/1.2 system-ui;text-align:left}
+.call .window-chips button:focus-visible{outline:2px solid #8ac5ff}
+.call .pip,.call .self-pip{touch-action:none;cursor:grab}
+.call .pip:active,.call .self-pip:active{cursor:grabbing}
+.call[data-corner] .pip.float-moved,.call[data-corner] .self-pip.float-moved,.call.focus-video[data-corner] .pip.float-moved,.call.focus-video[data-corner] .self-pip.float-moved{
+ left:var(--float-x)!important;top:var(--float-y)!important;right:auto!important;bottom:auto!important;
+}
+.call.grid-view .stage{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:10px;padding:104px 12px 106px;align-items:stretch;justify-items:stretch}
+.call.grid-view[data-grid-count="3"] .stage{grid-template-rows:repeat(2,minmax(0,1fr))}
+.call.grid-view[data-grid-count="3"] video.remote{grid-row:1 / 3}
+.call.grid-view .stage>video.remote,.call.grid-view[data-corner] .pip,.call.grid-view[data-corner] .self-pip{
+ position:relative!important;inset:auto!important;width:100%!important;height:100%!important;min-width:0;min-height:0;max-width:none!important;max-height:none!important;aspect-ratio:auto!important;border-radius:12px;background:#06090d;object-fit:contain!important;cursor:pointer;
+}
+.call.grid-view .pip video,.call.grid-view .self-pip video{object-fit:contain!important}
+.call.grid-view .stage>video.remote{grid-column:1}
+.call.grid-view .pip{grid-column:2}
+.call.grid-view .self-pip{grid-column:2}
+.call.focus-video .tile-tools,.call.focus-video .window-chips{display:none!important}
+@media(max-width:540px){
+ .call .tile-tools button{width:27px;height:27px;font-size:17px}
+ .call .main-tile-tools{right:8px}
+ .call.grid-view .stage{gap:6px;padding-inline:6px}
+ .call .window-chips{left:8px;right:100px}
+}
+body.bag-detached-chat{margin:0;height:100vh;overflow:hidden}
+body.bag-detached-chat .app.bag-detached-app{display:flex;flex-direction:column;width:100%;height:100%;min-width:0;padding:0!important;grid-template-columns:none}
+body.bag-detached-chat .bag-detached-app>.chat{display:flex;flex:1;min-height:0;min-width:0;width:100%;height:100%}
+body.bag-detached-chat .detached-tools{display:flex;flex:0 0 auto;justify-content:flex-end;gap:6px;padding:4px 8px;background:var(--panel);border-bottom:1px solid var(--line)}
+
+.detached-chat-placeholder{display:grid;place-items:center;min-width:0;padding:16px}

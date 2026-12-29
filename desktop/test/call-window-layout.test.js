@@ -1,0 +1,32 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream} from '../src/ui/call-window-layout.js';
+const {fitPresentationBounds}=createRequire(import.meta.url)('../window-bounds.js');
+test('per-call view state is separate by role and reset for the next call',()=>{
+ const l=newWindowLayout();assert(changeMode(l,'remote','pop'));assert(changeMode(l,'screen','min'));assert(changeMode(l,'local','off'));
+ assert.deepEqual(l.modes,{remote:'pop',screen:'min',local:'off'});
+ assert.equal(changeMode(l,'bad','pop'),false);assert.equal(changeMode(l,'remote','capture'),false);
+ assert.deepEqual(newWindowLayout().modes,{remote:'show',screen:'show',local:'show'});
+ assert.equal(windowRole('self'),'local');assert.equal(windowRole('screen'),'screen');assert.equal(windowRole('camera'),'remote');
+});
+test('movement preserves normalized position and clamps against header/control bar after resize',()=>{
+ const a={width:1000,height:700},b={width:200,height:120},insets={left:10,right:10,top:65,bottom:104};
+ const p=normalizeFloat(a,b,{x:500,y:300},insets);assert.deepEqual(placeFloat(a,b,p,insets),{x:500,y:300});
+ const q=placeFloat({width:550,height:420},b,p,insets);assert(q.x>=10&&q.x+b.width<=540&&q.y>=65&&q.y+b.height<=316);
+ const edge=normalizeFloat(a,b,{x:-2000,y:99999},insets);assert.deepEqual(edge,{x:0,y:1});
+ assert.deepEqual(placeFloat({width:160,height:100},b,edge,insets),{x:0,y:0});
+});
+test('window geometry uses DIP work area of the selected monitor including negative coordinates',()=>{
+ const min={minWidth:200,minHeight:140},left={x:-1920,y:0,width:1920,height:1040};
+ const saved={x:-1700,y:300,width:450,height:290};assert.deepEqual(fitPresentationBounds(saved,left,min),saved);
+ assert.deepEqual(fitPresentationBounds({...saved,x:-2800,y:1500,width:3000,height:2000},left,min),left);
+ const current={x:0,y:0,width:1280,height:680};assert.deepEqual(fitPresentationBounds(saved,current,min),{x:0,y:300,width:450,height:290});
+});
+test('presentation mirrors only a live video track, reusing stream with no audio or track stopping',()=>{
+ const prior=globalThis.MediaStream;globalThis.MediaStream=class{constructor(tracks){this.tracks=tracks}};
+ try{let stops=0;const t={readyState:'live',stop:()=>stops++},src={getVideoTracks:()=>[t],getAudioTracks:()=>[{kind:'audio'}]},cache={};
+  const first=videoOnlyStream(src,cache);assert.deepEqual(first.tracks,[t]);assert.equal(videoOnlyStream(src,cache),first);
+  t.readyState='ended';assert.equal(videoOnlyStream(src,cache),null);assert.equal(stops,0);
+ }finally{globalThis.MediaStream=prior;}
+});

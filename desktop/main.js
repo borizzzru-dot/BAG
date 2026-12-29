@@ -60,7 +60,41 @@ function registerProtocol() {
   });
 }
 
+// Single native presentation registry. Only the main trusted owner opens these
+// windows; geometry is remembered, not whether a window was open.
 const camWins = new Map();
+const MANUAL_WINDOWS=new Map([
+ ['bag-cam-remote',{title:'BAG — камера собеседника',width:450,height:290,minWidth:200,minHeight:140}],
+ ['bag-cam-local',{title:'BAG — моя камера',width:320,height:220,minWidth:200,minHeight:140}],
+ ['bag-cam-screen',{title:'BAG — экран собеседника',width:760,height:480,minWidth:240,minHeight:160}],
+ ['bag-chat',{title:'BAG — чат',width:440,height:660,minWidth:340,minHeight:400}]
+]);
+const {fitPresentationBounds}=require('./window-bounds');
+function restorePresentationBounds(w,name){
+ const min=MANUAL_WINDOWS.get(name);if(!min||w.isMaximized()||w.isFullScreen()||w.isMinimized())return;
+ const b=w.getBounds(), area=screen.getDisplayMatching(b).workArea;
+ const next=fitPresentationBounds(b,area,min);
+ if(!sameBounds(next,b))w.setBounds(next);
+}
+function rememberPresentation(w,name){
+ if(w.isDestroyed()||!MANUAL_WINDOWS.has(name)||w.isMinimized())return;
+ const b=w.getNormalBounds();
+ if(Object.values(b).every(Number.isFinite)){prefs.presentationBounds={...prefs.presentationBounds,[name]:b};savePrefs();}
+}
+function activeDialogParent(){
+ const chat=camWins.get('bag-chat');
+ return chat&&!chat.isDestroyed()&&chat.isFocused()?chat:win;
+}
+function closePresentationWindows(){for(const w of camWins.values())if(!w.isDestroyed())w.close();}
+function presentationState(){
+ return [...camWins].filter(([,w])=>!w.isDestroyed()).map(([name,w])=>({name,top:w.isAlwaysOnTop(),visible:w.isVisible(),minimized:w.isMinimized(),bounds:w.getBounds(),protected:w.isContentProtected?.()===true}));
+}
+function reconcileDisplays(){
+ for(const [name,w] of camWins)if(!w.isDestroyed()){
+   if(name==='bag-cam-auto'&&!w.isMinimized()){const b=w.getBounds(),next=fitPipBounds(b,screen.getDisplayMatching(b).workArea);if(!sameBounds(next,b))w.setBounds(next);}
+   else restorePresentationBounds(w,name);
+ }
+}
 let autoPipBounds = null, autoPipFit = 'contain', callCaptureActive = false;
 const autoPipEnabled = () => process.platform === 'win32' || (!app.isPackaged && process.argv.includes('--bag-pip-test'));
 const shareAudioCapability=()=>{
@@ -251,7 +285,7 @@ function createWindow() {
   win.on('close', (e) => {
     const before=focusBefore||focusRestore;
     if (!quitting && prefs.closeToTray) { e.preventDefault(); leaveCallFocus(true);win.hide(); return; }
-    leaveCallFocus(true);
+    leaveCallFocus(true);closePresentationWindows();
     prefs.maximized=before?.maximized??win.isMaximized();
     if(before)prefs.bounds=before.maximized?before.normalBounds:before.bounds;
     else if(!prefs.maximized)prefs.bounds=win.getBounds();
@@ -275,34 +309,48 @@ function createWindow() {
   // отдельные окна камер: по умолчанию поверх всех окон, переключается из их меню (правая кнопка)
   win.webContents.on('did-create-window', (w, details) => {
     const name = details.frameName;
-    if (!/^bag-cam-(remote|local|auto)$/.test(name)) return;
-    camWins.set(name, w);
+    if(name!=='bag-cam-auto'&&!MANUAL_WINDOWS.has(name))return;
+    if(camWins.has(name)&&!camWins.get(name).isDestroyed()){w.destroy();return;}
+    if(!focusCallActive||quitting){w.destroy();return;}
+    camWins.set(name,w);
+    w.webContents.on('will-navigate',e=>e.preventDefault());
+    w.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+    w.on('closed',()=>{if(camWins.get(name)===w){camWins.delete(name);send('call-window:closed',name);}});
     const protectedCapture = protectedCameraWindow(w);
     if(callCaptureActive&&!protectedCapture){send('call-pip:protection',name,false);w.close();return;}
-    w.setAlwaysOnTop(true, name==='bag-cam-auto'?'floating':'screen-saver');
-    w.on('closed', () => {if(camWins.get(name)===w)camWins.delete(name);});
+    w.setAlwaysOnTop(name==='bag-cam-auto','floating');
     if(name==='bag-cam-auto'){
       if(!mainHidden()){w.close();return;}
       if(autoPipBounds)w.setBounds(fitPipBounds(autoPipBounds,screen.getDisplayMatching(autoPipBounds).workArea));else positionPip(w);
       w.on('move',()=>{if(!w.isDestroyed())autoPipBounds=w.getBounds();});
       w.on('resize',()=>{if(!w.isDestroyed())autoPipBounds=w.getBounds();});
       w.webContents.on('context-menu',()=>{if(!w.isDestroyed())automaticPipMenu(w).popup({window:w});});
-      w.webContents.on('will-navigate',e=>e.preventDefault());
-      w.webContents.setWindowOpenHandler(()=>({action:'deny'}));
       w.showInactive();
+    }else {
+      const min=MANUAL_WINDOWS.get(name),saved=prefs.presentationBounds?.[name];
+      const savedOk=saved&&['x','y','width','height'].every(k=>Number.isFinite(saved[k])&&Math.abs(saved[k])<1e5)&&saved.width>0&&saved.height>0;
+      if(savedOk){w.setBounds(fitPresentationBounds(saved,screen.getDisplayMatching(saved).workArea,min));}
+      else restorePresentationBounds(w,name);
+      let saveTimer=null;
+      const remember=()=>{clearTimeout(saveTimer);saveTimer=setTimeout(()=>rememberPresentation(w,name),250);};
+      w.on('move',remember);w.on('resize',remember);w.on('restore',()=>restorePresentationBounds(w,name));
+      w.on('close',()=>{clearTimeout(saveTimer);rememberPresentation(w,name);});
+      // Explicit open: keep native frame, resize, Snap and taskbar switching.
+      w.show();
     }
     send('call-pip:protection',name,protectedCapture);
   });
   win.webContents.setWindowOpenHandler(({ url, frameName }) => {
     // отдельные окна камер во время звонка
-    if(url==='about:blank'&&/^bag-cam-(remote|local|auto)$/.test(frameName)&&callCaptureActive&&!captureExcludeSupported())return {action:'deny'};
+    if(url==='about:blank'&&(frameName==='bag-cam-auto'||MANUAL_WINDOWS.has(frameName))&&(!focusCallActive||quitting||(callCaptureActive&&!captureExcludeSupported())))return {action:'deny'};
     if(url==='about:blank'&&frameName==='bag-cam-auto'&&autoPipEnabled()&&mainHidden())return {action:'allow',overrideBrowserWindowOptions:{show:false,frame:false,alwaysOnTop:true,skipTaskbar:true,resizable:true,minimizable:false,maximizable:false,fullscreenable:false,backgroundColor:'#000000',autoHideMenuBar:true,width:360,height:226,minWidth:220,minHeight:132,title:'BAG — видео собеседника'}};
-    if (url === 'about:blank' && /^bag-cam-(remote|local)$/.test(frameName)) return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, backgroundColor: '#000000', width: 520, height: 340, minWidth: 240, minHeight: 160, title: 'BAG — камера' } };
+    if(url==='about:blank'&&MANUAL_WINDOWS.has(frameName)&&focusCallActive&&!quitting)
+      return {action:'allow',overrideBrowserWindowOptions:{...MANUAL_WINDOWS.get(frameName),show:false,frame:true,alwaysOnTop:false,resizable:true,autoHideMenuBar:true,backgroundColor:'#10151c',webPreferences:{contextIsolation:true,sandbox:true,nodeIntegration:false,backgroundThrottling:false}}};
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://bag/')) { e.preventDefault(); if (/^https?:\/\//i.test(url)) shell.openExternal(url); } });
-  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();callCaptureActive=false;focusCallActive=false;leaveCallFocus(true);closeAutomaticPip();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
+  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();callCaptureActive=false;focusCallActive=false;leaveCallFocus(true);closePresentationWindows();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
   win.on('session-end', () => mainLog('завершение сеанса Windows'));
 }
 function send(ch, ...a) { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); }
@@ -404,7 +452,8 @@ function setupIpc() {
   app.on('gpu-info-update',()=>send('appearance:changed',appearanceState()));
 
   ipcMain.handle('screens:list', async () => {
-    const list = (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true })).filter(src => !['BAG — видео собеседника','BAG — камера собеседника','BAG — моя камера'].includes(src.name));
+    const excludedIds=new Set([...camWins.values()].filter(w=>!w.isDestroyed()).map(w=>w.getMediaSourceId?.()).filter(Boolean));
+    const list = (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true })).filter(src => !excludedIds.has(src.id)&& !(['BAG — видео собеседника',...Array.from(MANUAL_WINDOWS.values(),v=>v.title)]).includes(src.name));
     return list.map((s) => ({ id: s.id, name: s.name, screen: s.id.startsWith('screen:'), thumb: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(), icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '' }));
   });
   sensitive('screens:audio-capability',()=>shareAudioCapability());
@@ -430,7 +479,7 @@ function setupIpc() {
   });
   ipcMain.on('show', showWin);
   sensitive('call-pip:capture-state',active=>{callCaptureActive=active===true;if(callCaptureActive)for(const w of camWins.values())if(!w.isDestroyed()&&(!captureExcludeSupported()||!w.isContentProtected()))w.close();return true;});
-  sensitive('call-focus:active',active=>{focusCallActive=active===true;if(!focusCallActive)leaveCallFocus(true);return callFocusState();});
+  sensitive('call-focus:active',active=>{focusCallActive=active===true;if(!focusCallActive){leaveCallFocus(true);closePresentationWindows();}return callFocusState();});
   sensitive('call-focus:set',want=>changeCallFocus(want===true));
   sensitive('call-focus:state',()=>callFocusState());
   sensitive('call-window:state',()=>callWindowState());
@@ -449,7 +498,8 @@ function setupIpc() {
   sensitive('call-pip:move',(x,y)=>{const w=camWins.get('bag-cam-auto');if(!w||w.isDestroyed()||!mainHidden()||!Number.isFinite(x)||!Number.isFinite(y))return false;const b=w.getBounds();w.setBounds(fitPipBounds({...b,x:Math.round(x),y:Math.round(y)},screen.getDisplayNearestPoint({x:Math.round(x),y:Math.round(y)}).workArea));return true;});
   sensitive('call-pip:fit',(v)=>{autoPipFit=v==='cover'?'cover':'contain';return true;});
   sensitive('call-pip:state',()=>{const w=camWins.get('bag-cam-auto');return w&&!w.isDestroyed()?{open:true,visible:w.isVisible(),top:w.isAlwaysOnTop(),bounds:w.getBounds(),protected:!!w.isContentProtected?.(),focused:w.isFocused()}: {open:false};});
-  ipcMain.on('pop:top', (_e, name, on) => { const w = camWins.get(String(name)); if (w && !w.isDestroyed()) w.setAlwaysOnTop(!!on, 'screen-saver'); });
+  sensitive('call-windows:state',()=>presentationState());
+  ipcMain.on('pop:top',(e,name,on)=>{try{trusted(e);}catch{return;}if(!MANUAL_WINDOWS.has(name)||!focusCallActive)return;const w=camWins.get(name);if(w&&!w.isDestroyed())w.setAlwaysOnTop(on===true,'floating');});
   ipcMain.handle('prefs:get', () => ({ closeToTray: prefs.closeToTray, autostart: app.getLoginItemSettings().openAtLogin }));
   ipcMain.handle('prefs:set', (_e, p) => {
     if (typeof p.closeToTray === 'boolean') prefs.closeToTray = p.closeToTray;
@@ -459,7 +509,7 @@ function setupIpc() {
   sensitive('file:save', async (name, bytes) => {
     if(!(bytes instanceof Uint8Array)&&!(bytes instanceof ArrayBuffer))return false;
     const data=Buffer.from(bytes);if(data.length>100*1024*1024)return false;
-    const r = await dialog.showSaveDialog(win, { defaultPath: path.basename(String(name || 'file').slice(0,240)) });
+    const r = await dialog.showSaveDialog(activeDialogParent(), { defaultPath: path.basename(String(name || 'file').slice(0,240)) });
     if (r.canceled || !r.filePath) return false;
     // Explicit export is intentionally plaintext at the owner's destination.
     await fs.promises.writeFile(r.filePath, data); return true;
@@ -475,7 +525,7 @@ function setupIpc() {
       if(raw.length<=0||raw.length>policy.MEDIA_LIMIT)return {ok:false,error:'Недопустимый размер файла'};
       const media=policy.sniffMedia(raw.subarray(0,4096),name,mime);
       if(!media)return {ok:false,error:'Формат не разрешён для открытия в другой программе'};
-      const r=await dialog.showSaveDialog(win,{title:'Сохранить и открыть медиа',defaultPath:policy.safeMediaName(name,media),
+      const r=await dialog.showSaveDialog(activeDialogParent(),{title:'Сохранить и открыть медиа',defaultPath:policy.safeMediaName(name,media),
         filters:[{name:media.kind==='image'?'Изображение':'Видео',extensions:media.extensions}]});
       if(r.canceled||!r.filePath)return {ok:false,canceled:true};
       if(!policy.permitsMediaExtension(path.basename(r.filePath),media))return {ok:false,error:'Укажите безопасное расширение файла: '+media.extensions.join(', ')};
@@ -486,7 +536,7 @@ function setupIpc() {
     }catch{return {ok:false,error:'Не удалось сохранить и открыть файл'};}
   });
   sensitive('file:open', async opts => {
-    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: opts?.filters });
+    const r = await dialog.showOpenDialog(activeDialogParent(), { properties: ['openFile'], filters: opts?.filters });
     if (r.canceled || !r.filePaths[0]) return null;
     const p = r.filePaths[0]; const st = await fs.promises.stat(p);
     const limit=Number.isSafeInteger(opts?.maxBytes)?Math.min(100*1024*1024,Math.max(1,opts.maxBytes)):3*1024*1024;
@@ -612,7 +662,7 @@ app.on('second-instance', showWin);
 app.on('will-quit',()=>{hashSessions?.clear();dataVault?.close();});
 let flushed = false;
 app.on('before-quit', (e) => {
-  quitting = true; focusCallActive=false;leaveCallFocus(true);closeAutomaticPip(); if (!flushed) mainLog('выход: before-quit');
+  quitting = true; focusCallActive=false;leaveCallFocus(true);closePresentationWindows(); if (!flushed) mainLog('выход: before-quit');
   // перед выходом даём окну дописать данные на диск (иначе обновление/выход могут оборвать запись)
   if (!flushed && win && !win.isDestroyed()) {
     e.preventDefault(); flushed = true;
@@ -624,4 +674,5 @@ app.on('before-quit', (e) => {
 app.on('window-all-closed', () => { if (quitting) app.quit(); });
 app.whenReady().then(() => {
   loadPrefs(); initVault(); registerProtocol(); setupSession(); setupIpc(); createWindow(); createTray();
+  screen.on('display-removed',reconcileDisplays);screen.on('display-metrics-changed',reconcileDisplays);
 });

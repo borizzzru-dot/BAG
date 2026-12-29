@@ -1,3 +1,4 @@
+import { uiDocument,uiDocuments,onUiDocumentClose,observeOwnerIntersection } from './detached-chat.js';
 import { h, clear, fmtSize } from './util.js';
 import { ctx, toast } from './ctx.js';
 import { inspectMediaBlob, declaredMediaKind, localGallery, safeMediaName, MEDIA_LIMIT } from '../core/media-policy.js';
@@ -20,26 +21,26 @@ export function closeActiveMedia(reason='navigate') {
 }
 export function suspendDesktopMedia(){
   stopInlinePreview();
-  document.querySelectorAll('.bag-media-viewer video,.bag-media-stage video').forEach(v=>v.pause());
+  uiDocuments().flatMap(doc=>[...doc.querySelectorAll('.bag-media-viewer video,.bag-media-stage video')]).forEach(v=>v.pause());
   if(active?.kind==='camera')active.close('hidden');
 }
 export function yieldDesktopMedia() {
   stopInlinePreview();
-  document.querySelectorAll('.bag-media-viewer video,.bag-media-stage video').forEach(v=>{v.muted=true;v.pause();});
-  if(active?.kind==='camera'||(active?.kind==='viewer'&&ctx.calls?.busy&&!ctx.callChat)) active.close('call');
+  uiDocuments().flatMap(doc=>[...doc.querySelectorAll('.bag-media-viewer video,.bag-media-stage video')]).forEach(v=>{v.muted=true;v.pause();});
+  if(active?.kind==='camera'||(active?.kind==='viewer'&&ctx.calls?.busy&&!ctx.callChat&&active.overlay.ownerDocument===document)) active.close('call');
 }
 export function openMediaOverlay(kind, title, body, {canClose=()=>true,onClose=()=>{},onKey=()=>{},className=''}={}) {
   if(active&&!active.close('replace')) return null;
-  const before=document.activeElement;
+  const doc=uiDocument(),before=doc.activeElement;
   const panel=h('section',{class:'bag-media-panel '+className,role:'dialog','aria-modal':'true','aria-label':title,tabIndex:-1},body);
   const overlay=h('div',{class:'bag-media-overlay bag-media-'+kind},panel);
-  let closed=false;
+  let closed=false,off=()=>{};
   const close=(reason='close')=>{
     if(closed) return true;
-    if(!canClose(reason)) return false;
-    closed=true;
-    document.removeEventListener('keydown',key,true);
-    if(document.fullscreenElement===overlay) document.exitFullscreen().catch(()=>{});
+    if(reason!=='window-close'&&!canClose(reason)) return false;
+    closed=true;off();
+    doc.removeEventListener('keydown',key,true);
+    if(doc.fullscreenElement===overlay) doc.exitFullscreen().catch(()=>{});
     try{onClose(reason);}finally{overlay.remove();if(active?.overlay===overlay) active=null;if(before?.isConnected)before.focus();}
     return true;
   };
@@ -48,7 +49,7 @@ export function openMediaOverlay(kind, title, body, {canClose=()=>true,onClose=(
     if(e.key==='Tab'){
       const focusable=[...panel.querySelectorAll('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex="0"]')].filter(el=>el.getClientRects().length);
       if(!focusable.length){e.preventDefault();panel.focus();return;}
-      const i=focusable.indexOf(document.activeElement);
+      const i=focusable.indexOf(doc.activeElement);
       if(e.shiftKey&&i<=0){e.preventDefault();focusable.at(-1).focus();}
       else if(!e.shiftKey&&(i<0||i===focusable.length-1)){e.preventDefault();focusable[0].focus();}
       return;
@@ -56,8 +57,8 @@ export function openMediaOverlay(kind, title, body, {canClose=()=>true,onClose=(
     onKey(e);
   };
   overlay.addEventListener('mousedown',e=>{if(e.target===overlay)close('outside');});
-  document.body.append(overlay);
-  document.addEventListener('keydown',key,true);
+  off=onUiDocumentClose(doc,()=>close('window-close'));doc.body.append(overlay);
+  doc.addEventListener('keydown',key,true);
   panel.focus();
   active={kind,overlay,panel,close};
   return active;
@@ -198,7 +199,7 @@ export function openMediaViewer(peer,selectedId) {
     }
   }
   function toggleFullscreen(){
-    if(document.fullscreenElement===overlay.overlay)document.exitFullscreen().catch(()=>{});
+    const doc=overlay.overlay.ownerDocument;if(doc.fullscreenElement===overlay.overlay)doc.exitFullscreen().catch(()=>{});
     else overlay.overlay.requestFullscreen?.().catch(()=>toast('Полноэкранный режим недоступен'));
   }
   function toggleChrome(){content.classList.toggle('bag-view-chrome-hidden');}
@@ -227,7 +228,7 @@ export function openMediaViewer(peer,selectedId) {
     const up=e=>{if(!drag)return;let dx=e.clientX-drag.x;const moved=drag.moved;drag=null;if(zoom===1&&Math.abs(dx)>70)navigate(dx<0?1:-1);else if(!moved)toggleChrome();};
     stage.addEventListener('wheel',wheel,{passive:false});pic.addEventListener('pointerdown',down);pic.addEventListener('pointermove',move);pic.addEventListener('pointerup',up);
     pic.addEventListener('pointercancel',()=>{drag=null;});
-    const resize=new ResizeObserver(applyTransform);resize.observe(stage);
+    const resize=new stage.ownerDocument.defaultView.ResizeObserver(applyTransform);resize.observe(stage);
     cleanPage=()=>{resize.disconnect();stage.removeEventListener('wheel',wheel);pic=null;};
   }
   function updateVideo(){
@@ -298,7 +299,7 @@ export function renderMediaBubble(peer,m) {
   const a=m.att, kind=declaredMediaKind(a);
   const sticker=/^bag-sticker_/.test(a.name||''), emoji=/^bag-emoji_/.test(a.name||'');
   const box=h('div',{class:'bag-media-bubble'+(a.kind==='vnote'?' round':'')+(sticker?' sticker':emoji?' emoji':''),dataset:{mediaBound:'1'}});
-  let url=null, v=null, timer=null, observer=null, disposed=false;
+  let url=null, v=null, timer=null, offIntersection=()=>{}, disposed=false;
   const thumb=h('button',{class:'bag-media-thumb',type:'button',title:kind==='video'?'Открыть видео':'Открыть фото',
     'aria-label':(sticker?'Стикер: ':emoji?'Авторский эмодзи: ':kind==='video'?'Открыть видео: ':'Открыть фото: ')+(a.name||''),onclick:()=>openMediaViewer(peer,m.id)});
   const meta=h('span',{class:'bag-media-meta'},kind==='video'?'▶ Видео':'Фото');
@@ -329,8 +330,8 @@ export function renderMediaBubble(peer,m) {
         // Load a frame without running sound. Mouse hover preview is limited
         // to 8 seconds and 12 MiB; never start on background or during calls.
         thumb.addEventListener('mouseenter',()=>{
-          if(disposed||!v||ctx.calls?.busy||document.hidden||blob.size>12*1024*1024||!Number.isFinite(v.duration)||v.duration>120)return;
-          const rect=thumb.getBoundingClientRect(), visible=Math.max(0,Math.min(rect.bottom,innerHeight)-Math.max(0,rect.top));
+          if(disposed||!v||ctx.calls?.busy||thumb.ownerDocument.hidden||blob.size>12*1024*1024||!Number.isFinite(v.duration)||v.duration>120)return;
+          const rect=thumb.getBoundingClientRect(), visible=Math.max(0,Math.min(rect.bottom,thumb.ownerDocument.defaultView?.innerHeight||0)-Math.max(0,rect.top));
           if(visible<rect.height*.75)return;
           stopInlinePreview();v.muted=true;hoverPreview=v;v.play().catch(()=>{});clearTimeout(timer);timer=setTimeout(()=>{if(hoverPreview===v)stopInlinePreview();},8000);
         });
@@ -338,14 +339,9 @@ export function renderMediaBubble(peer,m) {
       }
     }catch{if(!disposed)meta.textContent='Файл недоступен';}
   }
-  if('IntersectionObserver' in window){
-    observer=new IntersectionObserver(entries=>{
-      for(const e of entries)if(e.isIntersecting){load();}else if(v&&hoverPreview===v)stopInlinePreview();
-    },{root:null,threshold:[0,.75]});
-    observer.observe(box);
-  }else load();
+  offIntersection=observeOwnerIntersection(box,entries=>{for(const e of entries)if(e.isIntersecting)load();else if(v&&hoverPreview===v)stopInlinePreview();},{root:null,threshold:[0,.75]},load);
   registerMediaCleanup(box,()=>{
-    disposed=true;observer?.disconnect();clearTimeout(timer);
+    disposed=true;offIntersection();clearTimeout(timer);
     if(v){if(hoverPreview===v)stopInlinePreview();stopVideo(v);}
     if(url)URL.revokeObjectURL(url);url=null;
   });
@@ -380,15 +376,14 @@ export function bindAudioAttachment(audio,peer,m){
     if(url)URL.revokeObjectURL(url);url=null;
   };
   registerMediaCleanup(audio,cleanup);
-  let observer=null,started=false;
-  const load=()=>{if(started||disposed)return;started=true;observer?.disconnect();
+  let offIntersection=()=>{},started=false;
+  const load=()=>{if(started||disposed)return;started=true;offIntersection();
     readLocalAttachment(peer,m.id).then(blob=>{
       if(disposed||!blob)return;
       url=URL.createObjectURL(blob);audio.src=url;
     }).catch(()=>{});
   };
-  if('IntersectionObserver' in window){observer=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting))load();});observer.observe(audio);}
-  else load();
-  registerMediaCleanup(audio,()=>{observer?.disconnect();cleanup();});
+  offIntersection=observeOwnerIntersection(audio,es=>{if(es.some(e=>e.isIntersecting))load();},undefined,load);
+  registerMediaCleanup(audio,()=>{offIntersection();cleanup();});
   return audio;
 }
