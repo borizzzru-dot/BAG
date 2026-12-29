@@ -398,6 +398,15 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
     }
 
+    /** Ordinary FCM wake hints must not reopen a second TLS transport while
+     * outbound frames are still queued. Server durable retry remains available. */
+    internal fun reconnectFromWake(callWake: Boolean): Boolean {
+        if (signaling.state.value != ConnState.ONLINE ||
+            !app.bag.messenger.push.canRestartWhileDraining(callWake, signaling.hasQueuedFrames)) return false
+        reconnect()
+        return true
+    }
+
     fun reconnect() {
         val s = _state.value
         val p = s.profile ?: return
