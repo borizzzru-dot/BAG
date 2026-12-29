@@ -1,5 +1,9 @@
 import './stt.js';
 import './diag.js';
+import { mediaPicker } from './media-picker.js';
+import { klipySession, klipyCard, disposeKlipySession } from './klipy-ui.js';
+import { parseReference } from '../core/klipy.js';
+import { emojiClusterCount, animateEmojiMessage } from '../core/local-art.js';
 import { BagClient, register, linkJoin, qrLogin, emptyState, normalizeServerUrl, FILE_LIMIT, isGroupId } from '../core/client.js';
 import { CallManager } from '../core/call.js';
 import { isValidCode, normalizeCode } from '../core/crypto.js';
@@ -174,7 +178,7 @@ function startMain(st) {
 
 async function forget(notice) { try { ctx.client.stop(); } catch {} ctx.calls?.hangUp?.(); await wipe(native); ctx.client = null; sessionStorage.setItem('bag.notice', notice || ''); location.reload(); }
 async function logout() {
-  const c = ctx.client; const me = c.devices.find((d) => d.current);
+  const c = ctx.client; disposeKlipySession(c); const me = c.devices.find((d) => d.current);
   if (me && c.conn === 'online') { c.revokeDevice(me.id); await new Promise((r) => setTimeout(r, 500)); } // убираем это устройство из списка аккаунта
   c.stop(); ctx.calls?.hangUp?.();
   await wipe(native); location.reload();
@@ -199,6 +203,7 @@ function lastOf(peer) { const l = ctx.client.state.messages[peer]; return l?.[l.
 function preview(m) {
   if (!m) return '';
   const a = m.att, pre = m.fromMe ? 'Вы: ' : (m.from ? ctx.client.nameOf(m.from) + ': ' : '');
+  if(parseReference(m.text))return pre+'GIF';
   if (a) { const t = { photo: '🖼 Фото', file: '📎 ' + (a.name || 'Файл'), music: '🎵 ' + (a.name || 'Музыка'), voice: '🎤 Голосовое', vnote: '⏺ Видеосообщение', contact: '👤 Контакт', poll: '📊 Опрос', event: '📅 Событие' }[a.kind] || 'Вложение'; return pre + (m.text ? m.text : t); }
   return pre + m.text.replace(/\s+/g, ' ');
 }
@@ -304,6 +309,7 @@ function openChat(peer, jumpId) {
 }
 function renderChatPane() {
   const peer = ctx.openChat, c = ctx.client, el = ui.chat;
+  chatUi?.closeMediaPicker?.();
   clear(el); chatUi = null; renderedFor = null;
   if (!peer) { el.append(h('div', { class: 'empty' }, h('div', null, h('img', { src: '../assets/logo.png', style: { width: '96px', opacity: '.8', borderRadius: '24px' } }), h('p', null, 'Выберите чат слева или найдите человека по ID')))); return; }
   const hdr = h('div', { class: 'chat-h' });
@@ -321,7 +327,8 @@ function renderChatPane() {
   const scount = h('span', { class: 'hint', style: { minWidth: '70px', textAlign: 'center' } });
   const sbar = h('div', { class: 'sbar', style: { display: 'none' } }, sinp, ssel, scount,
     h('button', { class: 'ibtn', title: 'Раньше (Enter)', onclick: () => stepHit(-1) }, ico('up')), h('button', { class: 'ibtn', title: 'Позже (Shift+Enter)', onclick: () => stepHit(1) }, ico('down')), h('button', { class: 'ibtn', title: 'Закрыть (Esc)', onclick: () => toggleSearch(false) }, ico('x')));
-  const comp = h('div', { class: 'composer' }, clipB, ta, laterB, micB, sendB);
+  const emojiB = h('button', { class: 'ibtn', title: 'Эмодзи, GIF и стикеры', 'aria-label': 'Эмодзи, GIF и стикеры', onclick: () => toggleMediaPicker() }, '☺');
+  const comp = h('div', { class: 'composer' }, emojiB, clipB, ta, laterB, micB, sendB);
   sendB.addEventListener('contextmenu', (e) => { e.preventDefault(); sendLater(e); });
   const autosize = () => { ta.style.height = '40px'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
   // черновик: сохраняется при наборе, подставляется при открытии чата
@@ -342,6 +349,21 @@ function renderChatPane() {
   if (window.ResizeObserver) { const fit = () => { el.style.setProperty('--top', topStack.offsetHeight + 12 + 'px'); el.style.setProperty('--bot', botStack.offsetHeight + 12 + 'px'); if (chatUi?.stick) msgs.scrollTop = msgs.scrollHeight; }; new ResizeObserver(fit).observe(topStack); new ResizeObserver(fit).observe(botStack); fit(); }
   function drawReply() { clear(replyBar); if (editing) { replyBar.style.display = 'flex'; replyBar.append(h('div', { class: 'rb-t' }, ico('edit'), h('span', null, 'Редактирование')), h('button', { class: 'ibtn', title: 'Отменить редактирование (Esc)', onclick: () => { editing = null; ta.value = ''; autosize(); drawReply(); } }, ico('x'))); ta.focus(); return; } if (!reply) { replyBar.style.display = 'none'; return; } replyBar.style.display = 'flex'; replyBar.append(h('div', null, 'Ответ: ' + reply), h('button', { class: 'ibtn', title: 'Отменить ответ (Esc)', onclick: () => { reply = null; drawReply(); } }, ico('x'))); ta.focus(); }
   chatUi.drawReply = drawReply;
+  let picker = null;
+  function closeMediaPicker(){if(picker){picker.dispose();picker.element.remove();picker=null}emojiB.setAttribute('aria-expanded','false')}
+  chatUi.closeMediaPicker=closeMediaPicker;
+  function toggleMediaPicker(){
+    if(picker){closeMediaPicker();return}
+    if(editing){toast('Завершите редактирование сообщения');return}
+    picker=mediaPicker({client:c,native,confirmBox,toast,onClose:closeMediaPicker,
+      onEmoji:e=>{const {selectionStart:from,selectionEnd:to}=ta;ta.setRangeText(e,from,to,'end');ta.dispatchEvent(new Event('input'));ta.focus()},
+      onMedia:async art=>{if(chatUi?.peer!==peer||editing){toast('Завершите редактирование сообщения');return false}
+        const ok=await c.sendAttachment(peer,art,{reply});if(ok!==false&&chatUi?.peer===peer){reply=null;drawReply();chatUi.stick=true}return ok},
+      onKlipy:ref=>{if(chatUi?.peer!==peer||editing)return;c.sendMessage(peer,ref,{reply});reply=null;drawReply();chatUi.stick=true}});
+    botStack.append(picker.element);emojiB.setAttribute('aria-expanded','true');
+  }
+  botStack.addEventListener('keydown',e=>{if(e.key==='Escape'&&picker&&!e.defaultPrevented){e.stopPropagation();e.preventDefault();if(!picker.back())closeMediaPicker()}});
+
   function sendLater(e) {
     const t = ta.value.trim(); if (!t || editing) { toast('Сначала напишите сообщение'); return; }
     const r = (e.currentTarget || sendB).getBoundingClientRect();
@@ -352,8 +374,8 @@ function renderChatPane() {
   async function send() {
     if (rec) { stopRec(true); return; }
     const t = ta.value.trim(); if (!t) return;
-    if (editing) { const e = editing; editing = null; c.editMessage(peer, e, t); ta.value = ''; autosize(); drawReply(); return; }
-    c.sendMessage(peer, t, { reply }); if (c.state.chats[peer]) delete c.state.chats[peer].draft; ta.value = ''; autosize(); reply = null; drawReply(); chatUi.stick = true;
+    if (editing) { const e = editing; editing = null; c.editMessage(peer, e, t); ta.value = ''; autosize(); drawReply(); closeMediaPicker(); return; }
+    c.sendMessage(peer, t, { reply }); if (c.state.chats[peer]) delete c.state.chats[peer].draft; ta.value = ''; autosize(); reply = null; drawReply(); chatUi.stick = true; closeMediaPicker();
   }
   setTimeout(() => ta.focus(), 30);
   updateHeader(); renderMessages();
@@ -366,7 +388,7 @@ function updateHeader() {
     clear(chatUi.pinBar);
     chatUi.pinBar.style.display = pmsg ? 'flex' : 'none';
     if (pmsg) chatUi.pinBar.append(
-      h('div', { class: 'grow', onclick: () => { const e = chatUi.els.get(pmsg.id)?.el; if (e) e.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, h('b', null, '📌 Закреплённое сообщение'), h('div', { class: 'ptxt' }, (pmsg.text || preview(pmsg)).slice(0, 120))),
+      h('div', { class: 'grow', onclick: () => { const e = chatUi.els.get(pmsg.id)?.el; if (e) e.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, h('b', null, '📌 Закреплённое сообщение'), h('div', { class: 'ptxt' }, (parseReference(pmsg.text)?'GIF':pmsg.text || preview(pmsg)).slice(0, 120))),
       h('button', { class: 'ibtn', title: 'Открепить', onclick: () => c.pinMessage(peer, pmsg.id, false) }, ico('x')));
   }
   const group = isGroupId(peer);
@@ -380,7 +402,7 @@ function updateHeader() {
 }
 
 // --- сообщения ---
-const sigOf = (m) => [m.status, m.text, m.edited ? 1 : 0, JSON.stringify(m.reacts || ''), m.att?.extra, m.att?.has, m.att?.data ? 1 : 0, m.reply, m.from, chatUi?.q].join('|');
+const sigOf = (m) => [m.status, m.text, m.edited ? 1 : 0, JSON.stringify(m.reacts || ''), m.att?.extra, m.att?.has, m.att?.data ? 1 : 0, m.reply, m.from, chatUi?.q, parseReference(m.text)?!!ctx.client.state.settings.klipyAllowed:''].join('|');
 function renderMessages() {
   if (!chatUi) return;
   const peer = chatUi.peer, list = ctx.client.state.messages[peer] || [];
@@ -406,15 +428,19 @@ function renderMessages() {
 }
 const STATUS = { sending: '⏳', sent: '✓', delivered: '✓✓', failed: '❗' };
 function msgEl(m, peer) {
-  const c = ctx.client, a = m.att; const body = [];
+  const c = ctx.client, a = m.att, gifRef = parseReference(m.text); const body = [];
   if (!m.fromMe && m.from) body.push(h('div', { class: 'who', style: { color: avatarColor(m.from) } }, c.nameOf(m.from) + (c.state.chats[chatUi.peer]?.tags?.[m.from] ? ' · ' + c.state.chats[chatUi.peer].tags[m.from] : '')));
   if (m.reply) body.push(h('div', { class: 'quote' }, m.reply));
   if (a) body.push(attEl(m));
-  if (m.text) body.push(h('div', { class: 'txt' }, hlNodes(linkify(m.text, openUrl), chatUi?.q)));
+  if(gifRef)body.push(klipyCard(gifRef,klipySession(c,native,confirmBox,toast)));
+  else if (m.text) {
+    const motion=emojiClusterCount(m.text);
+    body.push(h('div', { class: 'txt'+(motion?' bag-live-emoji'+(animateEmojiMessage(peer+':'+m.id)?' bag-emoji-motion':''):'') }, hlNodes(linkify(m.text, openUrl), chatUi?.q)));
+  }
   const rx = Object.values(m.reacts || {});
   if (rx.length) { const cnt = {}; rx.forEach((e) => { cnt[e] = (cnt[e] || 0) + 1; }); body.push(h('div', { class: 'reacts' }, Object.entries(cnt).map(([e, n]) => h('span', { class: 'rx' + (m.reacts[ctx.client.me] === e ? ' mine' : ''), onclick: () => ctx.client.react(peer, m.id, e) }, n > 1 ? e + ' ' + n : e)))); }
   const st = m.fromMe ? h('span', { class: 'st ' + m.status, title: m.status === 'failed' ? 'Не отправлено — нажмите, чтобы повторить' : '', onclick: m.status === 'failed' ? () => retry(peer, m) : null }, STATUS[m.status] || '') : null;
-  const canEdit = m.fromMe && m.text && !a && m.status !== 'failed' && m.status !== 'sending';
+  const canEdit = m.fromMe && m.text && !a && !gifRef && m.status !== 'failed' && m.status !== 'sending';
   const el = h('div', { class: 'msg' + (m.fromMe ? ' me' : '') + (canEdit ? ' editable' : ''), title: canEdit ? 'Нажмите, чтобы изменить' : '', onclick: (e) => {
     // нажатие на своё текстовое сообщение — правка (ссылки и выделение текста не трогаем)
     if (!canEdit || e.target.closest('a') || String(getSelection()).length) return;
@@ -423,12 +449,13 @@ function msgEl(m, peer) {
     m.status !== 'failed' && m.status !== 'sending' && ['👍 ❤️ 😂 😮 😢 🙏', (e) => c.react(peer, m.id, e), 'rxrow'],
     m.status !== 'failed' && m.status !== 'sending' && [c.state.chats[peer]?.pinMsg === m.id ? 'Открепить' : 'Закрепить', () => c.pinMessage(peer, m.id, c.state.chats[peer]?.pinMsg !== m.id)],
     m.status !== 'failed' && m.status !== 'sending' && ['Переслать…', () => forwardMenu(e, m)],
-    ['Ответить', () => { reply = (m.text || preview(m)).slice(0, 120); chatUi.drawReply(); }],
-    m.status !== 'failed' && m.status !== 'sending' && ['Напомнить…', () => menu(e, whenItems('Напомнить о сообщении', remindOpts(), (when) => { addReminder(peer, m.id, m.text || preview(m), when); updateHeader(); }))],
-    m.text && ['Копировать', () => navigator.clipboard.writeText(m.text)],
+    ['Ответить', () => { reply = (gifRef?'GIF':m.text || preview(m)).slice(0, 120); chatUi.drawReply(); }],
+    m.status !== 'failed' && m.status !== 'sending' && ['Напомнить…', () => menu(e, whenItems('Напомнить о сообщении', remindOpts(), (when) => { addReminder(peer, m.id, gifRef?'GIF':m.text || preview(m), when); updateHeader(); }))],
+    gifRef && ['Пожаловаться на GIF', () => klipySession(c,native,confirmBox,toast).report(gifRef)],
+    m.text && !gifRef && ['Копировать', () => navigator.clipboard.writeText(m.text)],
     a && ['photo', 'file', 'music', 'voice', 'vnote'].includes(a.kind) && ['Сохранить как…', () => saveAtt(m)],
     m.fromMe && m.status === 'failed' && ['Повторить отправку', () => retry(peer, m)],
-    m.fromMe && m.text && !a && m.status !== 'failed' && m.status !== 'sending' && ['Изменить', () => { editing = m.id; reply = null; chatUi.ta.value = m.text; chatUi.drawReply(); }],
+    canEdit && ['Изменить', () => { editing = m.id; reply = null; chatUi.ta.value = m.text; chatUi.drawReply(); }],
     ['Удалить у меня', () => c.deleteMessage(peer, m.id), 'dng'],
     m.fromMe && m.status !== 'failed' && m.status !== 'sending' && ['Удалить у всех', () => c.deleteForEveryone(peer, m.id), 'dng']]); } }, body, h('div', { class: 'foot' }, m.edited && h('span', null, 'изм.'), fmtClock(m.time), st));
   return el;
@@ -442,6 +469,9 @@ function forwardMenu(e, m) {
     if (att) delete att.has;
     if (att?.kind === 'event') { try { const o = JSON.parse(att.extra); o.rsvp = {}; att.extra = JSON.stringify(o); } catch {} }
     if (att?.kind === 'poll') { try { const o = JSON.parse(att.extra); o.votes = {}; att.extra = JSON.stringify(o); } catch {} }
+    const gifRef=parseReference(m.text);
+    if(gifRef){const kl=klipySession(c,native,confirmBox,toast);if(!kl.allowed&&!await kl.ask())return;
+      const shared=await kl.request({op:'share',slug:gifRef.slug,q:''});if(!shared?.ok||!shared.data){toast('Не удалось переслать GIF');return}}
     c.sendMessage(id, m.text, { reply: '↪ Переслано', att });
     toast('Переслано');
   }]));

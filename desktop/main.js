@@ -37,7 +37,7 @@ function initVault() {
 
 // ---------- окно ----------
 const SRC = path.join(__dirname, 'src');
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.gif': 'image/gif', '.txt': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
 
 const sttFile = () => path.join(app.getPath('userData'), 'stt', 'vosk-ru-0.22.tar.gz');
 
@@ -135,6 +135,27 @@ function setupSession() {
 
 // ---------- IPC ----------
 function setupIpc() {
+  // Tightly scoped client-direct provider service. No renderer HTTP proxy,
+  // persisted provider key, media cache or relaxation of the existing CSP.
+  let klipyService,klipyOwnerId=null;
+  const klipyOwner=e=>win&&!win.isDestroyed()&&e.sender===win.webContents&&
+    e.senderFrame?.routingId===win.webContents.mainFrame.routingId&&e.senderFrame?.processId===win.webContents.mainFrame.processId&&e.senderFrame?.url==='app://bag/ui/index.html';
+  const klipy=()=>klipyService ||= import('./src/core/klipy.js').then(({createKlipyService})=>{
+    // The synthetic transport exists only in the source test directory,
+    // excluded from installers by electron-builder's files allowlist.
+    const fetcher=!app.isPackaged&&process.argv.includes('--bag-klipy-test-fixture')?require('./test/klipy-fixture.cjs').fetcher:(url,opts)=>net.fetch(url,opts);
+    return createKlipyService(fetcher);
+  });
+  ipcMain.handle('klipy:consent',async(e,v)=>{if(!klipyOwner(e))return false;klipyOwnerId=e.sender.id;(await klipy()).setConsent(v===true);return true});
+  ipcMain.handle('klipy:key',async(e,v)=>klipyOwner(e)?(await klipy()).setKey(v):false);
+  ipcMain.handle('klipy:clear-key',async(e)=>{if(klipyOwner(e))(await klipy()).clearKey()});
+  ipcMain.handle('klipy:request',async(e,o)=>klipyOwner(e)?(await klipy()).request(o):{ok:false});
+  ipcMain.on('klipy:cancel',async(e,id)=>{if(klipyOwner(e))(await klipy()).cancel(id)});
+  app.on('web-contents-created',(_e,wc)=>{
+    const id=wc.id;const reset=()=>{if(id===klipyOwnerId){klipyOwnerId=null;klipyService?.then(s=>s.setConsent(false))}};
+    wc.on('render-process-gone',reset);wc.on('did-start-navigation',(_event,details)=>{if(typeof details==='object'?details.isMainFrame:true)reset()});
+    wc.on('destroyed',reset);
+  });
   ipcMain.handle('secret:get', () => { const r = vault.get(); mainLog('чтение секрета: ' + (r.value ? 'прочитан (' + r.source + ')' : 'нет данных')); return r.value; });
   ipcMain.handle('secret:set', (_e, o) => vault.set(o));
   ipcMain.handle('secret:clear', () => { mainLog('секрет удалён (выход из аккаунта)'); return vault.clear(); });

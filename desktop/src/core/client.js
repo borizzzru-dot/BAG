@@ -726,6 +726,14 @@ export class BagClient extends Emitter {
       if (!this.send(msg)) { clearTimeout(t); this.#asks.delete(w); res(null); }
     });
   }
+  /** Anonymous GIF provider key authorized by the authenticated BAG server.
+   * Never store it in desktop state or include it in a message. */
+  async managedKlipyKey() {
+    if(this.conn!=='online')return null;
+    const token=this.state.profile?.token,rid=crypto.randomUUID();
+    const r=await this.#ask({type:'klipy-key-get',rid},m=>m.type==='klipy-key-result'&&m.rid===rid);
+    return this.conn==='online'&&this.state.profile?.token===token&&typeof r?.key==='string'&&/^[A-Za-z0-9_-]{8,200}$/.test(r.key)?r.key:null;
+  }
   /** Какое устройство показывает этот QR-код входа: { found, device, ip, ttl } (null — нет ответа сервера). */
   async qrPeek(code) {
     const lk = await C.linkKeys(code);
