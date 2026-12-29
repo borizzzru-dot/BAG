@@ -215,15 +215,29 @@ def assert_chat_return_clean(baseline, composer, close, tag, ime_was_open=False)
     assert mean<=5 and bad<=.035, f"Stale composer pixels after Back ({tag}): mean={mean:.1f}, changed={bad:.3f}"
     capture(tag+"-back-settled")
 
-def scroll_find(label, forward=True):
+def scroll_find(label, forward=True, *, gutter=False, max_swipes=5):
     _,w,h,_=raw_frame()
-    for _ in range(5):
+    # Glass settings include full-width horizontal sliders and a HEX editor.
+    # Swipe in their outer gutter, rather than dragging a control inadvertently.
+    x=max(8,w//20) if gutter else w//2
+    low,high=h*3//4,h//3
+    for step in range(max_swipes+1):
         try:
             return find(label, timeout=3)
         except AssertionError:
-            y1,y2=(h*3//4,h//3) if forward else (h//3,h*3//4)
-            shell("input","swipe",str(w//2),str(y1),str(w//2),str(y2),"350")
+            if step==max_swipes:
+                break
+            y1,y2=(low,high) if forward else (high,low)
+            shell("input","swipe",str(x),str(y1),str(x),str(y2),"500" if gutter else "350")
+    try:
+        visible = [n.get("text") or n.get("content-desc") for n in nodes()]
+    except (subprocess.CalledProcessError, ET.ParseError):
+        visible=[]
+    print(f"Unable to scroll to {label}; last viewport labels: {visible[:70]}",flush=True)
     raise AssertionError(f"Unable to scroll to {label}")
+
+def texture_scroll_find(label):
+    return scroll_find(label, gutter=True, max_swipes=12)
 
 def assert_sheet_positions():
     _,w,h,_=raw_frame()
@@ -878,11 +892,11 @@ def main():
             assert sum(d>12 for d in mode_deltas)>=4, f"Glass modes visually indistinguishable: {mode_deltas}"
             tap("Реалистичный")
             find("Реалистичный")
-            scroll_find("Цвет стекла")
+            texture_scroll_find("Цвет стекла")
             tap("Мята")
             # State is encrypted at rest; verify persisted settings through the
             # actual user interface across process restarts, not plaintext files.
-            scroll_find("#30BDA7")
+            texture_scroll_find("#30BDA7")
             capture("glass-custom-color")
             def scale_controls():
                 # Require the size label, its percentage, and the entire slider
@@ -904,9 +918,9 @@ def main():
                                     values.append(value)
                         if len(values)==1 and sb[3] < h-40 and sb[3]-sb[1]>=20:
                             return values[0],slider
-                    shell("input","swipe",str(w//2),str(h*3//4),str(w//2),str(h//2),"350")
+                    shell("input","swipe",str(max(8,w//20)),str(h*3//4),str(max(8,w//20)),str(h//2),"450")
                 raise AssertionError("Glass size label, value or slider missing")
-            scroll_find("Размер окошек")
+            texture_scroll_find("Размер окошек")
             initial_size, slider = scale_controls()
             assert initial_size=="100%", "Unexpected default glass size"
             x1,y1,x2,y2=map(int,re.findall(r"\d+",slider.attrib["bounds"]))
@@ -921,10 +935,10 @@ def main():
             shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
             tap("Настройки")
             tap("Визуальная текстура")
-            scroll_find("#30BDA7")
-            scroll_find("Размер окошек")
+            texture_scroll_find("#30BDA7")
+            texture_scroll_find("Размер окошек")
             assert scale_controls()[0]==size, "Glass panel size did not survive restart"
-            scroll_find("Сбросить настройки стекла")
+            texture_scroll_find("Сбросить настройки стекла")
             tap("Сбросить настройки стекла")
             back()
             time.sleep(1.5)
@@ -932,9 +946,9 @@ def main():
             shell("am","start","-W","-n",f"{PACKAGE}/.MainActivity")
             tap("Настройки")
             tap("Визуальная текстура")
-            scroll_find("HEX-цвет")
+            texture_scroll_find("HEX-цвет")
             assert not any("#30BDA7" in n.get("text","") for n in nodes()), "Glass tint did not reset"
-            scroll_find("Размер окошек")
+            texture_scroll_find("Размер окошек")
             assert scale_controls()[0]=="100%", "Glass size did not reset"
             capture("glass-custom-reset")
             back()

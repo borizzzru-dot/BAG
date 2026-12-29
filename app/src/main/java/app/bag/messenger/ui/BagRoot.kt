@@ -95,7 +95,7 @@ import app.bag.messenger.call.shouldMirrorPreview
 import app.bag.messenger.ui.theme.LocalGlass
 import app.bag.messenger.ui.theme.glassPanel
 import app.bag.messenger.ui.theme.glassShape
-import app.bag.messenger.ui.theme.glassWindowHeight
+import app.bag.messenger.ui.theme.mainNavigationChromeHeight
 import app.bag.messenger.ui.theme.glassSpacing
 import app.bag.messenger.ui.call.CallScreen
 import app.bag.messenger.ui.call.GroupCallScreen
@@ -105,7 +105,7 @@ import app.bag.messenger.ui.chat.ContactProfileScreen
 import app.bag.messenger.ui.chats.ArchiveScreen
 import app.bag.messenger.ui.chats.ChatListScreen
 import app.bag.messenger.ui.common.LocalActions
-import app.bag.messenger.ui.common.MAIN_TOP_BAR_HEIGHT_DP
+import app.bag.messenger.ui.common.MAIN_CHROME_PADDING_DP
 import app.bag.messenger.ui.common.mainNavigationItemHeight
 import app.bag.messenger.ui.common.mainNavigationWidth
 import app.bag.messenger.ui.common.LocalCalls
@@ -340,15 +340,18 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
     val glassEnv = LocalGlass.current
     val glass = glassEnv != null
     val shape = glassShape(RoundedCornerShape(30.dp))
-    val topHeight = glassWindowHeight(MAIN_TOP_BAR_HEIGHT_DP.dp)
-    val edgePadding = glassSpacing(3.dp)
+    val topHeight = mainNavigationChromeHeight()
+    val edgePadding = glassSpacing(MAIN_CHROME_PADDING_DP.dp)
     val gap = 2.dp
     val tabHeight = mainNavigationItemHeight(topHeight.value, edgePadding.value).dp
     BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
         val width = mainNavigationWidth(maxWidth.value, glass, edgePadding.value, gap.value).dp
         Surface(
             Modifier.width(width).testTag("bag-main-bottom-bar")
-                .semantics { testTagsAsResourceId = true }.glassPanel(shape, shapeAdjusted = true), shape = shape,
+                .semantics {
+                    testTagsAsResourceId = true
+                    contentDescription = "Основная навигация"
+                }.glassPanel(shape, shapeAdjusted = true), shape = shape,
             color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 0.dp, shadowElevation = if (glass) 0.dp else 4.dp,
         ) {

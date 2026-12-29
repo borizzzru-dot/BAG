@@ -46,12 +46,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import app.bag.messenger.data.GlassCustomization
 import app.bag.messenger.ui.common.MAIN_GLASS_TOP_INSET_DP
+import app.bag.messenger.ui.common.MAIN_CHROME_PADDING_DP
+import app.bag.messenger.ui.common.mainChromeHeight
 import app.bag.messenger.ui.common.MAIN_TOP_BAR_HEIGHT_DP
 import com.kyant.backdrop.Backdrop
 
@@ -101,6 +104,13 @@ internal fun customizedGlassShape(shape: Shape, corners: Int): Shape {
         bottomStart = ScaledGlassCorner(shape.bottomStart, factor),
     )
 }
+
+/** Actual compact main search/header capsule height, including minimum interactive icon height. */
+@Composable
+internal fun mainNavigationChromeHeight(): Dp = mainChromeHeight(
+    glassWindowHeight(MAIN_TOP_BAR_HEIGHT_DP.dp).value,
+    glassSpacing(MAIN_CHROME_PADDING_DP.dp).value,
+).dp
 
 /** For a surrounding Surface, use this same shape for Surface clipping and the glass renderer. */
 @Composable
@@ -267,7 +277,12 @@ fun GlassTopAppBar(
         val glass = LocalGlass.current != null
         val row: @Composable () -> Unit = {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = glassWindowHeight(48.dp)).padding(horizontal = 4.dp, vertical = glassSpacing(2.dp)),
+                Modifier.fillMaxWidth().heightIn(min = mainNavigationChromeHeight())
+                    .testTag("bag-main-top-bar").semantics {
+                        testTagsAsResourceId = true
+                        contentDescription = "Верхняя панель"
+                    }
+                    .padding(horizontal = 4.dp, vertical = glassSpacing(MAIN_CHROME_PADDING_DP.dp)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 navigationIcon()
@@ -278,7 +293,7 @@ fun GlassTopAppBar(
             }
         }
         if (glass) {
-            Box(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp)
+            Box(Modifier.statusBarsPadding().padding(horizontal = MAIN_GLASS_TOP_INSET_DP.dp, vertical = 4.dp)
                 .glassPanel(RoundedCornerShape(24.dp))) { row() }
         } else {
             Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding()) { row() }
@@ -286,18 +301,15 @@ fun GlassTopAppBar(
         return
     }
     if (LocalGlass.current == null) {
-        TopAppBar(title = title, navigationIcon = navigationIcon, actions = actions,
-            expandedHeight = MAIN_TOP_BAR_HEIGHT_DP.dp,
-            modifier = Modifier.testTag("bag-main-top-bar").semantics { testTagsAsResourceId = true })
+        TopAppBar(title = title, navigationIcon = navigationIcon, actions = actions)
         return
     }
-    Box(Modifier.statusBarsPadding().padding(horizontal = MAIN_GLASS_TOP_INSET_DP.dp, vertical = 4.dp)
-        .testTag("bag-main-top-bar").semantics { testTagsAsResourceId = true }
+    Box(Modifier.statusBarsPadding().padding(horizontal = 10.dp, vertical = 4.dp)
         .glassPanel(RoundedCornerShape(28.dp))) {
         TopAppBar(
             title = title, navigationIcon = navigationIcon, actions = actions,
             windowInsets = WindowInsets(0, 0, 0, 0),
-            expandedHeight = glassWindowHeight(MAIN_TOP_BAR_HEIGHT_DP.dp),
+            expandedHeight = glassWindowHeight(64.dp),
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent,
                 navigationIconContentColor = MaterialTheme.colorScheme.onSurface,

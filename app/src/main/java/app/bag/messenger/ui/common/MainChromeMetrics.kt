@@ -1,7 +1,8 @@
 package app.bag.messenger.ui.common
 
-internal const val MAIN_TOP_BAR_HEIGHT_DP = 64f
-internal const val MAIN_GLASS_TOP_INSET_DP = 10f
+internal const val MAIN_TOP_BAR_HEIGHT_DP = 52f
+internal const val MAIN_GLASS_TOP_INSET_DP = 12f
+internal const val MAIN_CHROME_PADDING_DP = 2f
 internal const val MAIN_NAV_WIDTH_FRACTION = .90f
 internal const val MAIN_NAV_TAB_COUNT = 4
 internal const val MIN_ACTION_TOUCH_DP = 48f
@@ -19,6 +20,10 @@ internal fun mainNavigationWidth(
         2f * innerPaddingDp.coerceAtLeast(0f) + (MAIN_NAV_TAB_COUNT - 1) * gapDp.coerceAtLeast(0f)
     return maxOf(upperWidth * MAIN_NAV_WIDTH_FRACTION, minimum).coerceAtMost(available)
 }
+
+/** Match the compact search capsule, preserving the actual 48dp icon/touch minimum. */
+internal fun mainChromeHeight(scaledHeightDp: Float, innerPaddingDp: Float): Float =
+    maxOf(scaledHeightDp, MIN_ACTION_TOUCH_DP + 2f * innerPaddingDp.coerceAtLeast(0f))
 
 /** The two bars use the same measured visual thickness; accessibility may increase it. */
 internal fun mainNavigationItemHeight(topHeightDp: Float, innerPaddingDp: Float): Float =
