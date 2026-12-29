@@ -561,13 +561,20 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
     val inlineEnvironmentAllowed = inlineVideoEnvironmentAllowed()
     // At most one settled, mostly visible local video. No decoder for an
     // offscreen item's prefetched composition, a modal, scroll or a call.
+    // The KLIPY grid now lives inside GardenMediaSheet (mediaPicker), not a
+    // separate picker. Its report dialog and the new staged-media editor also
+    // own the foreground, even when the original attachment sheet is closed.
+    val inlineModalOpen = openedAttachmentId != null || attach || mediaPicker ||
+        klipyReportRef != null || previewPreparing || previewBatch != null ||
+        contextMenu != null || selectionMode || recMode != null ||
+        activeCall != null || activeGroupCall != null || favList || savedPanel ||
+        dialog != null || menu || groupInfo || gcPick != null || confirm != null ||
+        forwarding != null || deleteSelection != null || remindMsg != null
     val inlineCandidate by remember(listState, rev, state.settings.inlineVideoAutoplay, inlineEnvironmentAllowed,
-        openedAttachmentId, attach, mediaPicker, klipyPicker, contextMenu, selectionMode, recMode, activeCall, activeGroupCall, favList, dialog, menu) {
+        inlineModalOpen) {
         androidx.compose.runtime.derivedStateOf {
             if (!state.settings.inlineVideoAutoplay || !inlineEnvironmentAllowed || listState.isScrollInProgress ||
-                openedAttachmentId != null || attach || mediaPicker || klipyPicker || contextMenu != null ||
-                selectionMode || recMode != null || activeCall != null || activeGroupCall != null ||
-                favList || dialog != null || menu) null
+                inlineModalOpen) null
             else {
                 val info = listState.layoutInfo
                 mostVisibleVideo(info.viewportStartOffset, info.viewportEndOffset,
