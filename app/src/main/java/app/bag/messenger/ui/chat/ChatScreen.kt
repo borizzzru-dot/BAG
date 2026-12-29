@@ -935,7 +935,7 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             onCancelScheduled = { repo.cancelScheduled(it) }, onCancelReminder = { repo.cancelReminder(it) }, onDismiss = { dialog = null },
         )
         "event" -> EventDialog(onDismiss = { dialog = null }, onCreate = { t, at, place -> repo.sendEvent(peerId, t, at, place); dialog = null })
-        "poll" -> PollDialog(onDismiss = { dialog = null }, onCreate = { q, o -> repo.sendPoll(peerId, q, o); dialog = null })
+        "poll" -> PollFullDialog(peerId,onDismiss = { dialog = null })
         "contact" -> ContactPickDialog(
             contacts = state.contacts.filter { it.id != peerId }.map { it.id to it.name },
             onDismiss = { dialog = null }, onPick = { repo.sendContact(peerId, it); dialog = null },
@@ -981,27 +981,6 @@ private fun NotifyDialog(current: String, onPick: (String) -> Unit, onDismiss: (
             }
         },
         confirmButton = { TextButton(onDismiss) { Text("Закрыть") } },
-    )
-}
-
-@Composable
-private fun PollDialog(onDismiss: () -> Unit, onCreate: (String, List<String>) -> Unit) {
-    var q by remember { mutableStateOf("") }
-    val opts = remember { mutableStateListOf("", "") }
-    val ok = q.isNotBlank() && opts.count { it.isNotBlank() } >= 2
-    AlertDialog(
-        onDismissRequest = onDismiss, title = { Text("Новый опрос") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(q, { q = it.take(120) }, label = { Text("Вопрос") }, modifier = Modifier.fillMaxWidth())
-                opts.forEachIndexed { i, v ->
-                    OutlinedTextField(v, { opts[i] = it.take(60) }, label = { Text("Вариант ${i + 1}") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
-                if (opts.size < 6) TextButton({ opts.add("") }) { Text("Добавить вариант") }
-            }
-        },
-        confirmButton = { TextButton({ onCreate(q.trim(), opts.filter { it.isNotBlank() }) }, enabled = ok) { Text("Отправить") } },
-        dismissButton = { TextButton(onDismiss) { Text("Отмена") } },
     )
 }
 
@@ -1133,28 +1112,7 @@ private fun AttachmentContent(m: Message, a: Attachment, inContacts: Boolean, on
                 }, contentPadding = PaddingValues(0.dp)) { Text("Напомнить за час") }
             }
         }
-        "poll" -> {
-            val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
-            val opts = o?.optJSONArray("opts")?.let { arr -> List(arr.length()) { arr.getString(it) } }.orEmpty()
-            val votes = o?.optJSONObject("votes")
-            val mine = votes?.optInt(repo.myId.orEmpty(), -1) ?: -1
-            val total = votes?.length() ?: 0
-            Column(Modifier.widthIn(min = 220.dp)) {
-                Text(o?.optString("q").orEmpty(), fontWeight = FontWeight.SemiBold)
-                opts.forEachIndexed { i, label ->
-                    val count = votes?.keys()?.asSequence()?.count { votes.optInt(it, -1) == i } ?: 0
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onVote(i) }.padding(vertical = 4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(mine == i, { onVote(i) }, Modifier.size(32.dp))
-                            Text(label, Modifier.weight(1f))
-                            Text("$count", style = MaterialTheme.typography.labelMedium)
-                        }
-                        LinearProgressIndicator(progress = { if (total == 0) 0f else count / total.toFloat() }, Modifier.fillMaxWidth().padding(start = 32.dp))
-                    }
-                }
-                Text("Голосов: $total", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-            }
-        }
+        "poll" -> PollContent(m,a,onLong=onLong)
     }
 }
 

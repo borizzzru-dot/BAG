@@ -948,6 +948,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         // действия принимаем только от участников группы
         if (gidB != null && (gidB in _state.value.departedGroups || _state.value.chats.find { it.id == gidB }?.members?.contains(from) != true)) return true
         if (body.optString("x") == "typing") { if (gidB != null) onGroupTyping(gidB, from); return true }
+        if (!body.has("x")) body.put("_legacyAt", m.optLong("ts", System.currentTimeMillis()))
+            .put("_legacyRev", m.optString("opId").ifBlank { "legacy-${m.optString("enc").hashCode()}" }.take(128))
         applyOrDefer(gidB ?: from, from, id, body)
         return true
     }
@@ -968,7 +970,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             return
         }
         if (b.has("x")) applyAction(chat, who, mid, b)
-        else updateMessage(chat, mid) { msg -> applyVote(msg, who, b.optInt("opt", -1)) }
+        else updateMessage(chat, mid) { msg -> applyLegacyPollVote(msg, who, b) }
     }
 
     private fun applyDeferred(chat: String, mid: String) {
@@ -977,7 +979,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         for (entry in entries) runCatching {
             val body = JSONObject(entry.body)
             if (body.has("x")) applyAction(chat, entry.who, mid, body)
-            else updateMessage(chat, mid) { msg -> applyVote(msg, entry.who, body.optInt("opt", -1)) }
+            else updateMessage(chat, mid) { msg -> applyLegacyPollVote(msg, entry.who, body) }
         }
         mutate { s -> s.copy(deferredActions = s.deferredActions.filterNot { it.chat == chat && it.mid == mid }) }
     }
@@ -1003,6 +1005,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     if (c.id != chat) c else if (on) c.copy(pinMsg = mid) else if (c.pinMsg == mid) c.copy(pinMsg = "") else c
                 })
             }
+            "poll-ballot" -> updateMessage(chat, mid) { m -> modifyPoll(m) { Polls.applyBallotBody(it, who, b) } }
+            "poll-option" -> updateMessage(chat, mid) { m -> modifyPoll(m) { Polls.applyProposal(it, who, b.optString("id"), b.optString("label"), b.optLong("at")) } }
             "rsvp" -> updateMessage(chat, mid) { m -> applyRsvp(m, who, b.optString("a")) }
             "tag" -> mutate { s ->
                 val t = b.optString("t").trim().take(20)
@@ -1126,7 +1130,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val att = m.att?.let { a ->
             if (a.kind == "poll" || a.kind == "event") {
                 val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull()
-                o?.put(if (a.kind == "poll") "votes" else "rsvp", JSONObject())
+                o?.let { if (a.kind == "poll") Polls.reset(it) else it.put("rsvp", JSONObject()) }
                 a.copy(extra = o?.toString() ?: a.extra)
             } else a
         }
@@ -1159,7 +1163,10 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val peer = p.optString("peer").lowercase().ifBlank { return true }
         val mid = p.optString("mid")
         when (p.optString("k")) {
-            "act", "vote" -> applyOrDefer(peer, me, mid, p)
+            "act", "vote" -> {
+                if (!p.has("x")) p.put("_legacyAt", m.optLong("ts", System.currentTimeMillis())).put("_legacyRev", sid.take(128))
+                applyOrDefer(peer, me, mid, p)
+            }
             "msg" -> {
                 if (!validMessageId(mid) || peer in _state.value.departedGroups || _state.value.messages[peer].orEmpty().any { it.id == mid }) return true
                 val att = withContext(Dispatchers.IO) { parseAtt("$me:$peer:$mid", p.optJSONObject("att")) }
@@ -1198,16 +1205,16 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         return msg.copy(att = a.copy(extra = o.toString()))
     }
 
-    private fun applyVote(msg: Message, voter: String, opt: Int): Message {
+    private fun modifyPoll(msg: Message, change: (JSONObject) -> Boolean): Message {
         val a = msg.att ?: return msg
         if (a.kind != "poll") return msg
         val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull() ?: return msg
-        val n = o.optJSONArray("opts")?.length() ?: 0
-        if (opt !in 0 until n) return msg
-        val votes = o.optJSONObject("votes") ?: JSONObject().also { o.put("votes", it) }
-        votes.put(voter, opt)
-        return msg.copy(att = a.copy(extra = o.toString()))
+        return if (runCatching { change(o) }.getOrDefault(false)) msg.copy(att = a.copy(extra = o.toString())) else msg
     }
+
+    private fun applyLegacyPollVote(msg: Message, voter: String, b: JSONObject): Message =
+        modifyPoll(msg) { Polls.applyLegacy(it, voter, b.optInt("opt", -1),
+            b.optLong("_legacyAt", System.currentTimeMillis()), b.optString("_legacyRev", "legacy")) }
 
     private fun updateMessage(chat: String, id: String, f: (Message) -> Message) = mutate { s ->
         val list = s.messages[chat] ?: return@mutate s
@@ -1432,8 +1439,55 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     fun sendPoll(peer: String, question: String, options: List<String>) {
-        val o = JSONObject().put("q", question.trim()).put("opts", JSONArray(options.map { it.trim() })).put("votes", JSONObject())
+        sendPoll(peer, question, "", options.map { Polls.DraftOption(it) }, Polls.Config())
+    }
+
+    internal fun sendPoll(peer: String, question: String, description: String, options: List<Polls.DraftOption>,
+                          config: Polls.Config, questionPhoto: String? = null): Boolean {
+        if (myId == null || peer in _state.value.departedGroups) return false
+        val o = Polls.create(question, description, options, config, questionPhoto) ?: return false
         sendMessage(peer, "", null, Attachment("poll", extra = o.toString()))
+        return true
+    }
+
+    internal fun votePoll(chat: String, msgId: String, ids: Set<String>): Boolean {
+        if (chat in _state.value.departedGroups) return false
+        val me = myId ?: return false
+        val a = _state.value.messages[chat].orEmpty().find { it.id == msgId }?.att ?: return false
+        if (a.kind != "poll") return false
+        val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull() ?: return false
+        val now = System.currentTimeMillis()
+        val cfg = Polls.cfg(o)
+        if (Polls.closed(o,now) || ids.any { id -> Polls.options(o).none { it.id == id } } ||
+            (!cfg.changing && Polls.ballot(o,me).isNotEmpty()) || Polls.ballot(o,me)==ids) return false
+        if (!Polls.isExtended(o)) {
+            val opt = ids.singleOrNull()?.removePrefix("o_")?.toIntOrNull() ?: return false
+            vote(chat,msgId,opt)
+            return true
+        }
+        val body = JSONObject().put("x","poll-ballot").put("ids", JSONArray(ids.sorted()))
+            .put("at",now).put("rev",UUID.randomUUID().toString())
+        if (!Polls.applyBallotBody(o,me,body)) return false
+        applyAction(chat,me,msgId,body)
+        sendAction(chat,msgId,body)
+        return true
+    }
+
+    internal fun proposePollOption(chat: String, msgId: String, label: String): Boolean {
+        val me = myId ?: return false
+        if (chat in _state.value.departedGroups) return false
+        val a = _state.value.messages[chat].orEmpty().find { it.id == msgId }?.att ?: return false
+        if (a.kind != "poll") return false
+        val o = runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull() ?: return false
+        val now = System.currentTimeMillis()
+        if (Polls.closed(o,now) || Polls.options(o).size >= Polls.MAX_OPTIONS ||
+            Polls.options(o).any { it.label.equals(label.trim(),ignoreCase=true) }) return false
+        val body = JSONObject().put("x","poll-option").put("id","n_"+UUID.randomUUID())
+            .put("label",label.trim()).put("at",now)
+        if (!Polls.applyProposal(o,me,body.optString("id"),label,now)) return false
+        applyAction(chat,me,msgId,body)
+        sendAction(chat,msgId,body)
+        return true
     }
 
     /** Событие: название, время и место; участники отвечают «Приду / Возможно / Не смогу». */
@@ -1463,7 +1517,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun vote(chat: String, msgId: String, opt: Int) {
         if (chat in _state.value.departedGroups) return
         val me = myId ?: return
-        updateMessage(chat, msgId) { applyVote(it, me, opt) }
+        updateMessage(chat, msgId) { applyLegacyPollVote(it, me, JSONObject().put("opt",opt).put("_legacyAt",System.currentTimeMillis()).put("_legacyRev","local-"+UUID.randomUUID())) }
         val ops = mutableListOf(op("sync", me, UUID.randomUUID().toString(),
             JSONObject().put("k", "vote").put("peer", chat).put("mid", msgId).put("opt", opt)))
         val members = if (chat.startsWith("g-")) groupMembersExceptMe(chat) else listOf(chat).filter { it != me }
