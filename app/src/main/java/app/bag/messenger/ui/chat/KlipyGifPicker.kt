@@ -193,7 +193,7 @@ internal fun KlipyGifPanel(modifier: Modifier = Modifier, onSend: (KlipyReferenc
 
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedTextField(
-            query, { query = it.take(120) }, modifier = Modifier.fillMaxWidth(),
+            query, { query = it.take(120) }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search KLIPY" },
             placeholder = { Text("Search KLIPY") }, singleLine = true,
             enabled = key != null && consent && !sending,
             shape = RoundedCornerShape(24.dp),
@@ -233,18 +233,22 @@ internal fun KlipyGifPanel(modifier: Modifier = Modifier, onSend: (KlipyReferenc
                 }, enabled = !loading && KlipyProtocol.key(keyInput.trim())) { Text("Сохранить ключ на устройстве") }
                 Text("Ключ защищён Android Keystore и не входит в APK.", style = MaterialTheme.typography.bodySmall)
             }
-            !consent -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            !consent -> Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Keep explicit permission visible without rolling the disclosure
+                // off the bottom of a compact media sheet; the entire text can scroll.
                 Text("Перед подключением к KLIPY", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(PRIVACY, style = MaterialTheme.typography.bodyMedium)
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    Text(PRIVACY, style = MaterialTheme.typography.bodyMedium)
+                    if (!managed) TextButton({
+                        if (!loading) scope.launch {
+                            loading = true
+                            if (withContext(Dispatchers.IO) { store.clear() }) { key = null; keyInput = ""; error = null }
+                            else error = "Не удалось удалить ключ."
+                            loading = false
+                        }
+                    }, enabled = !loading) { Text("Удалить ключ и анонимный ID") }
+                }
                 Button({ changeConsent(true) }, enabled = !changingConsent, modifier = Modifier.fillMaxWidth()) { Text("Разрешить GIF KLIPY") }
-                if (!managed) TextButton({
-                    if (!loading) scope.launch {
-                        loading = true
-                        if (withContext(Dispatchers.IO) { store.clear() }) { key = null; keyInput = ""; error = null }
-                        else error = "Не удалось удалить ключ."
-                        loading = false
-                    }
-                }, enabled = !loading) { Text("Удалить ключ и анонимный ID") }
             }
             inResults -> {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

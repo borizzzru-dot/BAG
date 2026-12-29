@@ -138,6 +138,24 @@ def find_tab(label, timeout=8):
         time.sleep(.4)
     raise AssertionError(f"Bottom dock tab not visible: {label}")
 
+def tap_media_tab(label):
+    """Select only the actual bottom media dock, never a matching chat/emoji tile."""
+    for attempt in range(3):
+        node = find_tab(label, timeout=12)
+        x1,y1,x2,y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+        if node.get("selected") == "true":
+            return
+        shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            try:
+                if find_tab(label, timeout=2).get("selected") == "true":
+                    return
+            except AssertionError:
+                pass
+            time.sleep(.25)
+    raise AssertionError(f"Media dock did not select: {label}")
+
 def tap_tab(label, current):
     order=["Галерея","Файл","Геопозиция","Статья","Опрос","Событие","Контакт","Музыка","Задачи"]
     forward=order.index(label)>=order.index(current) if label in order and current in order else True
@@ -515,7 +533,7 @@ def main():
             assert fixture_counter("requests") == 0, "GIF fetched without consent"
             capture("klipy-unconsented-chat")
             tap("Эмодзи")
-            tap("GIF")
+            tap_media_tab("GIF")
             find("Search KLIPY")
             find("Перед подключением к KLIPY")
             assert fixture_counter("requests") == 0, "Catalog fetched without consent"
@@ -557,7 +575,7 @@ def main():
                 time.sleep(.3)
             assert len(sent) == 1, sent
             tap("Эмодзи")
-            tap("GIF")
+            tap_media_tab("GIF")
             find("Популярные")
             tap("Отключить")
             find("Перед подключением к KLIPY")
@@ -655,7 +673,7 @@ def main():
             find("😀😃")
             capture("emoji-sent")
             tap("Эмодзи")
-            tap("GIF")
+            tap_media_tab("GIF")
             find("Search KLIPY")
             find("Каталог KLIPY не подключён")
             find("Ключ API KLIPY")
@@ -667,7 +685,7 @@ def main():
             back()
             find("Прикрепить")
             tap("Эмодзи")
-            tap("Стикеры")
+            tap_media_tab("Стикеры")
             find("С улыбкой")
             capture("sticker-collection")
             tap("Эмодзи")
@@ -877,7 +895,7 @@ def main():
             find("Стикеры")
             find("GIF")
             capture("emoji")
-            tap("Стикеры")
+            tap_media_tab("Стикеры")
             find("С улыбкой")
             capture("stickers")
             back()
@@ -1306,6 +1324,11 @@ def main():
             find("в очереди: 2")
     except Exception:
         capture("failure")
+        try:
+            shell("uiautomator", "dump", "/sdcard/bag-smoke.xml")
+            (OUT / "failure-ui.xml").write_bytes(adb("exec-out", "cat", "/sdcard/bag-smoke.xml"))
+        except subprocess.CalledProcessError:
+            pass
         (OUT / "logcat.txt").write_bytes(adb("logcat", "-d", "-t", "4000"))
         crash = adb("logcat", "-b", "crash", "-d")
         (OUT / "crash.txt").write_bytes(crash)
