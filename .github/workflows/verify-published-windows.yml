@@ -1,0 +1,27 @@
+name: Published Windows installer verification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/verify-published-windows.yml'
+      - '.github/scripts/verify-published-windows.mjs'
+permissions:
+  contents: read
+jobs:
+  published-install:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verified published Windows setup upgrade and portable launch
+        run: node .github/scripts/verify-published-windows.mjs
+      - name: Synthetic-only UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-install-verification-screenshots
+          path: ${{ runner.temp }}/bag-published-install-fixture/*.png
+          if-no-files-found: ignore
+          retention-days: 5

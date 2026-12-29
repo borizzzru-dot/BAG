@@ -1,0 +1,122 @@
+// Only runs on a disposable GitHub-hosted Windows runner. Uses published bytes, no rebuild.
+import assert from 'node:assert/strict';
+import {spawn,spawnSync} from 'node:child_process';
+import {mkdirSync,statSync,createReadStream,writeFileSync,existsSync,readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {createServer} from 'node:net';
+import {join} from 'node:path';
+import {setTimeout as sleep} from 'node:timers/promises';
+import {pipeline} from 'node:stream/promises';
+import {createWriteStream} from 'node:fs';
+import {Readable} from 'node:stream';
+assert.equal(process.platform,'win32');
+assert.equal(process.env.GITHUB_ACTIONS,'true');
+assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+const root=join(process.env.RUNNER_TEMP,'bag-published-install-fixture');
+mkdirSync(root,{recursive:true});const install=join(root,'installed'), profile=join(root,'upgrade-profile'), portableProfile=join(root,'portable-profile');
+mkdirSync(profile,{recursive:true});mkdirSync(portableProfile,{recursive:true});
+const assets=[
+ ['0.5.4','Setup',123612587,'4cc234d4b68d703f96dc346c9414e1c3eec9fc0ea2eaf8c4b0c87acaf4c8cc4c'],
+ ['0.6.0','Setup',126849348,'cf16674f7ce80e66526804bf2c25ba9c8d7b5243ce36661090572344d6f962ef'],
+ ['0.6.0','Portable',115592059,'0ba435fbe7a49c09bc98c499e8ca4ab11e47468b3cb849101a33a91edaa2bcde']
+];
+const assetPath=(version,kind)=>join(root,`BAG-${kind}-${version}.exe`);
+async function sha(file){const h=createHash('sha256');for await(const b of createReadStream(file))h.update(b);return h.digest('hex');}
+for(const [version,kind,size,digest] of assets){
+ const name=`BAG-${kind}-${version}.exe`,url=`https://github.com/borizzzru-dot/BAG/releases/download/win-v${version}/${name}`;
+ const release=await fetch(`https://api.github.com/repos/borizzzru-dot/BAG/releases/tags/win-v${version}`,{headers:{'User-Agent':'BAG-published-install-verification'}});
+ assert(release.ok,'GitHub release metadata unavailable');const a=(await release.json()).assets.find(x=>x.name===name);
+ assert.equal(a?.digest,'sha256:'+digest);assert.equal(a.size,size);assert.equal(a.browser_download_url,url);
+ const r=await fetch(url,{signal:AbortSignal.timeout(300000)});assert(r.ok,'Published asset unavailable');
+ await pipeline(Readable.fromWeb(r.body),createWriteStream(assetPath(version,kind),{flags:'wx'}));
+ assert.equal(statSync(assetPath(version,kind)).size,size);assert.equal(await sha(assetPath(version,kind)),digest);
+ console.log(name,'published size and SHA-256 verified');
+}
+function run(exe,args,{timeout=180000,verbatim=false}={}){
+ return new Promise((resolve,reject)=>{const p=spawn(exe,args,{windowsVerbatimArguments:verbatim,stdio:'ignore',windowsHide:true});const timer=setTimeout(()=>{spawnSync('taskkill',['/PID',String(p.pid),'/T','/F'],{stdio:'ignore'});reject(Error('Timed out: '+exe));},timeout);p.on('error',e=>{clearTimeout(timer);reject(e);});p.on('exit',code=>{clearTimeout(timer);try{assert.equal(code,0,'Nonzero exit: '+exe);resolve();}catch(e){reject(e);}});});
+}
+async function installVersion(v){
+ // NSIS official /S plus /D=path LAST and unquoted. Explicit runner-only per-user destination.
+ await run(assetPath(v,'Setup'),['/S','/D='+install],{verbatim:true});
+ const exe=join(install,'BAG.exe');assert(existsSync(exe),'Installed BAG.exe missing in requested directory');
+ const p=spawnSync('powershell.exe',['-NoProfile','-Command',"(Get-Item -LiteralPath $env:BAG_CHECK_EXE).VersionInfo.ProductVersion"],{env:{...process.env,BAG_CHECK_EXE:exe},encoding:'utf8'});
+ assert.equal(p.status,0);assert.match(p.stdout.trim(),new RegExp('^'+v.replaceAll('.','\\.')+'(?:\\.0)?$'),'PE product version mismatch');
+ console.log('Installed BAG.exe PE product version',p.stdout.trim());
+ return exe;
+}
+async function freePort(){const s=createServer();await new Promise((r,j)=>{s.once('error',j);s.listen(0,'127.0.0.1',r);});const port=s.address().port;await new Promise(r=>s.close(r));return port;}
+async function launch(exe,dir,dpr){
+ const port=await freePort(),p=spawn(exe,[`--user-data-dir=${dir}`,`--remote-debugging-port=${port}`,'--remote-debugging-address=127.0.0.1',`--force-device-scale-factor=${dpr}`],{stdio:'ignore',windowsHide:false});
+ let ws=null,dead=false; p.on('exit',()=>{dead=true;});
+ const stop=async()=>{try{ws?.close();}catch{} if(!dead)spawnSync('taskkill',['/PID',String(p.pid),'/T','/F'],{stdio:'ignore'});await sleep(1500);};
+ try{
+  let target;for(let i=0;i<120&&!target;i++){await sleep(500);try{target=(await(await fetch(`http://127.0.0.1:${port}/json`,{signal:AbortSignal.timeout(2000)})).json()).find(t=>t.type==='page'&&t.url.startsWith('app://bag/'));}catch{}if(dead&&!target)throw Error('BAG launcher exited before UI');}
+  assert(target,'Published executable did not expose its test UI');
+  ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{const t=setTimeout(()=>j(Error('CDP connection timeout')),5000);ws.onopen=()=>{clearTimeout(t);r();};ws.onerror=()=>{clearTimeout(t);j(Error('CDP connection failed'));};});
+  let id=0;const pending=new Map();ws.onmessage=e=>{const m=JSON.parse(e.data);const cb=pending.get(m.id);if(cb){pending.delete(m.id);cb(m);}};
+  const cdp=(method,params={})=>new Promise((r,j)=>{const n=++id;const t=setTimeout(()=>{pending.delete(n);j(Error('CDP timeout: '+method));},20000);pending.set(n,m=>{clearTimeout(t);m.error?j(Error('CDP '+method+' failed')):r(m.result);});ws.send(JSON.stringify({id:n,method,params}));});
+  const ev=async expression=>{const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error('Fixture evaluation failed: '+(r.exceptionDetails.exception?.description||r.exceptionDetails.text));return r.result?.value;};
+  const until=async expr=>{for(let i=0;i<80;i++){try{if(await ev(expr))return;}catch{}await sleep(250);}throw Error('Published UI assertion timed out: '+expr);};
+  const screenshot=async name=>{const r=await cdp('Page.captureScreenshot',{format:'png'});writeFileSync(join(root,name+'.png'),Buffer.from(r.data,'base64'));};
+  return {ev,until,screenshot,stop};
+ }catch(e){await stop();throw e;}
+}
+async function uiChecks(a,version,dpr,isPortable,label){
+ await a.until('!!document.querySelector(".onb") || !!document.querySelector(".app")');
+ const info=await a.ev('native.info()');assert.equal(info.version,version);assert.equal(info.platform,'win32');assert.equal(info.portable,isPortable);
+ await a.until('document.fonts.status==="loaded"');
+ const layout=await a.ev(`({dpr:devicePixelRatio, width:innerWidth, scroll:document.documentElement.scrollWidth, fonts:document.fonts.status, visible:document.body.innerText.includes('BAG')})`);
+ assert(Math.abs(layout.dpr-dpr)<0.02,'Forced Chromium scale factor mismatch');assert(layout.scroll<=layout.width+1,'Unexpected horizontal body overflow');assert.equal(layout.fonts,'loaded');
+ await a.screenshot(label);
+ console.log(label,'real renderer ready at Chromium scale',layout.dpr);
+}
+let a;
+try{
+ const exe=await installVersion('0.5.4');
+ a=await launch(exe,profile,1);
+ await uiChecks(a,'0.5.4',1,false,'old-onboarding-100');
+ const seeded=await a.ev(`(async()=>{
+   const {emptyState}=await import('app://bag/core/client.js');
+   const store=await import('app://bag/ui/store.js');
+   const st=emptyState();st.serverUrl='ws://127.0.0.1:1';
+   st.profile={id:'fixture_owner',name:'Fixture owner',pub:'fixture-public',priv:'fixture-private',token:'fixture-token'};
+   st.chats.fixture_peer={unread:0,lastTime:0};st.contacts.push({id:'fixture_peer',name:'Fixture peer',pub:'',pendingPub:'',fav:false,keyChanged:false});
+   st.messages.fixture_peer=[{id:'fixture_msg',text:'published-upgrade-sentinel',fromMe:false,status:'delivered',time:Date.now(),att:{kind:'file',name:'fixture.bin',mime:'application/octet-stream',size:13,data:btoa('fixture bytes')}}];
+   await store.saveState(native,st);
+   const back=await store.loadStateEx(native);
+   return back.st?.messages.fixture_peer[0].text==='published-upgrade-sentinel'&&await store.getBlob('fixture_msg')===btoa('fixture bytes');
+ })()`);
+ assert.equal(seeded,true,'Legacy app did not persist synthetic history');
+ await a.screenshot('old-history-seeded');await a.stop();a=null;
+ assert(existsSync(join(profile,'secret.bin')),'Legacy test profile missing its credential file');
+ assert(existsSync(join(profile,'IndexedDB')),'Legacy test profile missing IndexedDB');
+ const updated=await installVersion('0.6.0');assert.equal(updated,exe);
+ assert(existsSync(join(profile,'IndexedDB')),'Installer deleted fixture profile before migration');
+ a=await launch(updated,profile,1.25);
+ await a.until('!!document.querySelector(".app") && window.__bag?.client?.state?.profile?.id==="fixture_owner"');
+ await uiChecks(a,'0.6.0',1.25,false,'upgraded-125');
+ const verified=await a.ev(`(async()=>{
+   const store=await import('app://bag/ui/store.js'),state=window.__bag.client.state;
+   if(state.serverUrl!=='ws://127.0.0.1:1'||state.messages.fixture_peer[0].text!=='published-upgrade-sentinel')return false;
+   if(await store.getBlob('fixture_msg')!==btoa('fixture bytes'))return false;
+   const names=(await indexedDB.databases()).map(d=>d.name);
+   return names.includes('bag-desktop-encrypted-v1')&&!names.includes('bag-desktop');
+ })()`);
+ assert.equal(verified,true,'Installed 0.6.0 did not migrate legacy history and attachment');
+ assert.equal(readFileSync(join(profile,'secret.bin')).subarray(0,2).toString(),'E2');
+ assert.equal(readFileSync(join(profile,'secret.rec')).subarray(0,2).toString(),'R2');
+ console.log('Actual NSIS 0.5.4 → 0.6.0 upgrade, no explicit uninstall: synthetic legacy history, attachment and OS-protected credentials migrated');
+ await a.stop();a=null;
+ a=await launch(updated,profile,1);
+ await a.until('window.__bag?.client?.state?.messages?.fixture_peer?.[0]?.text==="published-upgrade-sentinel"');
+ await uiChecks(a,'0.6.0',1,false,'upgraded-restart-100');await a.stop();a=null;
+ a=await launch(assetPath('0.6.0','Portable'),portableProfile,1.25);
+ await a.until('!!document.querySelector(".onb")');await uiChecks(a,'0.6.0',1.25,true,'portable-125');await a.stop();a=null;
+ // Observe actual Windows shortcuts and PE icon without touching desktop layout.
+ const ps=spawnSync('powershell.exe',['-NoProfile','-Command',`$desktop=[Environment]::GetFolderPath('Desktop');$start=[Environment]::GetFolderPath('Programs');$w=New-Object -ComObject WScript.Shell;$links=@(Get-ChildItem -LiteralPath $desktop,$start -Filter 'BAG.lnk' -Recurse -ErrorAction SilentlyContinue|ForEach-Object{$s=$w.CreateShortcut($_.FullName);[pscustomobject]@{Target=$s.TargetPath;Icon=$s.IconLocation}});$links|ConvertTo-Json -Compress`],{encoding:'utf8'});
+ if(ps.status===0&&ps.stdout.trim()){
+   const links=[JSON.parse(ps.stdout.trim())].flat();assert(links.some(x=>x.Target.toLowerCase()===updated.toLowerCase()),'BAG shortcut does not target installed exe');console.log('Observed',links.length,'BAG shortcut(s); at least one targets installed exe');
+ }else console.log('Shortcut metadata unavailable on runner; not verified');
+ const icon=spawnSync('powershell.exe',['-NoProfile','-Command',`Add-Type -AssemblyName System.Drawing;$i=[Drawing.Icon]::ExtractAssociatedIcon($env:BAG_CHECK_EXE);if($null -eq $i){exit 1};Write-Output ('{0}x{1}' -f $i.Width,$i.Height);$i.Dispose()`],{env:{...process.env,BAG_CHECK_EXE:updated},encoding:'utf8'});
+ assert.equal(icon.status,0,'Installed PE associated icon not extractable');assert.match(icon.stdout.trim(),/^\d+x\d+$/);console.log('Extracted installed associated icon',icon.stdout.trim());
+}finally{await a?.stop();}
