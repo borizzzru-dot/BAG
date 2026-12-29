@@ -9,12 +9,15 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import android.os.SystemClock
+import android.util.Log
 import app.bag.messenger.net.ConnState
 import app.bag.messenger.Notifier
 
 /** Токен FCM хранится локально и уходит серверу в приветствии (hello) и отдельным сообщением при смене. */
 object Push {
     private const val PREF = "bag_push"
+    internal val messageWakeGate = MessageWakeGate()
     fun token(ctx: Context): String = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString("t", "") ?: ""
     private fun save(ctx: Context, t: String) { ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString("t", t).apply() }
 
@@ -41,18 +44,31 @@ class BagMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         if (message.data["k"] != "wake") return
         val app = applicationContext as? BagApp ?: return
+        val callWake = message.data["t"] == "call"
+        fun callActive() = app.calls.session.value != null || app.groupCalls.session.value != null
+        val foregroundAtArrival = app.repo.appInForeground
+        val activeAtArrival = callActive()
+        val plan = Push.messageWakeGate.disposition(SystemClock.elapsedRealtime(), callWake, foregroundAtArrival, activeAtArrival,
+            message.priority == RemoteMessage.PRIORITY_HIGH)
+        // No tokens, account/device IDs, message contents or recipient data in this trace.
+        Log.i("BagWake", "kind=${if (callWake) "call" else "msg"} admitted=${plan.runRecovery} high=${plan.startForegroundService} state=${app.repo.connection.value}")
         // A delivered high priority notification grants only a short OS-managed
         // opportunity to start the service. Do it before returning the callback.
-        if (message.priority == RemoteMessage.PRIORITY_HIGH) {
+        if (plan.startForegroundService) {
             runCatching { ConnectionService.start(applicationContext) }
         }
+        // Keep the service-start exemption even if a NORMAL wake was admitted
+        // first. startForegroundService is idempotent; connectIfReady never
+        // restarts an existing transport or bypasses its reconnect/backoff.
+        if (!plan.runRecovery) return
         app.scope.launch {
             // A push can arrive precisely because the server's apparently live
             // socket did not deliver. Re-open it when in the background, except
             // during an existing call when reconnecting could interrupt it.
-            if (!app.repo.appInForeground && app.repo.connection.value == ConnState.ONLINE &&
-                app.calls.session.value == null && app.groupCalls.session.value == null) {
-                app.repo.reconnect()
+            if (app.repo.connection.value == ConnState.ONLINE &&
+                canForceOnlineWakeRestart(!foregroundAtArrival && !activeAtArrival, app.repo.appInForeground, callActive())) {
+                val restarted = app.repo.reconnectFromWake(callWake)
+                Log.i("BagWake", "onlineRestart=$restarted kind=${if (callWake) "call" else "msg"}")
             } else app.repo.onNetworkAvailable(false)
             delay(6000)
             if (app.repo.connection.value != ConnState.ONLINE && !app.repo.appInForeground &&
