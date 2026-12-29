@@ -116,7 +116,7 @@ fun SavedRow(e: SavedEntry, selected: Boolean, onClick: () -> Unit) {
             Text(e.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             e.last?.let { l ->
                 Text(
-                    l.text.ifBlank { l.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    app.bag.messenger.data.locationDisplayText(l.text).ifBlank { l.preview() }, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

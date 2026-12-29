@@ -63,7 +63,7 @@ internal fun canDeleteSelectionForEveryone(messages: List<Message>, departed: Bo
 
 internal fun canEditSelectedMessage(m: Message): Boolean =
     m.fromMe && (m.status == MsgStatus.SENT || m.status == MsgStatus.DELIVERED) &&
-        m.text.isNotBlank() && (m.att == null || m.att.kind == "photo")
+        m.text.isNotBlank() && app.bag.messenger.data.parseBagLocation(m.text) == null && (m.att == null || m.att.kind == "photo")
 
 /**
  * Observe the Initial pass at the entire bubble, before nested photo, file,

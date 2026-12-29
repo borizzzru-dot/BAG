@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.*
@@ -147,12 +148,29 @@ private fun DeviceMediaTile(media: DeviceMedia, order: Int, click: () -> Unit) {
     }
 }
 
+@Composable
+private fun CapturePhotoTile(onCamera: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .semantics { contentDescription = "Сделать фото" }
+            .clickable(onClick = onCamera).padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(Icons.Outlined.PhotoCamera, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(5.dp))
+        Text("Сделать фото", style = MaterialTheme.typography.labelMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
 /** Only the actual images/video grid and selected send action are shown with full access.
  * Use Android's own picker as a permission-denied alternative; partial permission can be reselected. */
 @Composable
 internal fun DeviceGallery(
     onSend: (List<Uri>) -> Unit,
     openSystemPicker: () -> Unit,
+    onCamera: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -198,6 +216,12 @@ internal fun DeviceGallery(
         if (access == GalleryAccess.NONE) {
             Column(Modifier.fillMaxWidth().weight(1f).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center) {
+                OutlinedButton(onCamera, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Icon(Icons.Outlined.PhotoCamera, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Сделать фото")
+                }
+                Spacer(Modifier.height(8.dp))
                 Text("Разрешите BAG показывать фото и видео", style = MaterialTheme.typography.bodyLarge)
                 Button({ permissions.launch(galleryPermissions()) }, modifier = Modifier.padding(top = 10.dp)) { Text("Разрешить доступ") }
                 TextButton(openSystemPicker) { Text("Выбрать через системную галерею") }
@@ -209,15 +233,13 @@ internal fun DeviceGallery(
                 }
             }
             val list = media
-            if (list == null) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            else if (list.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("Нет доступных фото и видео.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else LazyVerticalGrid(
+            LazyVerticalGrid(
                 columns = GridCells.Adaptive(102.dp), state = gridState, modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                items(list, key = { it.uri.toString() }) { item ->
+                item(key = "capture_photo") { CapturePhotoTile(onCamera) }
+                items(list.orEmpty(), key = { it.uri.toString() }) { item ->
                     DeviceMediaTile(item, chosen.indexOf(item.uri) + 1) {
                         chosen = if (item.uri in chosen) chosen - item.uri else if (chosen.size < 10) chosen + item.uri else chosen
                     }

@@ -281,9 +281,9 @@ def main():
     if shell("getprop", "ro.kernel.qemu").strip() != "1":
         raise SystemExit("Refusing to modify a non-emulator device")
     if len(sys.argv) not in (2, 3):
-        raise SystemExit("Specify debug APK path and optional phase: garden, glass, features or media")
+        raise SystemExit("Specify debug APK path and optional phase: garden, glass, features, media or social")
     phase = sys.argv[2] if len(sys.argv) == 3 else "all"
-    assert phase in ("all", "garden", "glass", "features", "media"), phase
+    assert phase in ("all", "garden", "glass", "features", "media", "social"), phase
     adb("install", "-r", sys.argv[1])
     shell("am", "force-stop", PACKAGE)
     shell("pm", "clear", PACKAGE)
@@ -365,6 +365,12 @@ def main():
         ]
         fake["messages"]["smoke_media"].append({"id": "media_pending", "me": False, "text": "", "t": now+len(media), "st": "DELIVERED",
             "att": {"k": "file", "n": "large.bin", "m": "application/octet-stream", "s": 1048576, "rh": "a"*64}})
+    if phase == "social":
+        # Synthetic, public landmark, not a real account's location. No tile
+        # provider traffic: the offline card must remain useful without consent.
+        fake["messages"]["smoke_peer"].append({
+            "id": "smoke_location", "me": False, "text": "📍 Геопозиция\n55.755800, 37.617600\nhttps://www.openstreetmap.org/?mlat=55.755800&mlon=37.617600#map=16/55.755800/37.617600",
+            "t": now + 1000, "st": "DELIVERED"})
     # Write via an explicit remote shell, and read the exact fixture back.
     # exec-in may return successfully without forwarding all stdin on some adb versions.
     payload = json.dumps(fake).encode()
@@ -390,6 +396,70 @@ def main():
             tap("Close app")
             find("Smoke incoming", timeout=30)
         find("Smoke outgoing")
+        if phase == "social":
+            # Both call actions are visible and aligned in the header.
+            audio = bounds("Звонок")
+            video = bounds("Видеозвонок")
+            assert audio[2] <= video[0] and abs(audio[1]-video[1]) <= 5, (audio,video)
+            find("Геопозиция")
+            find("Загрузить карту")
+            for n in nodes():
+                assert not any(raw in n.get("text", "") for raw in ("55.755800", "37.617600")), "Raw coordinates appeared in the conversation"
+            capture("location-privacy-fallback")
+            tap("Прикрепить")
+            find("Сделать фото")
+            capture("gallery-camera-first")
+            # On Android images providing a camera handler, exercise the real
+            # launch/cancel lifecycle without sending a picture to anyone.
+            resolved = shell("cmd", "package", "resolve-activity", "--brief",
+                             "-a", "android.media.action.IMAGE_CAPTURE")
+            if "No activity found" not in resolved:
+                tap("Сделать фото")
+                deadline = time.monotonic()+15
+                while time.monotonic() < deadline:
+                    foreground = shell("dumpsys", "activity", "activities")
+                    if any("ResumedActivity" in line and PACKAGE not in line and "camera" in line.lower()
+                           for line in foreground.splitlines()):
+                        break
+                    time.sleep(.5)
+                else: raise AssertionError("Camera intent did not reach a camera activity")
+                capture("gallery-camera-launched")
+                back()
+                find("Прикрепить")
+                for _ in range(10):
+                    leftovers = shell("run-as", PACKAGE, "ls", "cache/camera").strip()
+                    if not leftovers: break
+                    time.sleep(.5)
+                else: raise AssertionError("Cancelled camera draft was not removed")
+            else:
+                print("Camera intent test skipped: emulator has no camera handler",flush=True)
+                back()
+            find("Прикрепить")
+            tap("Эмодзи")
+            tap("😀")
+            tap("😃")
+            # The selected Unicode text must exist in an editable draft above the picker.
+            draft = find("😀😃")
+            assert "EditText" in draft.get("class", ""), draft.attrib
+            send = bounds("Отправить")
+            tabs = bounds("Стикеры")
+            assert send[3] <= tabs[1] and tuple(map(int,re.findall(r"\d+",draft.get("bounds",""))))[3] <= tabs[1]
+            capture("emoji-draft")
+            tap("Отправить")
+            find("Прикрепить")
+            assert not any(n.get("text")=="Стикеры" or n.get("content-desc")=="Стикеры" for n in nodes()), "Picker remained open after send"
+            find("😀😃")
+            capture("emoji-sent")
+            tap("Эмодзи")
+            tap("GIF")
+            find("Выбрать GIF на устройстве")
+            find("До слёз")
+            capture("gif-collection")
+            tap("Стикеры")
+            find("С улыбкой")
+            capture("sticker-collection")
+            back()
+            find("Прикрепить")
         if phase == "features":
             # Long-press on the bubble padding instead of on the text.
             x1,y1,x2,y2=bounds("Smoke incoming")
@@ -524,7 +594,7 @@ def main():
             find("GIF")
             capture("emoji")
             tap("Стикеры")
-            find("Кот")
+            find("С улыбкой")
             capture("stickers")
             back()
             # The real chat still works after dismissing both panels.
@@ -721,7 +791,7 @@ def main():
         except subprocess.CalledProcessError:
             pass
         raise
-    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "multi-selection, animated emoji picker, poll composer and voting" if phase=="features" else "in-app photo/PDF/text/general-file viewers and deferred offline card" if phase=="media" else "fullscreen story editor, attachment sheet size/scroll, matching toolbars, optical Liquid Glass and direct gallery video and viewer"))
+    print("OK: "+phase+" phase: "+("chat, attachments, stickers, round video cancellation, sequential stories, permissions" if phase=="garden" else "multi-selection, animated emoji picker, poll composer and voting" if phase=="features" else "in-app photo/PDF/text/general-file viewers and deferred offline card" if phase=="media" else "composer draft/send, call actions, gallery camera and location privacy" if phase=="social" else "fullscreen story editor, attachment sheet size/scroll, matching toolbars, optical Liquid Glass and direct gallery video and viewer"))
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":

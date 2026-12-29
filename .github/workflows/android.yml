@@ -20,6 +20,15 @@ jobs:
         run: ./gradlew --no-daemon testDebugUnitTest lintRelease
       - name: Build both variants
         run: ./gradlew --no-daemon assembleDebug assembleRelease
+      - name: Test release safety checks
+        run: |
+          python3 -m unittest discover -s scripts -p test_verify_android_release.py
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt" ]]; then
+            sdkmanager "build-tools;36.0.0"
+          fi
+          apk="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$apk"
+          BAG_VERIFY_BUILD_TOOLS=36.0.0 python3 scripts/verify_android_release.py --security-check "$apk"
       - name: Show complete lint findings on failure
         if: failure()
         run: |
@@ -48,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        phase: [garden, glass, features, media]
+        phase: [garden, glass, features, media, social]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
