@@ -196,8 +196,16 @@ class VideoNoteController(private val ctx: Context) {
                 val recorder = Recorder.Builder()
                     .setQualitySelector(QualitySelector.from(Quality.SD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
                     .setTargetVideoEncodingBitRate(600_000).build()
-                val vc = VideoCapture.withOutput(recorder)
-                val selector = if (p.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                val front = p.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+                val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                // PreviewView mirrors CameraX's front camera by default, while
+                // VideoCapture does not. Encode the same reflection into the MP4
+                // itself, so review, sent bubble, recipient and external player
+                // all show the view that the sender approved. Never mirror the
+                // rear camera or apply a second reflection during playback.
+                val vc = VideoCapture.Builder(recorder)
+                    .setMirrorMode(roundVideoCaptureMirrorMode(front))
+                    .build()
                 preview = pr; capture = vc
                 p.bindToLifecycle(owner, selector, pr, vc)
                 startRecording()

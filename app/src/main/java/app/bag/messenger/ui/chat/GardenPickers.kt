@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -63,6 +64,7 @@ import androidx.core.content.ContextCompat
 import app.bag.messenger.data.Attachment
 import app.bag.messenger.data.BagLocation
 import app.bag.messenger.ui.common.LocalRepo
+import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.data.BoundedImages
 import app.bag.messenger.data.Contact
 import app.bag.messenger.ui.common.Avatar
@@ -529,20 +531,28 @@ private fun writeList(ctx: Context, key: String, list: List<String>) {
 }
 
 @Composable
-private fun ArtworkTile(art: BagArt, favorite: Boolean, onChoose: () -> Unit, onFavorite: () -> Unit, modifier: Modifier = Modifier) {
+private fun ArtworkTile(art: BagArt, favorite: Boolean, onChoose: () -> Unit, onFavorite: () -> Unit, modifier: Modifier = Modifier,
+    localFile: File? = null, animate: Boolean = true,
+) {
     val ctx = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(null, art.key) {
-        value = withContext(Dispatchers.IO) { runCatching { ctx.assets.open("bag_media/${art.key}").use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }.getOrNull() }
+    val bitmap by produceState<ImageBitmap?>(null, art.key, localFile?.path) {
+        value = withContext(Dispatchers.IO) { runCatching {
+            if (localFile != null) BoundedImages.decodeFile(localFile.path, 192)?.asImageBitmap()
+            else ctx.assets.open("bag_media/${art.key}").use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
+        }.getOrNull() }
     }
-    val animated by produceState<Drawable?>(null, art.key) {
-        value = if (art.gif && Build.VERSION.SDK_INT >= 28) withContext(Dispatchers.IO) {
-            runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ctx.assets, "bag_media/${art.key}")) }.getOrNull()
+    val animated by produceState<Drawable?>(null, art.key, localFile?.path, animate) {
+        value = if (art.gif && animate && Build.VERSION.SDK_INT >= 28) withContext(Dispatchers.IO) {
+            runCatching {
+                val source = if (localFile != null) ImageDecoder.createSource(localFile) else ImageDecoder.createSource(ctx.assets, "bag_media/${art.key}")
+                ImageDecoder.decodeDrawable(source)
+            }.getOrNull()
         } else null
     }
     val motion = animated
-    Column(modifier.clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+    Column(modifier.clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
         .semantics { contentDescription = art.label }
-        .combinedClickable(onClick = onChoose, onLongClick = onFavorite).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        .combinedClickable(onClick = onChoose, onLongClick = onFavorite).padding(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
             if (motion != null && Build.VERSION.SDK_INT >= 28) {
                 AndroidView(factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } },
@@ -551,11 +561,11 @@ private fun ArtworkTile(art: BagArt, favorite: Boolean, onChoose: () -> Unit, on
                     })
                 DisposableEffect(motion) { onDispose { (motion as? AnimatedImageDrawable)?.stop() } }
             } else bitmap?.let { Image(it, art.label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-            if (favorite) Surface(Modifier.align(Alignment.TopEnd).size(24.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                Box(contentAlignment = Alignment.Center) { Text("★", color = MaterialTheme.colorScheme.primary) }
+            if (favorite) Surface(Modifier.align(Alignment.TopEnd).size(14.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                Box(contentAlignment = Alignment.Center) { Text("★", color = MaterialTheme.colorScheme.primary, fontSize = 10.sp) }
             }
         }
-        Text(art.label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+        Text(art.label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -564,8 +574,17 @@ internal fun GardenMediaSheet(
     recentGifs: List<Attachment>, draft: String, onDraftChange: (String) -> Unit, onSendDraft: () -> Unit,
     draftContext: String?, onDismiss: () -> Unit, onEmoji: (String) -> Unit,
     onArt: (String, Boolean) -> Unit, onGifFile: () -> Unit, onRecent: (Attachment) -> Unit,
+    onKlipy: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
+    val actions = LocalActions.current
+    val owner = LocalRepo.current.myId.orEmpty()
+    val customStore = remember(ctx, owner) { CustomMediaStore(ctx, owner) }
+    val mediaScope = rememberCoroutineScope()
+    var ownArt by remember(customStore) { mutableStateOf<List<CustomBagArt>>(emptyList()) }
+    LaunchedEffect(customStore) { ownArt = withContext(Dispatchers.IO) { customStore.list() } }
+    var editor by remember { mutableStateOf<CustomArtKind?>(null) }
+    var managed by remember { mutableStateOf<CustomBagArt?>(null) }
     var tab by remember { mutableStateOf("emoji") }
     var filter by remember(tab) { mutableStateOf(if (tab == "emoji") "Лица" else "Коллекция") }
     var query by remember(tab) { mutableStateOf("") }
@@ -583,9 +602,15 @@ internal fun GardenMediaSheet(
     StablePickerSheet(onDismiss, .78f) {
         MediaDraftBar(draft, onDraftChange, onSendDraft, draftContext)
         val heading = mediaTabs.first { it.key == tab }.label
-        SheetHeading(heading, onDismiss) { if (tab == "emoji") TextButton(onDismiss) { Text("Готово") } }
+        SheetHeading(heading, onDismiss) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val kind = CustomArtKind.fromTab(tab)
+                TextButton({ editor = kind }, Modifier.semantics { contentDescription = "Создать ${kind.title}" }) { Text("Создать") }
+                if (tab == "emoji") TextButton(onDismiss) { Text("Готово") }
+            }
+        }
         PickerSearch(query, { query = it }, if (tab == "emoji") "Поиск категории или эмодзи" else "Поиск по названию")
-        val categories = listOf("Недавние", "Избранное") + if (tab == "emoji") listOf("Живые эмодзи") + emojiGroups.keys.toList() else listOf("Коллекция") + bagArt.filter { it.gif == (tab == "gif") }.map { it.category }.filterNot { it == "Коллекция" }.distinct()
+        val categories = listOf("Мои", "Недавние", "Избранное") + if (tab == "emoji") listOf("Живые эмодзи") + emojiGroups.keys.toList() else listOf("Коллекция") + bagArt.filter { it.gif == (tab == "gif") }.map { it.category }.filterNot { it == "Коллекция" }.distinct()
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             categories.forEach { c -> Surface(onClick = { filter = c }, shape = RoundedCornerShape(20.dp),
                 color = if (c == filter) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -593,7 +618,7 @@ internal fun GardenMediaSheet(
             } }
         }
         key(tab, filter) {
-            if (tab == "emoji") {
+            if (tab == "emoji" && filter != "Мои") {
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Удерживайте элемент, чтобы добавить в избранное.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -608,7 +633,13 @@ internal fun GardenMediaSheet(
                     filter == "Живые эмодзи" -> LiveEmojis
                     else -> emojiGroups[filter].orEmpty()
                 }
-                if (shown.isEmpty()) Text("Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val customEmoji = ownArt.filter { item -> item.kind == CustomArtKind.EMOJI && when {
+                    query.isNotBlank() -> item.label.contains(query, true)
+                    filter == "Недавние" -> item.key in recent
+                    filter == "Избранное" -> item.key in favorites
+                    else -> false
+                } }
+                if (shown.isEmpty() && customEmoji.isEmpty()) Text("Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val columns = ((LocalConfiguration.current.screenWidthDp - 28) / 47).coerceIn(5, 11)
                 shown.chunked(columns).forEach { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -630,49 +661,113 @@ internal fun GardenMediaSheet(
                         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
+                customEmoji.chunked(columns).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        row.forEach { item ->
+                            ArtworkTile(item.asArt, item.key in favorites, { used(item.key); onArt(item.key, false) },
+                                { managed = item }, Modifier.weight(1f), localFile = customStore.file(item.key), animate = false)
+                        }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
 
                 }
             } else {
-                val art = bagArt.filter { it.gif == (tab == "gif") }
+                val own = ownArt.filter { it.kind.key == tab }
+                val builtIn = if (tab == "emoji") emptyList() else bagArt.filter { it.gif == (tab == "gif") }
+                val art = builtIn + own.map { it.asArt }
                 val shown = when {
+                    filter == "Мои" -> own.map { it.asArt }.filter { query.isBlank() || it.label.contains(query, true) }
                     query.isNotBlank() -> art.filter { it.label.contains(query, true) || it.category.contains(query, true) }
                     filter == "Недавние" -> recent.mapNotNull { k -> art.find { it.key == k } }
                     filter == "Избранное" -> favorites.mapNotNull { k -> art.find { it.key == k } }
-                    filter == "Коллекция" -> art.filterNot { it.category == "BAG классика" }
+                    filter == "Коллекция" -> builtIn.filterNot { it.category == "BAG классика" }
                     else -> art.filter { it.category == filter }
                 }
-                val cols = (LocalConfiguration.current.screenWidthDp / 108).coerceIn(2, 5)
+                // About half the old 108dp linear cell size. Sent media dimensions remain unchanged.
+                val cols = (LocalConfiguration.current.screenWidthDp / 56).coerceIn(4, 12)
+                val gridState = rememberLazyGridState()
+                val animateKeys by remember(gridState, shown) {
+                    derivedStateOf {
+                        val gifKeys = shown.filter { it.gif }.map { it.key }.toSet()
+                        gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
+                            .filter { it in gifKeys }.take(6).toSet()
+                    }
+                }
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(cols),
+                    columns = GridCells.Fixed(cols), state = gridState,
                     modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text("Удерживайте элемент, чтобы добавить в избранное.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (filter == "Мои") "Ваши изображения хранятся на устройстве. Удерживайте элемент для управления."
+                            else "Удерживайте элемент, чтобы добавить в избранное.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (tab == "gif") item(span = { GridItemSpan(maxLineSpan) }) {
                         PickerRow(Icons.Outlined.Gif, "Выбрать GIF на устройстве", "Анимированное изображение до 100 МБ при совместимых версиях", onGifFile)
                     }
+                    if (tab == "gif" && onKlipy != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                        PickerRow(Icons.Outlined.Gif, "GIF из интернета — KLIPY", "Отдельный внешний каталог", onKlipy)
+                    }
+                    if (filter == "Мои") item(span = { GridItemSpan(maxLineSpan) }) {
+                        val kind = CustomArtKind.fromTab(tab)
+                        TextButton({ editor = kind }) { Text("＋ Создать ${kind.title}") }
+                    }
                     if (shown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text("Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (filter == "Мои") "Пока нет своих изображений." else "Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     items(shown, key = { it.key }) { a ->
-                        ArtworkTile(a, a.key in favorites, { used(a.key); onArt(a.key, a.gif) }, { favorite(a.key) })
+                        val item = own.firstOrNull { it.key == a.key }
+                        ArtworkTile(a, a.key in favorites, { used(a.key); onArt(a.key, a.gif) },
+                            { if (item == null) favorite(a.key) else managed = item },
+                            localFile = item?.let { customStore.file(it.key) }, animate = a.key in animateKeys)
                     }
                     if (tab == "gif" && filter == "Недавние") {
                         items(recentGifs.filter { it.name.contains(query, true) }.take(12), span = { GridItemSpan(maxLineSpan) }) { att ->
                             PickerRow(Icons.Outlined.Gif, att.name, "Недавнее вложение") { onRecent(att) }
                         }
                     }
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    if (tab != "emoji") item(span = { GridItemSpan(maxLineSpan) }) {
                         TextButton({ showLicenses = true }) { Text("Авторы и лицензии коллекции") }
                     }
                 }
             }
         }
         PickerTabs(mediaTabs, tab) { tab = it }
+    }
+    editor?.let { kind ->
+        CustomMediaEditor(kind, customStore, onClose = { editor = null }) { item, send ->
+            editor = null
+            ownArt = listOf(item) + ownArt.filterNot { it.key == item.key }
+            filter = "Мои"; query = ""
+            if (send) { used(item.key); onArt(item.key, item.kind == CustomArtKind.GIF) }
+        }
+    }
+    managed?.let { item ->
+        AlertDialog(
+            onDismissRequest = { managed = null },
+            title = { Text(item.label) },
+            text = { Column {
+                Text("Уже отправленные сообщения не изменятся при удалении из коллекции.")
+                TextButton({ favorite(item.key); managed = null }) { Text(if (item.key in favorites) "Убрать из избранного" else "В избранное") }
+            } },
+            confirmButton = {
+                TextButton({
+                    managed = null
+                    mediaScope.launch {
+                        val deleted = withContext(Dispatchers.IO) { customStore.delete(item.key) }
+                        if (deleted) {
+                            ownArt = ownArt.filterNot { it.key == item.key }
+                            recent = recent.filterNot { it == item.key }; writeList(ctx, "recent", recent)
+                            favorites = favorites.filterNot { it == item.key }; writeList(ctx, "fav", favorites)
+                        } else actions.toast("Не удалось удалить изображение")
+                    }
+                }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton({ managed = null }) { Text("Отмена") } },
+        )
     }
 }
 
@@ -702,7 +797,8 @@ private fun MediaDraftBar(
 }
 
 /** Bundled BAG media: copies an allowlisted small asset to a temporary file. */
-internal fun stageBagArt(ctx: Context, key: String): File? = runCatching {
+internal fun stageBagArt(ctx: Context, key: String, owner: String = ""): File? = runCatching {
+    if (CustomArtKind.fromKey(key) != null) return@runCatching CustomMediaStore(ctx, owner).stage(key)
     require(bagArt.any { it.key == key })
     val target = File.createTempFile("bag_art_", if (key.endsWith(".gif")) ".gif" else ".png", ctx.cacheDir)
     try {
