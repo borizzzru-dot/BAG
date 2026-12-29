@@ -925,11 +925,48 @@ def main():
             tap("Smoke Peer")
             find("Smoke outgoing")
             focus_bounds=bounds("Прикрепить")
-            tap("Сообщение")
-            time.sleep(.35)
-            ime_shown=bool(re.search(r"mInputShown\s*=\s*true",shell("dumpsys","input_method")))
-            moved=bounds("Прикрепить")[1] < focus_bounds[1]-20
-            print(f"Focused composer: software IME={ime_shown}, moved={moved}",flush=True)
+            emoji_bounds=bounds("Эмодзи")
+            # An empty BasicTextField exports an EditText node, but its separate
+            # decorative placeholder "Сообщение" need not be in the UI dump.
+            # Locate the actual composer edit field, not its painted text.
+            left,right=emoji_bounds[2],focus_bounds[0]
+            top,bottom=focus_bounds[1],focus_bounds[3]
+            assert right-left>=24 and bottom>top, f"Invalid composer geometry: {emoji_bounds}, {focus_bounds}"
+            candidates=[]
+            for node in nodes():
+                if "EditText" not in node.get("class","") and node.get("editable")!="true":
+                    continue
+                x1,y1,x2,y2=map(int,re.findall(r"\d+",node.attrib["bounds"]))
+                overlap=max(0,min(right,x2)-max(left,x1))*max(0,min(bottom,y2)-max(top,y1))
+                if overlap>0:
+                    candidates.append((overlap,(x1,y1,x2,y2)))
+            if candidates:
+                _,(x1,y1,x2,y2)=max(candidates,key=lambda item:item[0])
+                # Clamp to the composer gap in case accessibility expanded its hit bounds.
+                x=(max(left,x1)+min(right,x2))//2
+                y=(max(top,y1)+min(bottom,y2))//2
+                print(f"Focusing composer EditText bounds {(x1,y1,x2,y2)}",flush=True)
+            else:
+                # On Compose/OEM versions hiding empty editable semantics, tap
+                # the measured text area bounded by the two actual composer icons.
+                x,y=(left+right)//2,(top+bottom)//2
+                print(f"Focusing composer text area at {(x,y)}",flush=True)
+            shell("input","tap",str(x),str(y))
+            deadline=time.monotonic()+8
+            focused=ime_shown=moved=False
+            while time.monotonic()<deadline:
+                visible=list(nodes())
+                focused=any(
+                    ("EditText" in n.get("class","") or n.get("editable")=="true") and n.get("focused")=="true"
+                    for n in visible
+                )
+                ime_shown=bool(re.search(r"mInputShown\s*=\s*true",shell("dumpsys","input_method")))
+                moved=bounds("Прикрепить")[1] < focus_bounds[1]-20
+                if focused or ime_shown or moved:
+                    break
+                time.sleep(.25)
+            print(f"Focused composer: edit focus={focused}, software IME={ime_shown}, moved={moved}",flush=True)
+            assert focused or ime_shown or moved, "Composer did not acquire real input focus"
             capture("glass-composer-focused")
             assert_chat_return_clean(glass_list,glass_composer,lambda:tap("Назад"),"glass-focused",ime_was_open=ime_shown or moved)
             find("Контакты")
