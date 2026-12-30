@@ -1,0 +1,21 @@
+name: Targeted BAG two-peer Workspace test
+on:
+  push:
+    branches: [test/dual-workspace-rn-v070]
+    paths: ['.github/workflows/workspace-dual-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  two-peer:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - run: (cd ../server && npm ci --omit=dev)
+      - run: npm ci
+      - name: Actual two encrypted Electron clients and simultaneous screen / camera / audio
+        run: |
+          sudo apt-get update -y && sudo apt-get install -y xvfb openbox libnss3 libgtk-3-0t64 libasound2t64 libgbm1 gnome-keyring dbus-x11
+          dbus-run-session -- bash -c 'set -e; printf "%s" "bag-ci-disposable-keyring" | gnome-keyring-daemon --unlock; eval "$(gnome-keyring-daemon --start --components=secrets)"; export GNOME_KEYRING_CONTROL BAG_TEST_OS_KEYRING=1 XDG_CURRENT_DESKTOP=GNOME; xvfb-run -a node --test --test-concurrency=1 test/simultaneous-call-ui.test.js'
