@@ -1,0 +1,67 @@
+/* Native BAG video workspace: a real four-feed gallery, no additional media owners.
+ * Keep the former classic call UI as an independent appearance. */
+.call .workspace-share,.call .workspace-devices,.call .workspace-full,.call .call-workspace-stage{display:none!important}
+html[data-layout="workspace"] .call:not(.min){background:#10151e;isolation:isolate}
+html[data-layout="workspace"] .call .stage{display:block;min-height:0;min-width:0;background:#10151e}
+html[data-layout="workspace"] .call video.remote,html[data-layout="workspace"] .call .pip,
+html[data-layout="workspace"] .call .self-pip,html[data-layout="workspace"] .call .main-tile-tools,
+html[data-layout="workspace"] .call .feed-label{display:none!important}
+html[data-layout="workspace"] .call .top{padding:12px 18px;background:#171d29;border-bottom:1px solid #ffffff12;min-height:57px;gap:12px}
+html[data-layout="workspace"] .call .top>div:first-child{min-width:0;display:flex;align-items:center;gap:9px;overflow:hidden;white-space:nowrap}
+html[data-layout="workspace"] .call .top>div:first-child>b{overflow:hidden;text-overflow:ellipsis}
+html[data-layout="workspace"] .call .top>div:first-child>span{font-size:12px;overflow:hidden;text-overflow:ellipsis;margin-left:0!important}
+html[data-layout="workspace"] .call .ctl{padding:9px 15px!important;gap:9px!important;bottom:12px!important;left:50%;right:auto;transform:translateX(-50%);background:#242d3eea!important;border:1px solid #ffffff18;border-radius:20px;box-shadow:0 8px 30px #0007;pointer-events:auto;max-width:calc(100% - 22px)}
+html[data-layout="workspace"] .call .ctl .cbtn{width:46px;height:46px;border-radius:13px;margin:0;flex:0 0 46px}
+html[data-layout="workspace"] .call .ctl .cbtn.more{width:46px;height:46px;opacity:1}
+html[data-layout="workspace"] .call .ctl .workspace-share,html[data-layout="workspace"] .call .ctl .workspace-devices,html[data-layout="workspace"] .call .workspace-full{display:grid!important}
+html[data-layout="workspace"] .call .ctl .workspace-share:not(.share-on){background:#33415b}
+html[data-layout="workspace"] .call .ctl .workspace-share.share-on{background:#356a9d}
+html[data-layout="workspace"] .call .ctl .cbtn:disabled{opacity:.45;cursor:not-allowed}
+html[data-layout="workspace"] .call .ctl .cbtn:focus-visible,html[data-layout="workspace"] .call .workspace-feed button:focus-visible,html[data-layout="workspace"] .call .workspace-feed video:focus-visible{outline:2px solid #a4c7ff;outline-offset:2px}
+html[data-layout="workspace"] .call .call-workspace-stage:not([hidden]){display:grid!important;position:absolute;inset:70px 14px 106px;gap:10px;min-height:0;min-width:0;z-index:1;grid-auto-flow:row}
+html[data-layout="workspace"] .call .call-workspace-stage[hidden],html[data-layout="workspace"] .call .workspace-feed[hidden],html[data-layout="workspace"] .call .workspace-feed-status[hidden]{display:none!important}
+html[data-layout="workspace"] .call .call-workspace-stage[data-grid="yes"]{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));}
+html[data-layout="workspace"] .call .call-workspace-stage[data-grid="yes"][data-count="2"]{grid-template-rows:minmax(0,1fr)}
+html[data-layout="workspace"] .call .call-workspace-stage[data-grid="yes"][data-count="3"] .feed-primary{grid-row:span 2}
+html[data-layout="workspace"] .call .call-workspace-stage[data-grid="no"]{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:minmax(0,1fr) minmax(84px,23%)}
+html[data-layout="workspace"] .call .call-workspace-stage[data-grid="no"] .feed-primary{grid-column:1/-1;grid-row:1}
+html[data-layout="workspace"] .call .call-workspace-stage[data-count="1"]{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+html[data-layout="workspace"] .call .call-workspace-stage[data-count="1"] .workspace-feed{grid-column:1;grid-row:1}
+html[data-layout="workspace"] .call .workspace-feed{position:relative;border:1px solid #ffffff16;border-radius:12px;overflow:hidden;min-width:0;min-height:0;background:#05080d;box-shadow:0 4px 12px #0003}
+html[data-layout="workspace"] .call .workspace-feed video{display:block;width:100%;height:100%;background:#05080d;cursor:pointer;object-fit:contain}
+html[data-layout="workspace"] .call .workspace-feed-title{position:absolute;bottom:9px;left:9px;max-width:calc(100% - 18px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#f5f8fd;font-size:12px;line-height:1.3;font-weight:600;padding:6px 9px;background:#111827d9;border-radius:7px;pointer-events:none}
+html[data-layout="workspace"] .call .workspace-feed-status{position:absolute;inset:37px 10px;display:grid;place-items:center;text-align:center;font-size:12px;line-height:1.4;color:#c1c9d8;pointer-events:none;background:#111827d4;border-radius:5px}
+html[data-layout="workspace"] .call .workspace-feed .tile-tools{position:absolute;right:8px;top:8px;left:auto;bottom:auto;display:flex;gap:3px;padding:4px;border:1px solid #ffffff16;border-radius:9px;background:#141d2be8;z-index:2}
+html[data-layout="workspace"] .call .workspace-feed .tile-tools button{min-width:28px;width:28px;height:29px;min-height:29px;padding:0;border-radius:6px;font-size:16px;color:#fff;background:transparent;display:grid;place-items:center}
+html[data-layout="workspace"] .call .workspace-feed .tile-tools button:hover{background:#4a5d7c}
+html[data-layout="workspace"] .call .window-chips{z-index:4;top:62px;right:14px;left:14px;margin-top:0;max-height:48px;overflow:auto;justify-content:flex-start}
+html[data-layout="workspace"] .call:has(.window-chips[style*="flex"]) .call-workspace-stage{top:115px}
+html[data-layout="workspace"] .call .share-badge{left:14px;bottom:78px;padding:5px 9px;background:#213b55;max-width:calc(100% - 28px);font-size:11px;display:flex;gap:10px;align-items:center}
+html[data-layout="workspace"] .call.focus-video .call-workspace-stage:not([hidden]){inset:0;border-radius:0;gap:3px;background:#000}
+html[data-layout="workspace"] .call.focus-video .workspace-feed{border-radius:0;border:0}
+html[data-layout="workspace"] .call.focus-video .workspace-feed-title,html[data-layout="workspace"] .call.focus-video .workspace-feed .tile-tools{display:none!important}
+html[data-layout="workspace"] .call .pttbadge{bottom:78px;z-index:4}
+@media(max-width:900px){
+  html[data-layout="workspace"] .call .ctl .cbtn{width:39px;height:39px;flex-basis:39px}
+  html[data-layout="workspace"] .call .ctl{gap:6px!important;padding:7px 10px!important}
+  html[data-layout="workspace"] .call .workspace-feed .tile-tools{gap:2px}
+  html[data-layout="workspace"] .call .workspace-feed .tile-tools button{width:25px;height:26px;min-width:25px}
+}
+@media(max-width:650px){
+  html[data-layout="workspace"] .call .ctl{gap:4px!important;padding:5px 7px!important}
+  html[data-layout="workspace"] .call .ctl .cbtn{width:35px;height:35px;flex-basis:35px}
+  html[data-layout="workspace"] .call .workspace-feed-title{font-size:11px;left:5px;bottom:5px}
+  html[data-layout="workspace"] .call .call-workspace-stage{left:8px!important;right:8px!important;gap:7px!important}
+}
+@media(prefers-reduced-motion:reduce){html[data-layout="workspace"] .call .cbtn{transition:none}}
+
+html[data-layout="workspace"] .workspace-callbar{position:fixed;left:auto;right:14px;top:auto!important;bottom:14px;width:min(320px,calc(100vw - 28px));display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:10px;border:1px solid #ffffff20;border-radius:15px;box-shadow:0 12px 30px #0008;background:#182335;color:#f3f6fb;cursor:default}
+html[data-layout="workspace"] .workspace-callbar video{height:clamp(80px,18vh,150px);width:100%;object-fit:contain;border-radius:9px;background:#06080b}
+html[data-layout="workspace"] .workspace-callbar video[hidden]{display:none}
+html[data-layout="workspace"] .mini-call-meta{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px;font-size:12px}
+html[data-layout="workspace"] .mini-call-meta b{flex-basis:100%;font-size:14px;overflow:hidden;text-overflow:ellipsis}
+html[data-layout="workspace"] .mini-call-status{color:#b8c6db}
+html[data-layout="workspace"] .mini-call-actions{display:flex;gap:6px}
+html[data-layout="workspace"] .mini-call-actions button{padding:7px 8px;border-radius:8px;background:#354862;color:white;font-size:11px;flex:1;white-space:nowrap}
+html[data-layout="workspace"] .mini-call-actions .mini-end{background:#bc3b45}
+html[data-layout="workspace"] .mini-call-actions .mini-mic[aria-pressed="false"]{background:#4c333b}

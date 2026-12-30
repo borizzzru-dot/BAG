@@ -100,7 +100,7 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.until(`document.querySelector('.call .cbtn[title="Микрофон"]').classList.contains('off')`);
   // показ экрана со звуком системы с выбором из списка
   // панель: только нужные кнопки + шестерёнка слева; остальное в её меню; плашки-подложки нет
-  assert.equal(await a.ev(`[...document.querySelectorAll('.call .ctl > button')].map(b=>b.title).join('|')`), 'Ещё|Микрофон|Камера|Чат|Завершить');
+  assert.equal(await a.ev(`[...document.querySelectorAll('.call .ctl > button')].filter(b=>getComputedStyle(b).display!=='none').map(b=>b.title).join('|')`), 'Ещё|Микрофон|Камера|Чат|Завершить');
   assert.equal(await a.ev(`getComputedStyle(document.querySelector('.call .ctl'),'::before').display`), 'none');
   await a.ev(`document.querySelector('.call .cbtn[title="Ещё"]').click()`);
   await a.until(`!!document.querySelector('.moremenu .mi[title="Показать экран"]')`);

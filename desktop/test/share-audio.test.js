@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {chooseAudioRoute,playOnSink} from '../src/core/audio-route.js';
+import { CallScope } from '../src/core/call-policy.js';
 import { GroupCall } from '../src/core/group.js';
 import { CallManager, defaultMediaPrefs, validScreenMid } from '../src/core/call.js';
 import { ownAudioExcluded, SHARE_AUDIO_CONSTRAINTS, shareVolume } from '../src/core/shareaudio.js';
@@ -280,4 +281,71 @@ test('sink switch failure falls back to system and stale request cannot overwrit
   const calls=[],el={async setSinkId(id){calls.push(id);if(id==='missing')throw Error('gone');}};
   assert.equal(await playOnSink(el,'missing'),false);assert.deepEqual(calls,['missing','']);
   const a=playOnSink(el,'old'),b=playOnSink(el,'next');await Promise.all([a,b]);assert.equal(calls.at(-1),'next');assert.ok(!calls.includes('old'));
+});
+
+
+test('temporarily muted remote camera and screen keep distinct presentation streams; own screen excludes audio',()=>{
+  const {cm}=setup([]),cam={kind:'video',id:'cam',readyState:'live',muted:false},remote={kind:'video',id:'screen',readyState:'live',muted:false},sys=track('audio'),local=track('video');local.readyState='live';
+  cm.s.dualVideo=true;cm.s.peerSharing=true;
+  cm.remoteScreenMid='r2';cm.pc.getTransceivers=()=>[{mid:'1',receiver:{track:cam}},{mid:'r2',receiver:{track:remote}}];
+  cm.remote.addTrack(cam);cm.remote.addTrack(remote);cm.remote.addTrack(sys);
+  const c=cm.remoteVideoStream('camera'),r=cm.remoteVideoStream('screen');assert.deepEqual(c.getTracks(),[cam]);assert.deepEqual(r.getTracks(),[remote]);
+  cam.muted=true;remote.muted=true;assert.equal(cm.remoteVideoStream('camera'),c);assert.equal(cm.remoteVideoStream('screen'),r);
+  cm.screen=stream(local,sys);const own=cm.localScreenStream();assert.deepEqual(own.getTracks(),[local]);assert.equal(cm.localScreenStream(),own);
+  local.readyState='ended';assert.equal(cm.localScreenStream(),null);
+  remote.readyState='ended';assert.equal(cm.remoteVideoStream('screen'),null);assert.equal(cm.remoteVideoStream('camera'),c);
+});
+
+function scopedFixture(){
+ const events={},sent=[],client={conn:'online',me:'z-user',myDeviceId:'aaaaaaaaaaaa',on(k,f){events[k]=f},async sendCall(m){sent.push(m);return true;}};
+ const cm=new CallManager(client,()=>({...defaultMediaPrefs(),xenc:'off'}),{mediaDevices:{},native:{}});
+ return {cm,sent,events,signal(m){return events['call-signal']({...m,from:'a-peer',fromDevice:'bbbbbbbbbbbb',toDevice:'aaaaaaaaaaaa'});}};
+}
+
+test('stale call-end and reject from the same contact cannot terminate a newer scoped call',async()=>{
+ const {cm,signal}=scopedFixture();cm.s={peer:'a-peer',phase:'active',startedAt:Date.now()};
+ cm.callScope=new CallScope('new-call','bbbbbbbbbbbb',true);
+ cm.pc={close(){this.closed=true;}};const pc=cm.pc;
+ await signal({type:'call-end',cid:'old-call'});await signal({type:'call-reject',cid:'old-call',reason:'busy'});
+ assert.equal(cm.pc,pc);assert.equal(cm.s.phase,'active');
+ await signal({type:'call-end',cid:'new-call'});assert.equal(cm.s,null);assert.equal(pc.closed,true);
+});
+
+test('polite simultaneous offer rollback answers peer first and reoffers own pending screen; ICE waits for SDP',async()=>{
+ const {cm,sent,signal}=scopedFixture();
+ const scope=new CallScope('simul','bbbbbbbbbbbb',true);cm.s={peer:'a-peer',phase:'active',dualVideo:true,sharing:true,peerSharing:false};cm.callScope=scope;cm.remoteSet=true;
+ const trace=[];let release;
+ const hold=new Promise(r=>release=r);
+ const pc={signalingState:'have-local-offer',getTransceivers:()=>[{receiver:{track:{kind:'video'}},mid:'cam'}],getSenders:()=>[],
+   async setLocalDescription(d){trace.push('local:'+d.type);this.localDescription=d;this.signalingState=d.type==='offer'?'have-local-offer':'stable';},
+   async setRemoteDescription(d){trace.push('remote:'+d.type);await hold;this.signalingState='have-remote-offer';},
+   async createAnswer(){trace.push('answer');return {type:'answer',sdp:'v=0'};},
+   async createOffer(){trace.push('reoffer');return {type:'offer',sdp:'v=0'};},
+   async addIceCandidate(){trace.push('ice');},
+   close(){}};
+ cm.pc=pc;
+ const offer='v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:peer-share\r\na=sendonly\r\n';
+ const pending=signal({type:'call-sdp',cid:'simul',sdpType:'offer',sdp:offer,dv:1,share:true,screenMid:'peer-share'});
+ const ice=signal({type:'ice',cid:'simul',candidate:'fake',sdpMid:'peer-share'});
+ await routeUntil(()=>trace.includes('remote:offer'));assert.deepEqual(trace,['local:rollback','remote:offer']);release();
+ await Promise.all([pending,ice]);await routeUntil(()=>trace.includes('reoffer'));
+ assert.deepEqual(trace.slice(0,5),['local:rollback','remote:offer','answer','local:answer','ice']);
+ assert.equal(cm.remoteScreenMid,'peer-share');assert.equal(cm.s.peerSharing,true);assert.equal(cm.pc,pc);
+ assert.equal(sent[0].sdpType,'answer');assert.equal(sent[1].sdpType,'offer');cm.hangUp();
+});
+
+test('stale initial media permission cannot attach a microphone to a newer call',async()=>{
+ let releaseOld,requested=0;const old=track('audio'),fresh=track('audio');old.id='old';fresh.id='fresh';
+ const p=new Promise(resolve=>releaseOld=()=>resolve(new MediaStream([old])));
+ class PC {
+  constructor(){this.senders=[];this.signalingState='stable';}
+  addTrack(t){const s=sender(t);this.senders.push(s);return s;}
+  getSenders(){return this.senders;}getTransceivers(){return [];}
+  async createOffer(){return {type:'offer',sdp:'v=0'};}async setLocalDescription(d){this.localDescription=d;}
+  async getStats(){return new Map();}close(){}
+ }
+ const md={async getUserMedia(){return ++requested===1?p:new MediaStream([fresh]);},async enumerateDevices(){return [];},addEventListener(){},removeEventListener(){}};
+ const cm=new CallManager({conn:'online',on(){},async sendCall(){return true;}},()=>({...defaultMediaPrefs(),xenc:'off'}),{mediaDevices:md,RTCPeerConnection:PC,native:{}});
+ const a=cm.startCall('a',false);await routeUntil(()=>requested===1);cm.hangUp();const b=cm.startCall('b',false);await b;releaseOld();await a;
+ assert.equal(cm.s.peer,'b');assert.equal(cm.mic,fresh);assert.equal(old.stopped,true);assert.equal(fresh.stopped,false);cm.hangUp();
 });
