@@ -468,13 +468,16 @@ export function openContactPicker(peer) {
 }
 
 /** Выбор источника показа экрана (свой диалог вместо системного, чтобы был выбор «со звуком»). */
-export async function pickScreen({switching=false}={}) {
+export async function pickScreen({switching=false,switchGuard=null}={}) {
+  if(switchGuard&&!await switchGuard())return null;
   const items = await ctx.native.listScreens();
   const capability=await ctx.native.screenAudioCapability?.().catch(()=>({mode:'none'}))||{mode:'none'};
   const groupMode=ctx.calls.s?.phase!=='active';
   const endpointMode=capability.mode==='endpoint'&&!groupMode;
   const routes=endpointMode&&typeof AudioContext.prototype.setSinkId==='function'?distinctOutputRoutes(await navigator.mediaDevices.enumerateDevices().catch(()=>[])):[];
+  if(switchGuard&&!await switchGuard())return null;
   return new Promise((res) => {
+    let guardTimer=null,guardBusy=false;
     const workspace=document.documentElement.dataset.layout==='workspace';
     let sel = workspace||switching?null:(items.find(s=>s.screen)?.id||items[0]?.id),audio=ctx.prefs.shareAudio,done=false,route='',profile=ctx.prefs.shareProfile||'custom',kind='window';
     const filter=h('div',{class:'share-picker-tabs'});
@@ -482,7 +485,7 @@ export async function pickScreen({switching=false}={}) {
     const tab=(label,next)=>h('button',{type:'button',class:'btn','aria-pressed':String(kind===next),onclick:()=>choose(next)},label);
     const quality=h('select',{class:'inp','aria-label':'Режим трансляции',onchange:e=>{profile=e.target.value;}},[['custom','Мои настройки'],...Object.entries(SHARE_PROFILES).map(([k,v])=>[k,v.label])].map(([v,label])=>h('option',{value:v,selected:v===profile},label)));
     const picked=h('p',{class:'hint','aria-live':'polite'});
-    const fin = (v) => { if (!done) { done = true; res(v); } };
+    const fin = (v) => { if (!done) { done = true;clearInterval(guardTimer);res(v); } };
     const grid = h('div', { class: 'shots' });
     const draw=()=>{
       clear(grid);filter.replaceChildren(tab('Приложения','window'),tab('Экраны','screen'),tab('Все источники','all'));
@@ -492,13 +495,14 @@ export async function pickScreen({switching=false}={}) {
       picked.textContent=sel?'Будет показано: '+(items.find(s=>s.id===sel)?.name||''):'Сначала выберите конкретное окно или экран.';
       const submit=mm.el.querySelector('.dlg-f .primary');if(submit)submit.disabled=!sel;
     };
-    const go = () => { if (!sel) return; ctx.prefs.shareProfile=profile;ctx.prefs.shareAudio=audio;savePrefs();fin({ id: sel, audio:groupMode?false:endpointMode?!!route:audio, ...(endpointMode&&route?{route}: {}) }); mm.close(); };
+    const go = async () => { if (!sel||done) return;if(switchGuard&&!await switchGuard()){mm.close();return;}if(done)return;ctx.prefs.shareProfile=profile;ctx.prefs.shareAudio=audio;savePrefs();fin({ id: sel, audio:groupMode?false:endpointMode?!!route:audio, ...(endpointMode&&route?{route}: {}) }); mm.close(); };
     const mm = modal(switching?'Сменить источник трансляции':'Что показать?', h('div', null, workspace?filter:null, grid,picked,groupMode?null:h('label',{class:'field'},h('span',null,'Режим трансляции'),quality),h('p',{class:'hint'},'Разрешение и FPS — верхние пределы. Реальное качество зависит от окна, видеокарты и сети. '+(switching?'Текущий показ остановится только после подтверждения.':'')), !groupMode?h('p',{class:'hint'},'При передаче системного звука могут быть слышны другие приложения и уведомления, даже если выбрано одно окно игры.'):null,groupMode?h('p',{class:'hint'},'В групповом звонке сейчас доступна демонстрация без системного звука и с ограниченным битрейтом.'):endpointMode?h('div',null,
       h('label',{class:'field'},h('span',null,'Звук экрана (Windows 10)'),h('select',{class:'inp','aria-label':'Устройство для голоса собеседника',onchange:e=>{route=e.target.value;}},h('option',{value:''},'Только экран, без системного звука'),routes.map(d=>h('option',{value:d.id},'Голос звонка: '+d.label)))),
       h('p',{class:'hint'},routes.length?'Системный звук будет захватываться с устройства Windows по умолчанию: '+routes[0].defaultLabel+'. Выберите другое устройство для голоса собеседника (например USB-гарнитуру). При смене или отключении аудиоустройства передача системного звука остановится.':'Для передачи системного звука без эха на Windows 10 нужны два подтверждённо разных аудиовыхода. Выберите отдельную гарнитуру и повторите показ. Пока доступен показ без звука.'))
       :h('div',null,setrow('Передавать звук компьютера','Без звука самого звонка (Windows 11 и новее)',sw(audio,(v)=>{audio=v;})),h('p',{class:'hint'},capability.mode==='process'?'При показе отдельного окна передаётся системный звук, а не только звук игры: другие приложения и уведомления могут быть слышны. Звук самого звонка исключается только при подтверждённой поддержке.':'Без безопасного захвата системного звука доступен только показ изображения.'))),
       { cls: 'lg', onClose: () => fin(null), buttons: [{ label: 'Отмена' }, { label: 'Показать', cls: 'primary', onclick: () => { go(); return false; } }] });
     draw();
+    if(switchGuard)guardTimer=setInterval(async()=>{if(done||guardBusy)return;guardBusy=true;try{if(!await switchGuard())mm.close();}catch{mm.close();}finally{guardBusy=false;}},400);
   });
 }
 export function lightbox(url) { const l = h('div', { class: 'lightbox', onclick: () => l.remove() }, h('img', { src: url })); uiDocument().body.append(l); }

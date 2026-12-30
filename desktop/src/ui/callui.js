@@ -8,7 +8,7 @@ import { callVideoTransform } from './video-orientation.js';
 import {playOnSink} from '../core/audio-route.js';
 import {openEndpointOutput} from '../core/endpoint-route.js';
 import { captionInset } from './caption-style.js';
-import {newWindowLayout,changeMode,WINDOW_ROLES,ROLE_LABELS,windowRole,normalizeFloat,placeFloat,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,compactSelfRole,presentationGain,measuredVideoLabel,selectAutoRole} from './call-window-layout.js';
+import {newWindowLayout,changeMode,WINDOW_ROLES,ROLE_LABELS,windowRole,normalizeFloat,placeFloat,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,compactSelfRole,presentationGain,measuredVideoLabel,canSwitchShare,selectAutoRole} from './call-window-layout.js';
 
 let overlay = null, incoming = null, timer = null, popEl = null;
 let focusEngaged=false,focusPending=false,focusActiveSent=false,focusChatRestore=false,focusEpoch=0,selfHidden=false,selfTrack=null,selfStream=null;
@@ -707,7 +707,7 @@ button:disabled{opacity:.42;cursor:not-allowed}button[aria-pressed=true]{backgro
 .stage-avatar:not([hidden]){position:absolute;inset:0;display:grid;place-items:center;background:#314253;font-size:40px;cursor:pointer}
 .stage-gallery[data-grid=no]:not([data-count="1"]){grid-template-columns:repeat(3,minmax(0,1fr));justify-content:center}.stage-gallery[data-grid=no][data-count="2"]{grid-template-columns:1fr}.stage-gallery[data-grid=no][data-count="3"]{grid-template-columns:repeat(2,minmax(0,1fr))}.stage-gallery[data-grid=no] .stage-feed:not(.stage-primary):not(.compact-self){width:min(100%,220px);aspect-ratio:16/9;align-self:center;justify-self:center}
 .stage-feed.compact-self{position:absolute;right:10px;bottom:10px;width:clamp(80px,18%,170px);aspect-ratio:16/9;z-index:2}
-.stage-gallery{position:relative}.stage-strip-toggle{position:absolute;left:50%;bottom:26%;transform:translateX(-50%);z-index:5;background:#34343b;border-radius:13px;white-space:nowrap}.stage-strip-toggle[aria-pressed=false]{bottom:8px}
+.stage-gallery{position:relative}.stage-switch-notice{position:absolute;bottom:80px;left:50%;transform:translateX(-50%);max-width:85%;padding:10px 12px;z-index:10;background:#453435;color:white;border-radius:8px;text-align:center}.stage-strip-toggle{position:absolute;left:50%;bottom:26%;transform:translateX(-50%);z-index:5;background:#34343b;border-radius:13px;white-space:nowrap}.stage-strip-toggle[aria-pressed=false]{bottom:8px}
 .stage-feed.speaking{outline:2px solid #43ba7b;outline-offset:-2px}.stream-metrics,.stream-live{position:absolute;z-index:1;border-radius:4px;padding:3px 6px;background:#242528cc;color:white;font-size:11px;pointer-events:none}.stream-metrics{top:7px;right:8px}.stream-live{top:7px;left:8px;background:#b63042}.stage-tools{opacity:0;z-index:2}.stage-feed:hover .stage-tools,.stage-feed:focus-within .stage-tools{opacity:1}
 .stage-controls button[data-stage-action="end"]{background:#d63b4e;margin-inline:4px 8px}
 body.idle-controls:not(:has(:focus-visible)) .stage-head,body.idle-controls:not(:has(:focus-visible)) .stage-controls{opacity:0;pointer-events:none}
@@ -768,8 +768,22 @@ async function stageDeviceMenu(w,anchor,section='all'){
   if(section!=='cam')items.push({sep:true},...volItems(),{head:'Обработка голоса'},...['voice','studio'].map(profile=>({label:profile==='voice'?'Голос (эхо и шумоподавление)':'Студия (без обработки)',check:['aec','ns','agc'].every(k=>ctx.prefs[k]===(profile==='voice')),fn:()=>{for(const k of ['aec','ns','agc'])ctx.prefs[k]=profile==='voice';savePrefs();window.dispatchEvent(new Event('bag-prefs'));}})));
   cmenu(w.document,r.left,r.top-240,items);
 }
-function stageScreenShare(w,switching=false){
+async function checkShareSwitch(w=null){
+  const calls=ctx.calls,pc=calls.pc;if(!calls.s?.sharing)return true;
+  let safe=false;
+  try{await maintainCaptureState();const state=await ctx.native.callWindowState();safe=calls.pc===pc&&calls.s?.phase==='active'&&canSwitchShare(!!calls.s.sharing,state);}
+  catch{}
+  if(!safe){
+    const note='Сначала остановите текущий показ: защита окна выбора от захвата не подтверждена.';
+    if(w&&!w.closed){const el=w.document.createElement('div');el.className='stage-switch-notice';el.setAttribute('role','status');el.textContent=note;w.document.body.append(el);setTimeout(()=>el.remove(),6500);}
+    else toast(note,6500);
+  }
+  return safe;
+}
+async function stageScreenShare(w,switching=false){
   if(ctx.calls.s?.sharing&&!switching){void ctx.calls.stopShare();return;}
+  if(switching&&!await checkShareSwitch(w))return;
+  if(stagePop!==w||w.closed||ctx.calls.s?.phase!=='active')return;
   // The trusted picker lives in the main window. Redock before showing it,
   // never create a second getDisplayMedia owner or an invisible prompt.
   returnWholeStage(w,true);void onShare(switching);
@@ -1300,7 +1314,9 @@ async function onShare(switching=false) {
   if(calls.sharePreparing||calls.shareStopping||sharePickerOpen||calls.s?.phase!=='active')return;
   sharePickerOpen=true;
   try{
-    const pick=await pickScreen({switching});if(!pick||calls.pc!==pc||calls.s?.phase!=='active')return;
+    if(switching&&!await checkShareSwitch())return;
+    if(calls.pc!==pc||calls.s?.phase!=='active')return;
+    const pick=await pickScreen({switching,switchGuard:switching?()=>calls.pc===pc&&calls.s?.phase==='active'?checkShareSwitch():false:null});if(!pick||calls.pc!==pc||calls.s?.phase!=='active')return;
     if(switching&&calls.s.sharing)await calls.stopShare();
     if(calls.pc!==pc||calls.s?.phase!=='active'||calls.s.sharing)return;
     if(!await calls.startShare(pick))toast('Не удалось начать показ экрана; звонок продолжается');

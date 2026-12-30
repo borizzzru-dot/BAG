@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,compactSelfRole,presentationGain,measuredVideoLabel,selectAutoRole} from '../src/ui/call-window-layout.js';
+import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,compactSelfRole,presentationGain,measuredVideoLabel,canSwitchShare,selectAutoRole} from '../src/ui/call-window-layout.js';
 const {fitPresentationBounds}=createRequire(import.meta.url)('../window-bounds.js');
 test('per-call view state is separate by role and reset for the next call',()=>{
  const l=newWindowLayout();assert(changeMode(l,'remote','pop'));assert(changeMode(l,'screen','min'));assert(changeMode(l,'local','off'));
@@ -85,4 +85,10 @@ test('video readout is decoded geometry and measured playback FPS only',()=>{
  assert.equal(measuredVideoLabel(v,cache,2000),'180 × 400 · 24 FPS');
  v.videoWidth=320;v.videoHeight=180;v.srcObject={};assert.equal(measuredVideoLabel(v,cache,2500),'320 × 180');
  v.srcObject=null;assert.equal(measuredVideoLabel(v,cache,2600),'');
+});
+
+test('active stream source selection requires freshly confirmed main-window exclusion',()=>{
+ assert.equal(canSwitchShare(false,null),true);
+ for(const state of [null,{}, {exclude:false,mainProtected:true},{exclude:true,mainProtected:false}])assert.equal(canSwitchShare(true,state),false);
+ assert.equal(canSwitchShare(true,{exclude:true,mainProtected:true}),true);
 });

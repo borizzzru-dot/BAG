@@ -166,9 +166,12 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   await Promise.all([requireMedia(a,[30,70,218],997),requireMedia(b,[210,45,32],523)]);
   await a.ev("window.__priorScreen=__bag.calls.screen;document.querySelector('.call .more').click()");
   await a.ev("[...document.querySelectorAll('.moremenu button')].find(x=>x.textContent.includes('Сменить окно или качество')).click()");
-  await a.until("!!document.querySelector('.share-picker-tabs')");
-  await a.ev("document.querySelector('.dlg-f .btn:not(.primary)').click()");
-  assert.equal(await a.ev("__bag.calls.s.sharing&&__bag.calls.screen===window.__priorScreen"),true);
+  await a.until("document.querySelector('#toasts')?.textContent.includes('Сначала остановите текущий показ')");
+  assert.equal(await a.ev("__bag.calls.s.sharing&&__bag.calls.screen===window.__priorScreen&&!document.querySelector('.share-picker-tabs')"),true);
+  // The shortcut must share the exact same gate, and must not expose a picker.
+  await a.ev("document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyS',key:'S',ctrlKey:true,shiftKey:true,bubbles:true}))");
+  await sleep(250);
+  assert.equal(await a.ev("__bag.calls.s.sharing&&__bag.calls.screen===window.__priorScreen&&!document.querySelector('.share-picker-tabs')"),true);
   // Unprotected disposable Linux fixture must not leak the other participant
   // visually during its own capture. This does not prove Windows affinity.
   for(const x of [a,b]){
