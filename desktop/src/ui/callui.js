@@ -1007,6 +1007,7 @@ function build(s) {
   els.directSettings=h('button',{type:'button',class:'cbtn workspace-devices',title:'Настройки микрофона и звука','aria-label':'Настройки микрофона и звука',onclick:e=>void stageDeviceMenu(window,e.currentTarget,'audio')},'⌄');
   els.cameraSettings=h('button',{type:'button',class:'cbtn workspace-camera-devices','aria-label':'Настройки камеры',title:'Настройки камеры',onclick:e=>void stageDeviceMenu(window,e.currentTarget,'cam')},'⌄');
   els.directVolume=ctlBtn('volume','Громкость',e=>{const r=e.currentTarget.getBoundingClientRect();cmenu(document,r.left,r.top-190,volItems());},'workspace-volume');
+  els.sidebarCall=h('button',{class:'workspace-call-status',type:'button',title:'Активный звонок — открыть чат',onclick:()=>{if(stagePop?._ready)overlay?.classList.remove('stage-detached-main');else minimize(true);ctx.openChatById?.(ctx.calls.s?.peer);}},h('span',{class:'live-dot'},'●'),h('span',{class:'status-text'},'Звонок подключён'),h('span',{class:'status-duration'},''));
   els.stageDetached=h('div',{class:'stage-detached',hidden:true},'Звонок в отдельном окне',h('button',{onclick:()=>stagePop&&returnWholeStage(stagePop,true)},'Вернуть в BAG'));
 
   // остальные действия — в меню шестерёнки слева от кнопок
@@ -1030,7 +1031,7 @@ function build(s) {
   overlay = h('div', { class: 'call' },
     h('div', { class: 'top' }, h('div', null, els.title, els.sub), h('div',{class:'call-top-actions'},els.gridBtn,els.membersBtn,els.wholeStageBtn,els.workspaceFull,minb)),
     h('div', { class: 'stage' }, remote, els.who, els.mainLbl, els.mainTools, els.windowChips, els.pip, els.selfPip, els.workspaceStage, els.stageDetached, els.shareBadge, els.ptt),
-    h('div', { class: 'ctl' }, els.mic, els.directSettings, els.cam, els.cameraSettings, els.directShare, ctx.prefs.callChat === 'off' ? null : els.chatB, els.more, hang, els.directVolume));
+    h('div', { class: 'ctl' }, els.more, els.mic, els.directSettings, els.cam, els.cameraSettings, els.directShare, ctx.prefs.callChat === 'off' ? null : els.chatB, hang, els.directVolume));
   remote.addEventListener('contextmenu', remoteMenu);
   let focusClick=null,focusDown=null,focusDragged=false;
   remote.addEventListener('pointerdown',e=>{if(e.button===0){focusDown=[e.clientX,e.clientY];focusDragged=false;}});
@@ -1062,7 +1063,7 @@ function build(s) {
   document.addEventListener('click',e=>{if(!workspaceLayout()||!overlay||overlay.classList.contains('focus-video'))return;if(e.target.closest('.side .chat-i,.workspace-rail button')){if(stagePop?._ready)overlay.classList.remove('stage-detached-main');else if(!overlay.classList.contains('min')&&!chatOn)minimize(true);}}, {capture:true,signal:callUiAbort.signal});
   window.addEventListener('mousemove', (e) => { if (drag) { ox = e.clientX - drag[0]; oy = e.clientY - drag[1]; tf(); } },{signal:callUiAbort.signal});
   window.addEventListener('mouseup', () => { drag = null; },{signal:callUiAbort.signal});
-  document.body.append(overlay);installIdleControls(overlay);
+  document.body.append(overlay);overlay.append(els.sidebarCall);installIdleControls(overlay);
   installFloatDrag(els.pip,()=>windowRole(overlay?.dataset.secondaryRole));installFloatDrag(els.selfPip,()=> 'local');
   els.selfPip.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();cmenu(document,e.clientX,e.clientY,tileWindowItems('local'));});
   floatObserver=new ResizeObserver(placeFloatingTiles);floatObserver.observe(overlay.querySelector('.stage'));floatObserver.observe(els.pip);floatObserver.observe(els.selfPip);
@@ -1205,6 +1206,7 @@ function update(s) {
   els.shareRange.disabled = !s.shareAudio;
   els.shareRange.value = ctx.prefs.shareSendVolume ?? 100;
   els.shareLevel.textContent = s.shareAudio ? els.shareRange.value + '%' : 'недоступно';
+  if(els.sidebarCall){els.sidebarCall.hidden=s.phase!=='active';els.sidebarCall.querySelector('.status-duration').textContent=dur;}
   const bar=document.querySelector('.callbar .mini-call-duration,.callbar:not(.workspace-callbar) span:last-child');if(bar)bar.textContent=dur;
   refreshVideos();
 }

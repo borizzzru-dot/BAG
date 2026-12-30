@@ -117,3 +117,15 @@ html[data-layout=workspace] .call.stage-detached-main ~ .workspace-callbar{displ
   html[data-layout=workspace] .call .call-workspace-stage[data-grid=yes][data-count="2"]{grid-template-columns:1fr;grid-template-rows:1fr 1fr}
 }
 @media(prefers-reduced-motion:reduce){html[data-layout=workspace] .call .ctl,html[data-layout=workspace] .call .top,html[data-layout=workspace] .call .workspace-feed .tile-tools{transition:none}}
+.call .workspace-call-status{display:none}
+html[data-layout=workspace] .call .ctl .more{order:6}
+html[data-layout=workspace] .call .ctl .hang{order:7}
+html[data-layout=workspace] .call .ctl .workspace-volume{order:8}
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no]:not([data-count="1"]){grid-template-columns:repeat(3,minmax(0,1fr))}
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no] .workspace-feed:not(.feed-primary):not(.compact-self){width:min(100%,220px);aspect-ratio:16/9;align-self:center;justify-self:center}
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no] .feed-primary{width:100%}
+@media(min-width:960px){
+  html[data-layout=workspace] .call:not(.focus-video):not(.min):not(.with-chat) .workspace-call-status:not([hidden]){position:fixed;bottom:110px;left:65px;width:calc(clamp(208px,var(--bag-side-width,300px),min(460px,calc(100vw - 526px))) - 16px);display:flex;align-items:center;gap:8px;border:1px solid #ffffff25;background:#26272b;color:#e9eaed;padding:10px;border-radius:8px;z-index:5;font-size:12px;text-align:left;white-space:nowrap}
+  html[data-layout=workspace] .workspace-call-status .live-dot{color:#4fb87a}
+  html[data-layout=workspace] .workspace-call-status .status-text{flex:1;overflow:hidden;text-overflow:ellipsis}
+}
