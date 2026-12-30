@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {DEFAULT_BAG_SERVER,LEGACY_BAG_SERVER,serverCandidates,callIceServers,browserNetworkBudget,videoBudget,availableOutgoing,tuneRtpSender,CallScope,validRoutingBody,callEnvelope} from '../src/core/call-policy.js';
+import {DEFAULT_BAG_SERVER,LEGACY_BAG_SERVER,serverCandidates,callIceServers,browserNetworkBudget,videoBudget,availableOutgoing,tuneRtpSender,CallScope,validRoutingBody,callEnvelope,shareConfiguration} from '../src/core/call-policy.js';
 import {register,qrLoginPayload} from '../src/core/client.js';
 
 test('managed signaling aliases prefer 443; custom address is never rewritten',()=>{
@@ -69,4 +69,13 @@ test('Android call scope pins cid and authenticated device after answer; old Win
   const outer=callEnvelope('call-sdp','fixture',body,'ciphertext');
   assert.ok(validRoutingBody(body,outer));
   assert.ok(!validRoutingBody(body,{...outer,cid:'old-call'}));
+});
+
+test('game, clarity and constrained share profiles are bounded, no upscaling or forced exact FPS',()=>{
+ const game=shareConfiguration({shareProfile:'game'}),clarity=shareConfiguration({shareProfile:'clarity'}),economy=shareConfiguration({shareProfile:'economy'});
+ assert.deepEqual(game.video,{width:{max:1920},height:{max:1080},frameRate:{ideal:60,max:60}});assert.equal(game.hint,'motion');
+ assert.equal(clarity.hint,'detail');assert.equal(clarity.fps,15);
+ assert.equal(economy.topBps,850000);assert.equal(economy.video.width.max,1280);
+ const invalid=shareConfiguration({shareProfile:'__proto__',shareRes:'x',shareFps:-999});assert.equal(invalid.fps,30);assert.equal(invalid.res,'1080');
+ const native=shareConfiguration({shareProfile:'custom',shareRes:'native',shareFps:60});assert.deepEqual(native.video,{frameRate:{ideal:60,max:60}});
 });

@@ -13,7 +13,7 @@ import {newWindowLayout,changeMode,WINDOW_ROLES,ROLE_LABELS,windowRole,normalize
 let overlay = null, incoming = null, timer = null, popEl = null;
 let focusEngaged=false,focusPending=false,focusActiveSent=false,focusChatRestore=false,focusEpoch=0,selfHidden=false,selfTrack=null,selfStream=null;
 const WHOLE_STAGE_NAME='bag-call-stage';
-let stagePop=null,speechPollPending=false,voiceActivity={remote:false,local:false};
+let stagePop=null,speechPollPending=false,speechTimer=null,voiceActivity={remote:false,local:false},voiceHold={remote:0,local:0},sharePickerOpen=false;
 let nativeWindow = {enabled:false,hidden:false,exclude:false,mainProtected:false}, autoPop = null, autoTrack = null, autoStream = null;
 let prepareTicket=null,nativeCapture=false,autoDenied=false,captureRequest=Promise.resolve(),captureEpoch=0;
 const popupProtection = new Map();
@@ -320,34 +320,60 @@ function screenMenuItems(){
     {label:'Громкость экрана',slider:{min:0,max:100,step:5,get:()=>ctx.prefs.volSys??100,set:v=>setPref('volSys',v),fmt:v=>v+'%'}},
     {label:'Приглушать экран, когда кто-то говорит',check:windowLayout.ducking,fn:()=>{windowLayout.ducking=!windowLayout.ducking;els.setVolume();}},
     {label:'Сила приглушения',slider:{min:0,max:100,step:5,get:()=>windowLayout.duckStrength,set:v=>{windowLayout.duckStrength=v;els.setVolume();},fmt:v=>v+'%'}},
-    {label:'Приближение',slider:{min:100,max:300,step:25,get:()=>windowLayout.screenZoom||100,set:v=>{windowLayout.screenZoom=v;refreshVideos();},fmt:v=>v+'%'}},
-    {label:'Сбросить приближение',fn:()=>{windowLayout.screenZoom=100;refreshVideos();}}];
+    {label:'Приближение',slider:{min:100,max:300,step:25,get:()=>windowLayout.screenZoom||100,set:v=>{windowLayout.screenZoom=v;if(v<=100)windowLayout.screenPan=null;refreshVideos();},fmt:v=>v+'%'}},
+    {label:'Сбросить приближение',fn:()=>{windowLayout.screenZoom=100;windowLayout.screenPan=null;refreshVideos();}}];
 }
 function setScreenZoom(e,role){
-  if(role!=='screen')return;e.preventDefault();windowLayout.screenZoom=Math.min(300,Math.max(100,(windowLayout.screenZoom||100)+(e.deltaY<0?25:-25)));refreshVideos();
+  if(role!=='screen')return;e.preventDefault();windowLayout.screenZoom=Math.min(300,Math.max(100,(windowLayout.screenZoom||100)+(e.deltaY<0?25:-25)));if(windowLayout.screenZoom===100)windowLayout.screenPan=null;refreshVideos();
 }
 function applyWorkspaceTransform(item,role){
-  item.video.style.transform=role==='local'&&ctx.prefs.mirror!==false?'scaleX(-1)':role==='screen'&&windowLayout.screenZoom>100?'scale('+windowLayout.screenZoom/100+')':'none';
+  const scale=(windowLayout.screenZoom||100)/100,pan=windowLayout.screenPan||{x:0,y:0};
+  // Clamp the translation relative to the scaled image so drag cannot lose it.
+  // Fit is still contain until the viewer explicitly zooms in.
+  const v=item.video,w=v.clientWidth,h=v.clientHeight;
+  const srcAspect=v.videoWidth/v.videoHeight,viewAspect=w/h;
+  const drawnW=srcAspect>viewAspect?w:h*srcAspect,drawnH=srcAspect>viewAspect?w/srcAspect:h;
+  const x=Number.isFinite(drawnW)?Math.max(0,(drawnW*scale-w)/2)*pan.x:0,
+    y=Number.isFinite(drawnH)?Math.max(0,(drawnH*scale-h)/2)*pan.y:0;
+  item.video.style.transform=role==='local'&&ctx.prefs.mirror!==false?'scaleX(-1)':role==='screen'&&scale>1?(x||y?'translate('+x+'px,'+y+'px) ':'')+'scale('+scale+')':'none';
   item.box.classList.toggle('speaking',role==='remote'?voiceActivity.remote:role==='local'&&voiceActivity.local);
   if(item.metrics){item.metrics.textContent=measuredVideoLabel(item.video,item.measure||=( {} ),performance.now());item.metrics.hidden=!item.metrics.textContent;}
+}
+function installScreenPan(video,role){
+ if(role!=='screen')return;
+ let start=null,dragged=false;
+ video.addEventListener('pointerdown',e=>{if(e.button!==0||!(windowLayout.screenZoom>100))return;const p=windowLayout.screenPan||{x:0,y:0};start={x:e.clientX,y:e.clientY,pan:p};dragged=false;});
+ video.addEventListener('pointermove',e=>{if(!start||!(e.buttons&1))return;const dx=e.clientX-start.x,dy=e.clientY-start.y;if(Math.hypot(dx,dy)<5&&!dragged)return;dragged=true;video.setPointerCapture?.(e.pointerId);
+   const scale=windowLayout.screenZoom/100,w=video.clientWidth,h=video.clientHeight,ar=video.videoWidth/video.videoHeight;
+   const drawnW=ar>w/h?w:h*ar,drawnH=ar>w/h?w/ar:h;
+   const clamp=v=>Math.min(1,Math.max(-1,v));
+   windowLayout.screenPan={x:clamp(start.pan.x+dx/Math.max(1,(drawnW*scale-w)/2)),y:clamp(start.pan.y+dy/Math.max(1,(drawnH*scale-h)/2))};refreshVideos();});
+ const end=()=>{start=null;};video.addEventListener('pointerup',end);video.addEventListener('pointercancel',()=>{end();dragged=false;});
+ video.addEventListener('click',e=>{if(dragged){e.stopImmediatePropagation();dragged=false;}},true);
 }
 async function pollVoiceActivity(){
  const calls=ctx.calls,s=calls.s,pc=calls.pc;if(speechPollPending||!pc||s?.phase!=='active')return;
  speechPollPending=true;
  try{
    const remoteIds=new Set(calls.remote.getAudioTracks().filter(t=>calls.remoteAudioRole(t)==='voice'&&!t.muted).map(t=>t.id));
+   const micSender=s.micOn&&pc.getSenders().find(sender=>sender.track===calls.mic);
    const reports=await Promise.all(pc.getReceivers().filter(r=>remoteIds.has(r.track?.id)).map(r=>r.getStats()));
-   const report=await pc.getStats();
-   if(calls.s!==s||calls.pc!==pc)return;
-   let remote=false,local=false;
-   for(const stats of reports)stats.forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='audio'&&Number.isFinite(r.audioLevel)&&r.audioLevel>.025)remote=true;});
+   const report=micSender?await micSender.getStats():new Map();
+   if(calls.s?.phase!=='active'||calls.pc!==pc)return;
+   let remote=false,local=false,remoteMeasured=false,localMeasured=false;
+   for(const stats of reports)stats.forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='audio'&&Number.isFinite(r.audioLevel)){remoteMeasured=true;if(r.audioLevel>.025)remote=true;}});
    // Only measure existing microphone media-source; never count mixed or
    // screen audio as speech and never request another capture.
-   report.forEach(r=>{if(r.type==='media-source'&&r.kind==='audio'&&r.trackIdentifier===calls.mic?.id&&s.micOn&&Number.isFinite(r.audioLevel)&&r.audioLevel>.025)local=true;});
-   voiceActivity={remote,local};els.setVolume();
+   report.forEach(r=>{if(r.type==='media-source'&&r.kind==='audio'&&r.trackIdentifier===calls.mic?.id&&calls.s.micOn&&Number.isFinite(r.audioLevel)){localMeasured=true;if(r.audioLevel>.025)local=true;}});
+   const now=performance.now();
+   voiceHold.remote=remote?now+650:remoteMeasured?voiceHold.remote:0;
+   voiceHold.local=local?now+650:localMeasured&&calls.s.micOn?voiceHold.local:0;
+   remote=remoteMeasured&&voiceHold.remote>now;local=localMeasured&&voiceHold.local>now;
+   if(remote!==voiceActivity.remote||local!==voiceActivity.local){voiceActivity={remote,local};els.setVolume();}
+
    for(const [role,item] of Object.entries(els.workspaceFeeds||{}))item.box.classList.toggle('speaking',role==='remote'?remote:role==='local'&&local);
    for(const [role,item] of Object.entries(stagePop?._stage?.feeds||{}))item.box.classList.toggle('speaking',role==='remote'?remote:role==='local'&&local);
- }catch{if(calls.s===s){voiceActivity={remote:false,local:false};els.setVolume();}}
+ }catch{if(calls.pc===pc){voiceActivity={remote:false,local:false};voiceHold={remote:0,local:0};els.setVolume();}}
  finally{speechPollPending=false;}
 }
 function callViewItems(role){
@@ -378,7 +404,7 @@ function buildWorkspaceStage(){
     const metrics=role==='screen'||role==='localScreen'?h('span',{class:'stream-metrics',hidden:true}):null;
     const live=metrics?h('span',{class:'stream-live'},'В ЭФИРЕ'):null;
     const box=h('article',{class:'workspace-feed','data-feed-role':role,hidden:true},v,blank,title,status,tools,metrics,live);
-    v.addEventListener('wheel',e=>setScreenZoom(e,role),{passive:false});
+    v.addEventListener('wheel',e=>setScreenZoom(e,role),{passive:false});installScreenPan(v,role);
     blank.addEventListener('click',()=>setWorkspaceFocus(role));
     v.addEventListener('click',e=>{if(e.detail>1)return;if(focusEngaged&&selectWorkspaceFeeds(windowLayout,els.srcs,true).focus===role){toggleVideoFocus(false);return;}setWorkspaceFocus(role);});
     v.addEventListener('dblclick',()=>{if(focusEngaged)return;setWorkspaceFocus(role);toggleVideoFocus(true);});
@@ -422,7 +448,7 @@ function renderWorkspaceVideos(){
   els.gridBtn.title=layout.grid?'Крупный план':'Галерея видео';els.gridBtn.setAttribute('aria-label',els.gridBtn.title);els.gridBtn.setAttribute('aria-pressed',String(layout.grid));
   els.membersBtn.hidden=layout.grid||layout.available.length<2||focusEngaged;
   els.membersBtn.title=windowLayout.workspaceMembers===false?'Показать остальные видео':'Скрыть остальные видео';
-  els.membersBtn.setAttribute('aria-label',els.membersBtn.title);els.membersBtn.setAttribute('aria-pressed',String(windowLayout.workspaceMembers!==false));
+  els.membersBtn.setAttribute('aria-label',els.membersBtn.title);els.membersBtn.setAttribute('aria-pressed',String(windowLayout.workspaceMembers!==false));els.membersBtn.textContent=windowLayout.workspaceMembers===false?'⌃ Участники':'⌄ Скрыть';
   if(focusEngaged&&!displayVideo()?.srcObject&&!focusPending)toggleVideoFocus(false);
 }
 function toggleGrid(){
@@ -532,7 +558,7 @@ function fitPip() {
   const v = els.local; if (!v || !els.pip) return;
   if (v.videoWidth && v.videoHeight) els.pip.style.aspectRatio = v.videoWidth + '/' + v.videoHeight;
 }
-const setPref = (k, v) => { if(k==='pipCorner')windowLayout.positions={};ctx.prefs[k] = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); };
+const setPref = (k, v) => { if(k==='pipCorner')windowLayout.positions={};if(k==='shareRes'||k==='shareFps')ctx.prefs.shareProfile='custom';ctx.prefs[k] = v; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); };
 const setFx = (k, v) => { ctx.prefs.vfx = { ...(ctx.prefs.vfx || {}), [k]: v }; savePrefs(); window.dispatchEvent(new Event('bag-prefs')); };
 
 // ---------- контекстное меню (правая кнопка) ----------
@@ -618,6 +644,7 @@ const shareMenu = (e) => {
     ...[15, 30, 60].map((f) => ({ label: f + ' кадров/с', check: Number(ctx.prefs.shareFps || 30) === f, fn: () => setPref('shareFps', f) })),
     { sep: true },
     { label: 'Звук компьютера при следующем показе', check: ctx.prefs.shareAudio !== false, fn: () => setPref('shareAudio', ctx.prefs.shareAudio === false) },
+    { label:'Сменить окно или качество трансляции',fn:()=>void onShare(true) },
     { label: 'Остановить показ экрана', fn: () => ctx.calls.stopShare() },
   ]);
 };
@@ -678,9 +705,9 @@ button:disabled{opacity:.42;cursor:not-allowed}button[aria-pressed=true]{backgro
 .stage-controls{justify-content:center;flex-wrap:wrap;padding:8px;border-top:1px solid #ffffff14}.stage-controls button{font-size:12px}.stage-return{justify-content:flex-start;flex-wrap:wrap;padding:3px 8px}.stage-return button{font-size:11px;min-height:25px;padding:2px 5px}
 .stage-empty{grid-column:1/-1;grid-row:1/-1;display:grid;place-items:center;color:#c0cad8;text-align:center;padding:15px}.stage-wait{position:absolute;inset:35% 6px;display:grid;place-items:center;text-align:center;color:#c0cad8;pointer-events:none}
 .stage-avatar:not([hidden]){position:absolute;inset:0;display:grid;place-items:center;background:#314253;font-size:40px;cursor:pointer}
-.stage-gallery[data-grid=no]:not([data-count="1"]){grid-template-columns:repeat(3,minmax(0,min(30vw,30vh)));justify-content:center}
+.stage-gallery[data-grid=no]:not([data-count="1"]){grid-template-columns:repeat(3,minmax(0,1fr));justify-content:center}.stage-gallery[data-grid=no][data-count="2"]{grid-template-columns:1fr}.stage-gallery[data-grid=no][data-count="3"]{grid-template-columns:repeat(2,minmax(0,1fr))}.stage-gallery[data-grid=no] .stage-feed:not(.stage-primary):not(.compact-self){width:min(100%,220px);aspect-ratio:16/9;align-self:center;justify-self:center}
 .stage-feed.compact-self{position:absolute;right:10px;bottom:10px;width:clamp(80px,18%,170px);aspect-ratio:16/9;z-index:2}
-.stage-gallery{position:relative}
+.stage-gallery{position:relative}.stage-strip-toggle{position:absolute;left:50%;bottom:26%;transform:translateX(-50%);z-index:5;background:#34343b;border-radius:13px;white-space:nowrap}.stage-strip-toggle[aria-pressed=false]{bottom:8px}
 .stage-feed.speaking{outline:2px solid #43ba7b;outline-offset:-2px}.stream-metrics,.stream-live{position:absolute;z-index:1;border-radius:4px;padding:3px 6px;background:#242528cc;color:white;font-size:11px;pointer-events:none}.stream-metrics{top:7px;right:8px}.stream-live{top:7px;left:8px;background:#b63042}.stage-tools{opacity:0;z-index:2}.stage-feed:hover .stage-tools,.stage-feed:focus-within .stage-tools{opacity:1}
 .stage-controls button[data-stage-action="end"]{background:#d63b4e;margin-inline:4px 8px}
 body.idle-controls:not(:has(:focus-visible)) .stage-head,body.idle-controls:not(:has(:focus-visible)) .stage-controls{opacity:0;pointer-events:none}
@@ -741,11 +768,11 @@ async function stageDeviceMenu(w,anchor,section='all'){
   if(section!=='cam')items.push({sep:true},...volItems(),{head:'Обработка голоса'},...['voice','studio'].map(profile=>({label:profile==='voice'?'Голос (эхо и шумоподавление)':'Студия (без обработки)',check:['aec','ns','agc'].every(k=>ctx.prefs[k]===(profile==='voice')),fn:()=>{for(const k of ['aec','ns','agc'])ctx.prefs[k]=profile==='voice';savePrefs();window.dispatchEvent(new Event('bag-prefs'));}})));
   cmenu(w.document,r.left,r.top-240,items);
 }
-function stageScreenShare(w){
-  if(ctx.calls.s?.sharing){void ctx.calls.stopShare();return;}
+function stageScreenShare(w,switching=false){
+  if(ctx.calls.s?.sharing&&!switching){void ctx.calls.stopShare();return;}
   // The trusted picker lives in the main window. Redock before showing it,
   // never create a second getDisplayMedia owner or an invisible prompt.
-  returnWholeStage(w,true);void onShare();
+  returnWholeStage(w,true);void onShare(switching);
 }
 function openWholeStage(){
   const call=ctx.calls.s;if(!call||call.phase!=='active')return;
@@ -766,9 +793,9 @@ function openWholeStage(){
     pin.setAttribute('aria-pressed','false');
     const full=stageButton(doc,'Во весь экран','full',()=>{void stageFullscreen(w);});
     const dock=stageButton(doc,'В BAG','dock',()=>returnWholeStage(w,true));
-    head.append(title,meta,grid,members);
+    head.append(title,meta,grid);
     const gallery=make('main','stage-gallery'),feeds={};
-    const empty=make('p','stage-empty','Нет видео');gallery.append(empty);
+    const empty=make('p','stage-empty','Нет видео');gallery.append(empty,members);members.classList.add('stage-strip-toggle');
     for(const role of WINDOW_ROLES){
       const box=make('article','stage-feed'),video=make('video',''),caption=make('span','stage-label',ROLE_LABELS[role]),wait=make('span','stage-wait'),tools=make('div','stage-tools');
       const blank=make('div','stage-avatar',role==='local'?'Я':ctx.client.nameOf(call.peer).slice(0,1).toUpperCase());blank.addEventListener('click',()=>setWorkspaceFocus(role));box.dataset.stageRole=role;video.autoplay=true;video.defaultMuted=true;video.muted=true;video.playsInline=true;video.disablePictureInPicture=true;video.tabIndex=0;video.setAttribute('aria-label',ROLE_LABELS[role]);
@@ -780,7 +807,7 @@ function openWholeStage(){
         const b=stageButton(doc,symbol,action,action==='focus'?focus:()=>setView(role,action));b.title=label+' — '+ROLE_LABELS[role];b.setAttribute('aria-label',b.title);tools.append(b);
       }
       const metrics=role==='screen'||role==='localScreen'?make('span','stream-metrics'):null;
-      box.append(video,blank,caption,wait,tools);if(metrics){metrics.hidden=true;box.append(metrics,make('span','stream-live','В ЭФИРЕ'));}video.addEventListener('wheel',e=>setScreenZoom(e,role),{passive:false});
+      box.append(video,blank,caption,wait,tools);if(metrics){metrics.hidden=true;box.append(metrics,make('span','stream-live','В ЭФИРЕ'));}video.addEventListener('wheel',e=>setScreenZoom(e,role),{passive:false});installScreenPan(video,role);
       gallery.append(box);feeds[role]={box,video,blank,wait,metrics,cache:{}};
     }
     const returns=make('div','stage-return'),ctl=make('footer','stage-controls');
@@ -788,7 +815,7 @@ function openWholeStage(){
     const share=stageButton(doc,'Показать экран','share',()=>stageScreenShare(w));
     const devices=stageButton(doc,'⌄','devices',e=>void stageDeviceMenu(w,e.currentTarget,'audio'));devices.title='Устройства звука';devices.setAttribute('aria-label',devices.title);
     const camDevices=stageButton(doc,'⌄','camera-devices',e=>void stageDeviceMenu(w,e.currentTarget,'cam'));camDevices.title='Устройства видео';camDevices.setAttribute('aria-label',camDevices.title);
-    const more=stageButton(doc,'⋯','more',e=>{const r=e.currentTarget.getBoundingClientRect();cmenu(doc,r.left,r.top-180,viewMenuItems());});more.setAttribute('aria-label','Другие настройки');
+    const more=stageButton(doc,'⋯','more',e=>{const r=e.currentTarget.getBoundingClientRect();cmenu(doc,r.left,r.top-180,[...viewMenuItems(),{head:'Ctrl+Shift+M / G / F / S — микрофон, сетка, экран, выбор окна'},ctx.calls.s?.sharing?{label:'Сменить окно или качество трансляции',fn:()=>stageScreenShare(w,true)}:null]);});more.setAttribute('aria-label','Другие настройки');
     const volume=stageButton(doc,'Громкость','volume',e=>{const r=e.currentTarget.getBoundingClientRect();cmenu(doc,r.left,r.top-190,volItems());});
     const chat=stageButton(doc,'Чат в BAG','chat',()=>{ctx.openChatById?.(ctx.calls.s?.peer);overlay?.classList.remove('stage-detached-main');ctx.native.show();});
     const hang=stageButton(doc,'Завершить','end',()=>ctx.calls.hangUp());
@@ -799,6 +826,7 @@ function openWholeStage(){
     w.addEventListener('blur',release);
     doc.addEventListener('visibilitychange',()=>{if(doc.hidden)release();});
     doc.addEventListener('keydown',async e=>{
+      callShortcut(e,w);if(e.defaultPrevented)return;
       if(e.key==='Escape'){e.preventDefault();release();if(openMenu){closeMenu();return;}
         const state=(await ctx.native.callWindowsState().catch(()=>[])).find(x=>x.name===WHOLE_STAGE_NAME);
         if(stagePop!==w)return;if(state?.fullscreen)void stageFullscreen(w,false);else returnWholeStage(w,true);return;}
@@ -837,7 +865,7 @@ function renderWholeStage(){
   if(p.returns.dataset.items!==key){p.returns.dataset.items=key;p.returns.replaceChildren(...chips.map(r=>{const b=stageButton(w.document,ROLE_LABELS[r]+' — вернуть','return',()=>setView(r,'show'));b.dataset.returnRole=r;return b;}));}
   p.returns.hidden=!chips.length;
   p.grid.disabled=layout.available.length<2;changeStageButton(p.grid,layout.grid?'Крупный план':'Галерея',layout.grid);
-  p.members.hidden=layout.grid||layout.available.length<2;changeStageButton(p.members,windowLayout.workspaceMembers===false?'Показать остальные видео':'Скрыть остальные видео',windowLayout.workspaceMembers!==false);
+  p.members.hidden=layout.grid||layout.available.length<2;changeStageButton(p.members,windowLayout.workspaceMembers===false?'⌃ Участники':'⌄ Скрыть',windowLayout.workspaceMembers!==false);p.members.setAttribute('aria-label',windowLayout.workspaceMembers===false?'Показать остальные видео':'Скрыть остальные видео');
   changeStageButton(p.mic,s.micOn?'Микрофон вкл.':'Микрофон выкл.',!!s.micOn);changeStageButton(p.cam,s.camOn?'Камера вкл.':'Камера выкл.',!!s.camOn);
   changeStageButton(p.share,s.sharing?'Остановить показ':'Показать экран',!!s.sharing);p.share.disabled=!!ctx.calls.sharePreparing||!!ctx.calls.shareStopping;
 }
@@ -1013,6 +1041,18 @@ function render(s) {
   timer = setInterval(() => update(ctx.calls.s), 1000);
 }
 
+function callShortcut(e,w=null){
+ if(!workspaceLayout()||!ctx.calls.s||ctx.calls.s.phase!=='active'||e.repeat||!e.ctrlKey||!e.shiftKey||e.altKey||e.defaultPrevented)return;
+ const doc=w?.document||document;
+ if(doc.querySelector('.ov,.cm,.moremenu,.pop')||e.target?.closest?.('input,textarea,select,[contenteditable]')||doc.activeElement?.closest?.('input,textarea,select,[contenteditable]'))return;
+ if(!w&&overlay?.classList.contains('min'))return;
+ if(e.code==='KeyM')ctx.calls.toggleMic();
+ else if(e.code==='KeyG'){windowLayout.workspaceGrid=!windowLayout.workspaceGrid;refreshVideos();}
+ else if(e.code==='KeyF'){if(w)void stageFullscreen(w);else void toggleVideoFocus();}
+ else if(e.code==='KeyS'){if(w)stageScreenShare(w,!!ctx.calls.s.sharing);else void onShare(!!ctx.calls.s.sharing);}
+ else return;
+ e.preventDefault();e.stopPropagation();
+}
 function build(s) {
   const c = ctx.client, calls = ctx.calls;
   const remote = h('video', { class: 'remote', autoplay: true, playsInline: true, muted: true, role:'button',tabIndex:0,'aria-label':'Нажмите для полноэкранного просмотра' });
@@ -1070,8 +1110,8 @@ function build(s) {
   const hang = ctlBtn('hang', 'Завершить', () => calls.hangUp(), 'hang');
   const minb = h('button', { class: 'ibtn', style: { color: '#fff' }, title: 'Свернуть (Esc)', onclick: () => minimize(true) }, ico('min'));
   overlay = h('div', { class: 'call' },
-    h('div', { class: 'top' }, h('div', null, els.title, els.sub), h('div',{class:'call-top-actions'},els.gridBtn,els.membersBtn,els.wholeStageBtn,els.workspaceFull,minb)),
-    h('div', { class: 'stage' }, remote, els.who, els.mainLbl, els.mainTools, els.windowChips, els.pip, els.selfPip, els.workspaceStage, els.stageDetached, els.shareBadge, els.ptt),
+    h('div', { class: 'top' }, h('div', null, els.title, els.sub), h('div',{class:'call-top-actions'},els.gridBtn,els.wholeStageBtn,els.workspaceFull,minb)),
+    h('div', { class: 'stage' }, remote, els.who, els.mainLbl, els.mainTools, els.windowChips, els.pip, els.selfPip, els.workspaceStage, els.membersBtn, els.stageDetached, els.shareBadge, els.ptt),
     h('div', { class: 'ctl' }, els.more, els.mic, els.directSettings, els.cam, els.cameraSettings, els.directShare, ctx.prefs.callChat === 'off' ? null : els.chatB, hang, els.directVolume));
   remote.addEventListener('contextmenu', remoteMenu);
   let focusClick=null,focusDown=null,focusDragged=false;
@@ -1101,6 +1141,7 @@ function build(s) {
   remote.addEventListener('dblclick', () => { z = 1; ox = oy = 0; tf(); });
   remote.addEventListener('mousedown', (e) => { if (z > 1&&overlay?.dataset.mainRole==='screen') drag = [e.clientX - ox, e.clientY - oy]; });
   callUiAbort?.abort();callUiAbort=new AbortController();
+  document.addEventListener('keydown',callShortcut,{signal:callUiAbort.signal});
   document.addEventListener('click',e=>{if(!workspaceLayout()||!overlay||overlay.classList.contains('focus-video'))return;if(e.target.closest('.side .chat-i,.workspace-rail button')){if(stagePop?._ready)overlay.classList.remove('stage-detached-main');else if(!overlay.classList.contains('min')&&!chatOn)minimize(true);}}, {capture:true,signal:callUiAbort.signal});
   window.addEventListener('mousemove', (e) => { if (drag) { ox = e.clientX - drag[0]; oy = e.clientY - drag[1]; tf(); } },{signal:callUiAbort.signal});
   window.addEventListener('mouseup', () => { drag = null; },{signal:callUiAbort.signal});
@@ -1120,8 +1161,8 @@ function toggleMore() {
   const s = ctx.calls.s;
   els.share.style.display = s?.phase === 'active' ? '' : 'none';
   const r = els.more.getBoundingClientRect();
-  const checks=workspaceLayout()?viewMenuItems().map(it=>h('button',{class:'mi',role:'menuitemcheckbox','aria-checked':String(it.check),onclick:()=>{closeMore();it.fn();}},it.check?'✓':'○',' ',it.label)):[];
-  moreBox = h('div', { class: 'moremenu' },checks,els.menuItems);
+  const checks=workspaceLayout()?[...viewMenuItems(),...(s?.sharing?[{label:'Сменить окно или качество трансляции',fn:()=>void onShare(true)}]:[])].map(it=>h('button',{class:'mi',role:it.check===undefined?'menuitem':'menuitemcheckbox','aria-checked':it.check===undefined?null:String(it.check),onclick:()=>{closeMore();it.fn();}},it.check===undefined?'↗':it.check?'✓':'○',' ',it.label)):[];
+  moreBox = h('div', { class: 'moremenu' },checks,workspaceLayout()?h('small',{class:'call-shortcuts'},'Ctrl+Shift: M — микрофон · G — сетка · F — полный экран · S — выбор окна'):null,els.menuItems);
   overlay.append(moreBox);
   // меню растёт вверх от кнопки; в низком окне ограничиваем высоту и прокручиваем, по ширине держим внутри окна
   moreBox.style.maxHeight = Math.max(32,r.top-captionInset()-18) + 'px';
@@ -1187,7 +1228,7 @@ function toggleStats() {
   };
   tick(); statT = setInterval(tick, 1000);
 }
-function cleanupExtras() { voiceActivity={remote:false,local:false};if(stagePop)returnWholeStage(stagePop,false);ctx.closeDetachedCallChat?.();callUiAbort?.abort();callUiAbort=null;floatObserver?.disconnect();floatObserver=null;windowLayout=newWindowLayout();popupProtection.clear();exitFocusForTransition();selfHidden=false;selfTrack=null;selfStream=null;prepareTicket=null;autoDenied=false;void maintainCaptureState().catch(()=>{});clearWorkspaceVideos();closeMore(); closeMenu(); els.recDone = false; closeAllPops(); chatWasOn = false; if (chatOn) setChat(false); viewBox = null; chatUnread = 0; if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
+function cleanupExtras() { clearInterval(speechTimer);speechTimer=null;voiceHold={remote:0,local:0};voiceActivity={remote:false,local:false};if(stagePop)returnWholeStage(stagePop,false);ctx.closeDetachedCallChat?.();callUiAbort?.abort();callUiAbort=null;floatObserver?.disconnect();floatObserver=null;windowLayout=newWindowLayout();popupProtection.clear();exitFocusForTransition();selfHidden=false;selfTrack=null;selfStream=null;prepareTicket=null;autoDenied=false;void maintainCaptureState().catch(()=>{});clearWorkspaceVideos();closeMore(); closeMenu(); els.recDone = false; closeAllPops(); chatWasOn = false; if (chatOn) setChat(false); viewBox = null; chatUnread = 0; if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
 
 function updateMiniCall(){
   const bar=document.querySelector('.callbar.workspace-callbar');if(!bar)return;
@@ -1224,7 +1265,7 @@ function minimize(on) {
 
 function update(s) {
   if (!s || !overlay) return;
-  void pollVoiceActivity();
+  if(s.phase==='active'&&!speechTimer){speechTimer=setInterval(()=>{if(workspaceLayout()||stagePop)void pollVoiceActivity();else if(voiceActivity.remote||voiceActivity.local){voiceActivity={remote:false,local:false};voiceHold={remote:0,local:0};els.setVolume();}},350);}
   void maintainCaptureState().catch(()=>{});
   const c = ctx.client;
   els.title.textContent = c.nameOf(s.peer);
@@ -1253,14 +1294,18 @@ function update(s) {
   refreshVideos();
 }
 
-async function onShare() {
-  const calls = ctx.calls;
-  if (calls.s?.sharing) { await calls.stopShare(); return; }
-  if(calls.sharePreparing||calls.shareStopping)return;
-  try {
-    const pick = await pickScreen(); if (!pick) return;
-    const ok = await calls.startShare(pick); if (!ok) toast('Не удалось начать показ экрана');
-  } catch (e) { console.error(e); toast('Не удалось начать показ экрана'); }
+async function onShare(switching=false) {
+  const calls=ctx.calls,pc=calls.pc;switching=switching===true;
+  if(calls.s?.sharing&&!switching){await calls.stopShare();return;}
+  if(calls.sharePreparing||calls.shareStopping||sharePickerOpen||calls.s?.phase!=='active')return;
+  sharePickerOpen=true;
+  try{
+    const pick=await pickScreen({switching});if(!pick||calls.pc!==pc||calls.s?.phase!=='active')return;
+    if(switching&&calls.s.sharing)await calls.stopShare();
+    if(calls.pc!==pc||calls.s?.phase!=='active'||calls.s.sharing)return;
+    if(!await calls.startShare(pick))toast('Не удалось начать показ экрана; звонок продолжается');
+  }catch(e){console.error(e);toast('Не удалось начать показ экрана');}
+  finally{sharePickerOpen=false;}
 }
 
 async function togglePop() {

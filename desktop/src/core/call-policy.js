@@ -104,3 +104,18 @@ export class CallScope {
   }
   fields(self=false) { return { ...(this.cid ? {cid:this.cid} : {}), ...(!self && this.peerDevice ? {toDevice:this.peerDevice} : {}) }; }
 }
+
+// These are bounded capture requests, not promises about negotiated RTP.
+export const SHARE_PROFILES=Object.freeze({
+ game:Object.freeze({label:'Игры • 1080p / до 60 к/с',res:'1080',fps:60,topBps:6000000,hint:'motion'}),
+ clarity:Object.freeze({label:'Текст • 1080p / до 15 к/с',res:'1080',fps:15,topBps:3000000,hint:'detail'}),
+ economy:Object.freeze({label:'Слабая сеть • 720p / до 15 к/с',res:'720',fps:15,topBps:850000,hint:'detail'})
+});
+export function shareConfiguration(p={}){
+ const selected=Object.hasOwn(SHARE_PROFILES,p.shareProfile)?SHARE_PROFILES[p.shareProfile]:null;
+ const res=selected?.res||(['720','1080','native'].includes(p.shareRes)?p.shareRes:'1080');
+ const fps=selected?.fps||([15,30,60].includes(Number(p.shareFps))?Number(p.shareFps):30);
+ const dimensions=res==='native'?{}:res==='720'?{width:{max:1280},height:{max:720}}:{width:{max:1920},height:{max:1080}};
+ const topBps=selected?.topBps||({720:[2500000,3500000],1080:[4000000,6000000],native:[6000000,9000000]}[res][fps>30?1:0]);
+ return {res,fps,topBps,hint:selected?.hint||(fps>15?'motion':'detail'),video:{...dimensions,frameRate:{ideal:fps,max:fps}}};
+}

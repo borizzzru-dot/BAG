@@ -1,7 +1,7 @@
 // Звонки BAG на WebRTC Chromium. Совместимо с Android (CallManager.kt): те же сигналы, SDP Unified Plan, trickle ICE.
 import { LiveAudioRoute } from './audio-route.js';
 import { Emitter } from './client.js';
-import { callIceServers, browserNetworkBudget, videoBudget, availableOutgoing, tuneRtpSender, CallScope, scopedCallId, scopedDevice } from './call-policy.js';
+import { callIceServers, browserNetworkBudget, videoBudget, availableOutgoing, tuneRtpSender, CallScope, scopedCallId, scopedDevice, shareConfiguration } from './call-policy.js';
 import * as X from './xenc.js';
 import { toB64, fromB64 } from './crypto.js';
 import { SHARE_AUDIO_CONSTRAINTS, ownAudioExcluded, describeShareAudio, createShareAudio, shareVolume } from './shareaudio.js';
@@ -9,7 +9,7 @@ import { SHARE_AUDIO_CONSTRAINTS, ownAudioExcluded, describeShareAudio, createSh
 const CAM_RES = { 360: [640, 360], 720: [1280, 720], 1080: [1920, 1080] };
 const RING_MS = 45000, CONNECT_MS = 30000;
 // потолки битрейта показа экрана — как в Android
-const SHARE_BPS = { 720: [2_500_000, 3_500_000], 1080: [4_000_000, 6_000_000], native: [6_000_000, 9_000_000] };
+
 
 /** A screen MID is accepted only when the sealed SDP contains that video section. */
 export function validScreenMid(sdp,mid){
@@ -26,7 +26,7 @@ export function videoDegradationPreference(share, encrypted, preference){
     ['balanced','maintain-resolution','maintain-framerate'].includes(preference)?preference:'balanced';
 }
 
-export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100, camBps: 4000000, adaptiveVideo: true, degr: 'balanced', camWide: true, volSys: 100, vfx: {}, vidv: 2, shareAudioBps: 192000, shareSendVolume: 100, ringVol: 100, autoAnswer: false, front: true, autoRec: false, callChat: 'side', xenc: 'auto', view: { remote: 'show', local: 'show' }, pipSize: 'M', pipCorner: 'br', fit: 'contain', strangers: true, recSelf: true, ringName: '' });
+export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareProfile:'custom', shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100, camBps: 4000000, adaptiveVideo: true, degr: 'balanced', camWide: true, volSys: 100, vfx: {}, vidv: 2, shareAudioBps: 192000, shareSendVolume: 100, ringVol: 100, autoAnswer: false, front: true, autoRec: false, callChat: 'side', xenc: 'auto', view: { remote: 'show', local: 'show' }, pipSize: 'M', pipCorner: 'br', fit: 'contain', strangers: true, recSelf: true, ringName: '' });
 
 export class CallManager extends Emitter {
   /** @param client BagClient  @param getPrefs () => defaultMediaPrefs()-подобный объект  @param env окружение (для тестов): {mediaDevices, RTCPeerConnection, AudioContext, native} */
@@ -509,8 +509,7 @@ export class CallManager extends Emitter {
     if(!current())return false;const grant = await native?.chooseScreen(id, audioConsent, routeVerified);if(!current())return false;
     const legacy = grant?.endpoint===true && routeVerified;
     const wantAudio = !!(audioConsent && grant?.audioAllowed !== false && (!grant?.endpoint || legacy));
-    const hq = p.shareRes === '720' ? { width: { max: 1280 }, height: { max: 720 } } : p.shareRes === 'native' ? {} : { width: { max: 1920 }, height: { max: 1080 } };
-    const video = { ...hq, frameRate: { ideal: Number(p.shareFps) || 30, max: Number(p.shareFps) || 30 } };
+    const config=shareConfiguration(p),video=config.video;
     let stream = null;
     // Звук просим только с исключением звука самого приложения (иначе собеседник услышит в показе самого себя).
     // Попытки «без исключения» нет намеренно: обычная петля системного звука содержит голос из звонка.
@@ -527,7 +526,7 @@ export class CallManager extends Emitter {
       }
     }
     const vt = stream.getVideoTracks()[0]; if (!vt || !current() || this.s.sharing) { stream.getTracks().forEach(t => t.stop()); return false; }
-    vt.contentHint = Number(p.shareFps) > 15 ? 'motion' : 'detail';
+    vt.contentHint=config.hint;this.shareConfig=config;
     vt.onended=()=>{if(this.pc===pc&&this.screen===stream)this.stopShare();};
     this.screen = stream;
     let at = stream.getAudioTracks()[0] || null;
@@ -598,7 +597,7 @@ export class CallManager extends Emitter {
   async stopShare() {
     const s=this.s,pc=this.pc;if(!s||!s.sharing||this.shareStopping)return;
     const token={};this.shareStopping=token;
-    const st=this.screen;this.screen=null;
+    const st=this.screen;this.screen=null;this.shareConfig=null;
     // Stop source immediately before restoring normal audio routing.
     st?.getTracks().forEach(t=>{t.onended=null;t.stop();});
     this.#disposeShareAudio();
@@ -643,8 +642,7 @@ export class CallManager extends Emitter {
     this.tuning=pc;
     try {
       const p=this.getPrefs(), sharing=!!session.sharing;
-      const [lo,hi]=SHARE_BPS[p.shareRes]||SHARE_BPS[1080];
-      const shareTop=Number(p.shareFps)>30?hi:lo,camTop=Number(p.camBps)||2500000;
+      const shareTop=(this.shareConfig||shareConfiguration(p)).topBps,camTop=Number(p.camBps)||2500000;
       const both=!!(sharing&&session.dualVideo&&this.cam?.enabled&&this.shareTx?.sender?.track);
       const top=both?shareTop+camTop:sharing?shareTop:camTop;
       const stats=await Promise.resolve(pc.getStats?.()).catch(()=>null);

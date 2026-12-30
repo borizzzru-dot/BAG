@@ -141,6 +141,16 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   await b.ev(`[...document.querySelectorAll('.incoming .btn')].find(x=>x.textContent.startsWith('Ответить')).click()`);
   for(const x of [a,b])await x.until(`__bag.calls.s?.phase==='active'&&__bag.calls.s.dualVideo&&__bag.calls.s.enc&&__bag.calls.s.peerCamOn&&!!__bag.calls.cameraTx.sender.track&&__bag.calls.remoteVideoStream('camera')?.getVideoTracks()?.some(t=>!t.muted)`,40000);
   for(const x of [a,b])await x.until(`document.documentElement.dataset.layout==='workspace'&&!!document.querySelector('.call .call-workspace-stage')`);
+  // Workspace sharing never starts on a default screen: explicit source selection,
+  // profile choices and cancellation do not capture.
+  await click(a,'.workspace-share');
+  await a.until("!!document.querySelector('.share-picker-tabs')&&document.querySelector('.dlg-f .primary').disabled");
+  await a.ev("[...document.querySelectorAll('.share-picker-tabs button')].find(x=>x.textContent==='Экраны').click()");
+  await a.until("!!document.querySelector('.shot')&&document.querySelector('.dlg-f .primary').disabled");
+  await a.ev("document.querySelector('.shot').click()");
+  await a.until("!document.querySelector('.dlg-f .primary').disabled");
+  await a.ev("(()=>{const q=document.querySelector('[aria-label=\"Режим трансляции\"]');q.value='game';q.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('.dlg-f .btn:not(.primary)').click()})()");
+  await a.until("!document.querySelector('.share-picker-tabs')&&!__bag.calls.s.sharing");
   await setupDisplay(a,[210,45,32],523);await setupDisplay(b,[30,70,218],997);
   // Establish actual decoded camera video on both peers before beginning
   // concurrent display capture, then leave that same test-only sink active.
@@ -154,6 +164,11 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   const started=await Promise.all([a.ev(`__bag.calls.startShare({id:'window:fixture-a',audio:true})`),b.ev(`__bag.calls.startShare({id:'window:fixture-b',audio:true})`)]);
   assert.deepEqual(started,[true,true]);
   await Promise.all([requireMedia(a,[30,70,218],997),requireMedia(b,[210,45,32],523)]);
+  await a.ev("window.__priorScreen=__bag.calls.screen;document.querySelector('.call .more').click()");
+  await a.ev("[...document.querySelectorAll('.moremenu button')].find(x=>x.textContent.includes('Сменить окно или качество')).click()");
+  await a.until("!!document.querySelector('.share-picker-tabs')");
+  await a.ev("document.querySelector('.dlg-f .btn:not(.primary)').click()");
+  assert.equal(await a.ev("__bag.calls.s.sharing&&__bag.calls.screen===window.__priorScreen"),true);
   // Unprotected disposable Linux fixture must not leak the other participant
   // visually during its own capture. This does not prove Windows affinity.
   for(const x of [a,b]){

@@ -136,3 +136,21 @@ html[data-layout=workspace] .call .stream-live{position:absolute;z-index:1;borde
 html[data-layout=workspace] .call .stream-metrics{top:7px;right:8px}
 html[data-layout=workspace] .call .stream-live{top:7px;left:8px;background:#b63042}
 html[data-layout=workspace] .call .stream-metrics[hidden]{display:none}
+
+/* The stage is always dark independent of the selected application theme. */
+html[data-layout=workspace] .call .call-top-actions .ibtn,
+html[data-layout=workspace] .call .ctl button,
+html[data-layout=workspace] .call .workspace-feed .tile-tools button{color:#f8f9fb!important}
+html[data-layout=workspace] .call .ctl .workspace-share:not(.share-on){background:#343740!important}
+html[data-layout=workspace] .call .ctl .workspace-share.share-on{background:#315f9b!important}
+html[data-layout=workspace] .call .call-top-actions .ibtn:hover{background:#33363c}
+html[data-layout=workspace] .call .stage>.workspace-members:not([hidden]){display:flex;align-items:center;justify-content:center;position:absolute;bottom:calc(106px + 23%);left:50%;transform:translateX(-50%);width:auto;min-width:92px;height:28px;padding:0 12px;border-radius:15px;color:#fff!important;background:#33363c;border:1px solid #ffffff35;z-index:4;font-size:12px;white-space:nowrap}
+html[data-layout=workspace] .call .stage>.workspace-members[aria-pressed=false]:not([hidden]){bottom:110px}
+html[data-layout=workspace] .call.focus-video .stage>.workspace-members{display:none!important}
+html[data-layout=workspace] .call.idle-controls .workspace-members:not(:focus-visible){opacity:0;pointer-events:none}
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no]:not([data-count="1"]){justify-content:center;grid-template-columns:repeat(3,minmax(0,1fr))}
+html[data-layout=workspace] .call .call-workspace-stage[data-count="2"][data-grid=no]{grid-template-columns:minmax(0,1fr)}
+html[data-layout=workspace] .call .call-workspace-stage[data-count="3"][data-grid=no]{grid-template-columns:repeat(2,minmax(0,1fr))}
+.call-shortcuts{color:#ddd;padding:7px 10px;font-size:11px;line-height:1.4}
+.share-picker-tabs{display:flex;flex-wrap:wrap;gap:8px}
+.share-picker-tabs button[aria-pressed=true]{background:var(--accent);color:var(--accent-t)}
