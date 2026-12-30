@@ -140,7 +140,7 @@ fun SettingsHomeScreen(onOpen: (String) -> Unit) {
                     Switch(s.webrtcCalls, onCheckedChange = null)
                 }
             }
-            sections.forEach { sec ->
+            sections.filter { it.key != "account" && it.key != "developer" }.forEach { sec ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button) { onOpen(sec.key) }
                     .padding(horizontal = 24.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(sec.icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))

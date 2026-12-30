@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 
 package app.bag.messenger.ui.more
 
@@ -24,10 +24,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,13 +45,15 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.bag.messenger.ui.common.ActionTile
 import app.bag.messenger.ui.common.TileAvatar
 import app.bag.messenger.ui.common.LocalActions
 import app.bag.messenger.ui.common.LocalRepo
@@ -63,7 +67,10 @@ import app.bag.messenger.ui.theme.LocalGlass
 
 /** Профиль и быстрые разделы: стеклянная карточка пользователя, действия и плитки. */
 @Composable
-fun ProfileScreen(onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit, onFavorites: () -> Unit, onStatuses: () -> Unit) {
+fun ProfileScreen(
+    onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit,
+    onFavorites: () -> Unit, onStatuses: () -> Unit, onAccount: () -> Unit,
+) {
     val repo = LocalRepo.current
     val actions = LocalActions.current
     val state by repo.state.collectAsStateWithLifecycle()
@@ -76,21 +83,41 @@ fun ProfileScreen(onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit
     Scaffold(
         containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = { GlassTopAppBar(compact = true, title = { Text("Профиль", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }) },
+        // The account shortcut belongs to Profile, remains visible at the bottom,
+        // and the scrollable profile body takes the remaining space.
+        bottomBar = {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center) {
+                Row(Modifier.widthIn(max = 560.dp).fillMaxWidth()
+                    .bagTile(shape = RoundedCornerShape(20.dp))
+                    .clickable(role = Role.Button, onClick = onAccount)
+                    .defaultMinSize(minHeight = glassWindowHeight(52.dp))
+                    .testTag("bag-profile-account").semantics { testTagsAsResourceId = true }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Default.Person, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text("Аккаунт", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
     ) { pad ->
         Column(
             Modifier.padding(pad).fillMaxSize().clipToBounds().verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             BoxWithConstraints(
-                Modifier.widthIn(max = 560.dp).fillMaxWidth().bagTile(hero = true, shape = RoundedCornerShape(32.dp)).padding(glassSpacing(18.dp)),
+                Modifier.widthIn(max = 560.dp).fillMaxWidth().bagTile(hero = true, shape = RoundedCornerShape(32.dp)).padding(glassSpacing(14.dp)),
             ) {
                 val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.25f
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(contentAlignment = Alignment.BottomEnd) {
-                        TileAvatar(me.name, me.id, if (stacked) 100.dp else 116.dp)
+                        TileAvatar(me.name, me.id, if (stacked) 88.dp else 100.dp)
                         Box(
                             Modifier.size(48.dp).bagTile(selected = true, shape = RoundedCornerShape(18.dp), optical = false)
                                 .clickable(role = Role.Button) { changePhoto() },
@@ -98,7 +125,7 @@ fun ProfileScreen(onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit
                         ) { Icon(Icons.Default.PhotoCamera, "Изменить фото", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary) }
                     }
                     Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                    Box(Modifier.bagTile(shape = RoundedCornerShape(20.dp), optical = false, touch = false).padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    Box(Modifier.bagTile(shape = RoundedCornerShape(20.dp), optical = false, touch = false).padding(horizontal = 12.dp, vertical = 6.dp)) {
                         Text("@${me.id}", style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
@@ -117,7 +144,7 @@ fun ProfileScreen(onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit
             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TileSectionTitle("Ваши разделы")
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val grid = maxWidth >= 354.dp && LocalDensity.current.fontScale <= 1.15f
+                    val grid = maxWidth >= 320.dp && LocalDensity.current.fontScale <= 1.15f
                     if (grid) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Shortcut(Icons.Default.Star, "Избранное", "Заметки для себя", onFavorites, Modifier.weight(1f).fillMaxHeight())
@@ -128,10 +155,10 @@ fun ProfileScreen(onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit
                             Shortcut(Icons.Default.Archive, "Архив", "Скрытые чаты", onArchive, Modifier.weight(1f).fillMaxHeight())
                         }
                     } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionTile(Icons.Default.Star, "Избранное", "Заметки для себя", onClick = onFavorites)
-                        ActionTile(Icons.Default.Update, "Статусы", "Ваш статус и статусы контактов", onClick = onStatuses)
-                        ActionTile(Icons.Default.Call, "Звонки", "История звонков", onClick = onCalls)
-                        ActionTile(Icons.Default.Archive, "Архив", "Скрытые чаты", onClick = onArchive)
+                        CompactProfileShortcut(Icons.Default.Star, "Избранное", "Заметки для себя", onClick = onFavorites)
+                        CompactProfileShortcut(Icons.Default.Update, "Статусы", "Ваш статус и статусы контактов", onClick = onStatuses)
+                        CompactProfileShortcut(Icons.Default.Call, "Звонки", "История звонков", onClick = onCalls)
+                        CompactProfileShortcut(Icons.Default.Archive, "Архив", "Скрытые чаты", onClick = onArchive)
                     }
                 }
             }
@@ -143,8 +170,8 @@ fun ProfileScreen(onEdit: () -> Unit, onCalls: () -> Unit, onArchive: () -> Unit
 private fun ProfileButton(icon: ImageVector, title: String, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false) {
     Row(
         modifier.fillMaxWidth().bagTile(selected = selected, shape = RoundedCornerShape(20.dp), optical = false)
-            .clickable(role = Role.Button, onClick = onClick).defaultMinSize(minHeight = 54.dp)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .clickable(role = Role.Button, onClick = onClick).defaultMinSize(minHeight = 48.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -158,11 +185,30 @@ private fun ProfileButton(icon: ImageVector, title: String, onClick: () -> Unit,
 private fun Shortcut(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Column(
         modifier.bagTile(shape = RoundedCornerShape(26.dp)).clickable(role = Role.Button, onClick = onClick)
-            .defaultMinSize(minHeight = glassWindowHeight(134.dp)).padding(glassSpacing(14.dp)),
-        verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.Start,
+            .defaultMinSize(minHeight = glassWindowHeight(108.dp)).padding(glassSpacing(10.dp)),
+        verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.Start,
     ) {
-        TileGlyph(icon)
-        Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+        TileGlyph(icon, Modifier.size(34.dp))
+        Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Full-width fallback avoids cramped cells on split-screen and large font settings. */
+@Composable
+private fun CompactProfileShortcut(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().bagTile(shape = RoundedCornerShape(20.dp)).clickable(role = Role.Button, onClick = onClick)
+            .defaultMinSize(minHeight = glassWindowHeight(56.dp)).padding(horizontal = 12.dp, vertical = glassSpacing(8.dp)),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TileGlyph(icon, Modifier.size(34.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

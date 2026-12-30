@@ -133,7 +133,6 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.platform.testTag
-import app.bag.messenger.ui.common.mainNavigationBarHeight
 import app.bag.messenger.ui.theme.mainNavigationChromeHeight
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -826,8 +825,10 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
                         }
                     }
                 } else BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    val navHeight = mainNavigationBarHeight(mainNavigationChromeHeight().value).dp
-                    val chrome = chatComposerMetrics(maxWidth.value, navHeight.value, LocalDensity.current.fontScale)
+                    // Match the main Chats header capsule, not the deliberately
+                    // taller four-tab bottom navigation. Multiline text can still grow.
+                    val topHeight = mainNavigationChromeHeight().value
+                    val chrome = chatComposerMetrics(maxWidth.value, topHeight, LocalDensity.current.fontScale)
                     val actionDiameter = chrome.actionDp.dp
                     Row(
                         Modifier.fillMaxWidth(),
