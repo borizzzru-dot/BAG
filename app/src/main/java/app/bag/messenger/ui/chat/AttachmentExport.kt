@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -29,14 +31,14 @@ internal object AttachmentExport {
                     val n = input.read(buffer)
                     if (n < 0) break
                     total += n
-                    if (total > length || total > MAX_EXPORT_BYTES) throw IOException("Изменился размер файла")
+                    if (total > length || total > MAX_EXPORT_BYTES) throw IOException(tr("Изменился размер файла"))
                     output.write(buffer, 0, n)
                 }
                 output.flush()
                 total
             }
-        } ?: throw IOException("Не удалось открыть место сохранения")
-        if (copied != length) throw IOException("Файл записан не полностью")
+        } ?: throw IOException(tr("Не удалось открыть место сохранения"))
+        if (copied != length) throw IOException(tr("Файл записан не полностью"))
     }
 
     /** Android 8/9: use a system CreateDocument destination chosen by the user. */
@@ -76,12 +78,12 @@ internal object AttachmentExport {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val resolver = ctx.contentResolver
-        val uri = resolver.insert(collection, values) ?: throw IOException("Не удалось создать файл")
+        val uri = resolver.insert(collection, values) ?: throw IOException(tr("Не удалось создать файл"))
         var complete = false
         try {
             copy(ctx, source, uri)
             val published = resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-            if (published != 1) throw IOException("Не удалось завершить запись")
+            if (published != 1) throw IOException(tr("Не удалось завершить запись"))
             complete = true
             return uri
         } finally {

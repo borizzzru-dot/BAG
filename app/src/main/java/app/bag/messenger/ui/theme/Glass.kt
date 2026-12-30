@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.theme
 
+import app.bag.messenger.i18n.tr
+
 import android.view.View
 
 import androidx.compose.foundation.background
@@ -280,7 +282,7 @@ fun GlassTopAppBar(
                 Modifier.fillMaxWidth().heightIn(min = mainNavigationChromeHeight())
                     .testTag("bag-main-top-bar").semantics {
                         testTagsAsResourceId = true
-                        contentDescription = "Верхняя панель"
+                        contentDescription = tr("Верхняя панель")
                     }
                     .padding(horizontal = 4.dp, vertical = glassSpacing(MAIN_CHROME_PADDING_DP.dp)),
                 verticalAlignment = Alignment.CenterVertically,

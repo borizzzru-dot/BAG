@@ -1,5 +1,7 @@
 package app.bag.messenger
 
+import app.bag.messenger.i18n.tr
+
 import android.app.Application
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
@@ -41,6 +43,7 @@ class BagApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        app.bag.messenger.i18n.BagLanguage.initialize(this)
         Notifier.createChannels(this)
         repo = BagRepository(this, scope)
         calls = CallManager(this, repo, scope)
@@ -151,8 +154,8 @@ class BagApp : Application() {
                                 val locked = keyguard.isKeyguardLocked || keyguard.isDeviceLocked
                                 if (callHardwareAction(hardwareCallState(), CallHardwareEvent.SCREEN_NONINTERACTIVE,
                                         interactive = false, locked = locked) == CallHardwareAction.END) {
-                                    if (target.first == "group") groupCalls.leave("Звонок завершён при блокировке телефона")
-                                    else calls.hangUp("Звонок завершён при блокировке телефона")
+                                    if (target.first == "group") groupCalls.leave(tr("Звонок завершён при блокировке телефона"))
+                                    else calls.hangUp(tr("Звонок завершён при блокировке телефона"))
                                     return@launch
                                 }
                             }

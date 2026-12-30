@@ -1,5 +1,7 @@
 package app.bag.messenger
 
+import app.bag.messenger.i18n.tr
+
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -29,10 +31,10 @@ object Notifier {
         if (Build.VERSION.SDK_INT < 26) return
         val nm = ctx.getSystemService(NotificationManager::class.java)
         runCatching { nm.deleteNotificationChannel("online") }   // прежний канал был «минимальным» и значка не показывал
-        nm.createNotificationChannel(NotificationChannel(CH_MESSAGES, "Сообщения", NotificationManager.IMPORTANCE_HIGH))
-        nm.createNotificationChannel(NotificationChannel(CH_CALLS, "Входящие звонки", NotificationManager.IMPORTANCE_HIGH))
-        nm.createNotificationChannel(NotificationChannel(CH_ONGOING, "Текущий звонок", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(CH_ONLINE, "Соединение в фоне", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_MESSAGES, tr("Сообщения"), NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_CALLS, tr("Входящие звонки"), NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_ONGOING, tr("Текущий звонок"), NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_ONLINE, tr("Соединение в фоне"), NotificationManager.IMPORTANCE_LOW))
     }
 
     private fun allowed(ctx: Context) = NotificationManagerCompat.from(ctx).areNotificationsEnabled() &&
@@ -73,7 +75,7 @@ object Notifier {
         if (!allowed(ctx)) return
         val n = NotificationCompat.Builder(ctx, CH_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_bag)
-            .setContentTitle("Напоминание: $name").setContentText(text)
+            .setContentTitle(tr("Напоминание: ⟦1⟧", name)).setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
@@ -84,7 +86,7 @@ object Notifier {
 
     fun onlineNotification(ctx: Context) = NotificationCompat.Builder(ctx, CH_ONLINE)
         .setSmallIcon(R.drawable.ic_stat_bag)
-        .setContentTitle("BAG на связи").setContentText("Сообщения и звонки приходят в фоне")
+        .setContentTitle(tr("BAG на связи")).setContentText(tr("Сообщения и звонки приходят в фоне"))
         .setOngoing(true).setPriority(NotificationCompat.PRIORITY_LOW).setSilent(true).setShowWhen(false)
         .setContentIntent(openIntent(ctx, null, 5))
         .build()
@@ -95,7 +97,7 @@ object Notifier {
         val n = NotificationCompat.Builder(ctx, CH_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_bag)
             .setContentTitle("BAG")
-            .setContentText("Откройте BAG для подключения и получения событий")
+            .setContentText(tr("Откройте BAG для подключения и получения событий"))
             .setContentIntent(openIntent(ctx, null, 6)).setAutoCancel(true).setOnlyAlertOnce(true)
             .build()
         post(ctx, ID_WAKE_PENDING, n)
@@ -105,7 +107,7 @@ object Notifier {
         if (!allowed(ctx)) return
         val n = NotificationCompat.Builder(ctx, CH_CALLS)
             .setSmallIcon(R.drawable.ic_stat_bag)
-            .setContentTitle(name).setContentText(if (group) (if (video) "Входящий групповой видеозвонок" else "Входящий групповой звонок") else if (video) "Входящий видеозвонок" else "Входящий звонок")
+            .setContentTitle(name).setContentText(if (group) (if (video) tr("Входящий групповой видеозвонок") else tr("Входящий групповой звонок")) else if (video) tr("Входящий видеозвонок") else tr("Входящий звонок"))
             .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true).setOnlyAlertOnce(true).setSilent(silent)
             .apply {

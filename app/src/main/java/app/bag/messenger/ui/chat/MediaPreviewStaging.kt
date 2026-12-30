@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -51,7 +53,7 @@ internal suspend fun stageMediaPreview(ctx: Context, uris: List<Uri>, cameraDraf
             val camera = cameraDraft != null && uri == Uri.fromFile(cameraDraft)
             require(camera || uri.scheme == "content")
             val mime = if (camera) "image/jpeg" else previewMediaMime(ctx.contentResolver.getType(uri))
-                ?: throw IOException("Выберите фото или видео")
+                ?: throw IOException(tr("Выберите фото или видео"))
             val metadata = if (camera) requireNotNull(cameraDraft).let { it.name to it.length() } else
                 runCatching {
                     ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
@@ -66,7 +68,7 @@ internal suspend fun stageMediaPreview(ctx: Context, uris: List<Uri>, cameraDraf
             val name = AttachmentStore.cleanName(metadata?.first ?: if (mime.startsWith("image/")) "Фото" else "Видео")
             val limit = minOf(remaining, AttachmentStore.MAX_BYTES)
             if (metadata?.second?.let { it <= 0L || it > limit } == true)
-                throw IOException("Файл превышает лимит 100 МБ или общий лимит 300 МБ")
+                throw IOException(tr("Файл превышает лимит 100 МБ или общий лимит 300 МБ"))
             val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.takeIf { it.matches(Regex("[a-zA-Z0-9]{1,10}")) }
                 ?: name.substringAfterLast('.', "bin").lowercase(Locale.ROOT).takeIf { it.matches(Regex("[a-z0-9]{1,10}")) } ?: "bin"
             val itemFolder = File(folder, index.toString()).apply { check(mkdir()) }
@@ -74,7 +76,7 @@ internal suspend fun stageMediaPreview(ctx: Context, uris: List<Uri>, cameraDraf
             val temp = File(itemFolder, "$stem.$ext")
             var bytes = 0L
             val input = if (camera) cameraDraft!!.inputStream() else ctx.contentResolver.openInputStream(uri)
-                ?: throw IOException("Файл недоступен")
+                ?: throw IOException(tr("Файл недоступен"))
             input.use { stream ->
                 temp.outputStream().buffered().use { out ->
                     val buffer = ByteArray(64 * 1024)
@@ -82,14 +84,14 @@ internal suspend fun stageMediaPreview(ctx: Context, uris: List<Uri>, cameraDraf
                         coroutineContext.ensureActive()
                         val n = stream.read(buffer)
                         if (n < 0) break
-                        if (n == 0) throw IOException("Не удалось прочитать файл")
+                        if (n == 0) throw IOException(tr("Не удалось прочитать файл"))
                         bytes += n
-                        if (bytes > limit) throw IOException("Файл превышает лимит")
+                        if (bytes > limit) throw IOException(tr("Файл превышает лимит"))
                         out.write(buffer, 0, n)
                     }
                 }
             }
-            if (bytes <= 0L) throw IOException("Файл пуст")
+            if (bytes <= 0L) throw IOException(tr("Файл пуст"))
             remaining -= bytes
             PreviewMedia(temp, mime, name)
         }

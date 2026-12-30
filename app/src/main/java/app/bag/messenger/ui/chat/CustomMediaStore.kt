@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Context
 import android.util.AtomicFile
 import java.io.File
@@ -87,7 +89,7 @@ internal class CustomMediaStore(private val ctx: Context, owner: String) {
             catch (e: Exception) { atomic.failWrite(output); throw e }
             if (!labels.edit().putString(key, item.label).commit()) {
                 atomic.delete()
-                error("Не удалось сохранить коллекцию")
+                error(tr("Не удалось сохранить коллекцию"))
             }
             item
         }.getOrNull()

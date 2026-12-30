@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -112,7 +114,7 @@ internal object KlipyProtocol {
         query.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,80}")) }
             ?.let { "https://api.klipy.com/assets/images/category/$it.png" }
 
-    fun trendingCategory(): KlipyCategory = KlipyCategory("Популярные", "", legacyCategoryPreview("trending"), "png")
+    fun trendingCategory(): KlipyCategory = KlipyCategory(tr("Популярные"), "", legacyCategoryPreview("trending"), "png")
 
     /** Both category response shapes are documented in KLIPY's official
      * Android demo. Preserve the provided separate label, query and URL.

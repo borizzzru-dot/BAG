@@ -1,5 +1,7 @@
 package app.bag.messenger.net
 
+import app.bag.messenger.i18n.tr
+
 import app.bag.messenger.data.normalizeServerUrl
 import app.bag.messenger.data.sameServer
 import kotlinx.coroutines.CoroutineScope
@@ -130,7 +132,7 @@ class Signaling(private val scope: CoroutineScope) {
         val ws = socket ?: return false
         if (ws.queueSize() + bytes > SAFE_SOCKET_BUFFER) return false
         if (ws.send(text)) return true
-        lastError = "Соединение закрыто, переподключение"
+        lastError = tr("Соединение закрыто, переподключение")
         ws.cancel()
         lost(generation, ws)
         return false
@@ -168,7 +170,7 @@ class Signaling(private val scope: CoroutineScope) {
     @Synchronized private fun emit(g: Long, msg: JSONObject) {
         if (g != generation) return
         if (queue.trySend(g to msg).isFailure) {
-            lastError = "Переполнена очередь сообщений, повторное подключение"
+            lastError = tr("Переполнена очередь сообщений, повторное подключение")
             socket?.cancel() // negotiated durable server will replay unacknowledged envelopes
         }
     }
@@ -201,7 +203,7 @@ class Signaling(private val scope: CoroutineScope) {
                 if (!fitsSignalFrame(text)) {
                     synchronized(this@Signaling) {
                         if (g != generation || webSocket != socket) return
-                        lastError = "Слишком большой пакет сервера"
+                        lastError = tr("Слишком большой пакет сервера")
                         webSocket.cancel()
                     }
                     return
@@ -260,7 +262,7 @@ class Signaling(private val scope: CoroutineScope) {
             synchronized(this@Signaling) {
                 if (g == generation && _state.value == ConnState.CONNECTING) {
                     val ws = socket ?: return@synchronized
-                    lastError = "Тайм-аут подтверждения соединения"
+                    lastError = tr("Тайм-аут подтверждения соединения")
                     ws.cancel()
                     lost(g, ws, transportFailure = true)
                 }

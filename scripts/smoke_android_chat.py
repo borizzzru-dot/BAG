@@ -315,19 +315,42 @@ def scroll_find(label, forward=True, *, gutter=False, max_swipes=5):
 def texture_scroll_find(label):
     return scroll_find(label, gutter=True, max_swipes=12)
 
+def settled_attachment_handle(label, screen_h, expanded=False):
+    # The anchor label changes immediately, before the 225ms size animation
+    # finishes. Swipe at the real handle once its actual position is stable.
+    # Do not retry gestures or substitute a click: this verifies the drag.
+    prev = None
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            current = tuple(map(int, re.findall(r"\d+",find(label, timeout=3).attrib["bounds"])))
+        except AssertionError:
+            prev = None
+            continue
+        cy = (current[1]+current[3])//2
+        in_anchor = cy < screen_h*.16 if expanded else .35*screen_h <= cy <= .52*screen_h
+        if in_anchor and prev is not None and all(abs(a-b)<=3 for a,b in zip(prev,current)):
+            density=int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
+            assert current[3]-current[1] >= 48*density-2, f"Attachment handle touch target too short: {current}"
+            return current
+        prev = current if in_anchor else None
+        time.sleep(.25)
+    raise AssertionError(f"Attachment handle {label} did not settle at its expected anchor: {prev}")
+
 def assert_sheet_positions():
     _,w,h,_=raw_frame()
-    h0=bounds("Развернуть панель до 100%")
+    h0=settled_attachment_handle("Развернуть панель до 100%",h)
     cy=(h0[1]+h0[3])//2
-    assert .35*h<=cy<=.52*h, f"Expected initial 60% panel: {h0}, screen {h}"
     x=(h0[0]+h0[2])//2
+    print(f"Attachment expand gesture start: {h0}",flush=True)
     shell("input","swipe",str(x),str(cy),str(x),str(max(10,h//15)),"400")
-    h1=bounds("Свернуть панель до 60%")
+    h1=settled_attachment_handle("Свернуть панель до 60%",h,expanded=True)
     cy1=(h1[1]+h1[3])//2
-    assert cy1 < h*.16, f"Expected expanded panel: {h1}"
+    x1=(h1[0]+h1[2])//2
     capture("attachments-full")
-    shell("input","swipe",str(x),str(cy1),str(x),str(h//2),"400")
-    h2=bounds("Развернуть панель до 100%")
+    print(f"Attachment collapse gesture start: {h1}",flush=True)
+    shell("input","swipe",str(x1),str(cy1),str(x1),str(h//2),"400")
+    h2=settled_attachment_handle("Развернуть панель до 100%",h)
     assert abs(h2[1]-h0[1])<h*.04, f"Sheet returned to wrong anchor: {h0},{h2}"
     capture("attachments-60")
 
@@ -404,13 +427,13 @@ def assert_main_nav_geometry():
     density=int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
     assert all(b[2]-b[0] >= 48*density-1 and b[3]-b[1] >= 48*density-1 for b in tabs), (density,tabs)
 
-def assert_chat_panel_geometry(main_nav):
-    expected = main_nav[3] - main_nav[1]
+def assert_chat_panel_geometry(main_top):
+    expected = main_top[3] - main_top[1]
     panel = bounds_for_tag("bag-chat-input-panel")
     action = bounds_for_tag("bag-chat-round-action")
-    print(f"Chat composer: main={main_nav}, input={panel}, action={action}", flush=True)
-    assert abs(panel[3]-panel[1]-expected) <= 3, (main_nav,panel)
-    assert abs(action[3]-action[1]-expected) <= 3, (main_nav,action)
+    print(f"Chat composer: top={main_top}, input={panel}, action={action}", flush=True)
+    assert abs(panel[3]-panel[1]-expected) <= 3, (main_top,panel)
+    assert abs(action[3]-action[1]-expected) <= 3, (main_top,action)
     assert abs((action[2]-action[0])-(action[3]-action[1])) <= 2, action
     assert panel[2] <= action[0] and abs(panel[3]-action[3]) <= 3, (panel,action)
     density = int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
@@ -756,10 +779,11 @@ def main():
         if phase == "social":
             # Real baseline from the shared navigation in the current Garden theme.
             back()
+            social_top=bounds_for_tag("bag-main-top-bar")
             social_main=bounds_for_tag("bag-main-bottom-bar")
             tap("Smoke Peer")
             find("Smoke outgoing")
-            assert_chat_panel_geometry(social_main)
+            assert_chat_panel_geometry(social_top)
             for action in ("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"):
                 for mime in ("image/jpeg", "video/mp4"):
                     eligible = shell("cmd", "package", "query-activities", "--brief", "-a", action, "-t", mime)
@@ -1158,11 +1182,55 @@ def main():
             find("Камера")
             capture("permissions")
             back()
+            # Account is no longer a Settings item. It is a compact, full-width
+            # shortcut at the bottom of Profile, and opens the same guarded account screen.
+            scroll_find("О приложении")
+            assert not any(n.get("text") in ("Аккаунт", "Разработчик") for n in nodes()), "Moved sections remain in Settings"
+            tap("Профиль")
+            find("Smoke User")
+            account = bounds_for_tag("bag-profile-account")
+            top = bounds_for_tag("bag-main-top-bar")
+            bottom = bounds_for_tag("bag-main-bottom-bar")
+            density = int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
+            _, width, height, _ = raw_frame()
+            assert account[2]-account[0] >= width*.85, account
+            assert 48*density-1 <= account[3]-account[1] <= 64*density+2, account
+            assert top[3] < account[1] < account[3] <= bottom[1], (top, account, bottom)
+            assert bottom[1] - account[3] <= 24*density+2, (account,bottom)
+            capture("profile-account-footer")
+            shell("input","tap",str((account[0]+account[2])//2),str((account[1]+account[3])//2))
+            find("Сервер (для опытных)")
+            scroll_find("Выйти из аккаунта")
+            capture("profile-account-settings")
+            back()
+            bounds_for_tag("bag-profile-account")
+            tap("Настройки")
+            scroll_find("О приложении")
+            tap("О приложении")
+            logo = bounds_for_tag("bag-about-logo")
+            assert not any(n.get("resource-id", "").endswith("bag-about-developer") for n in nodes())
+            x, y = str((logo[0]+logo[2])//2), str((logo[1]+logo[3])//2)
+            for _ in range(9):
+                shell("input","tap",x,y)
+            scroll_find("Автоматически проверять обновления")
+            _, w, h, _ = raw_frame()
+            # Check at the end of the scrollable content before the tenth tap.
+            shell("input","swipe",str(w-12),str(h*4//5),str(w-12),str(h//3),"350")
+            assert not any(n.get("resource-id", "").endswith("bag-about-developer") for n in nodes()), "Developer shortcut revealed early"
+            # Return to logo, add exactly one tap, then verify the button navigates.
+            for _ in range(3):
+                shell("input","swipe",str(w-12),str(h//3),str(w-12),str(h*4//5),"350")
+            logo = bounds_for_tag("bag-about-logo")
+            shell("input","tap",str((logo[0]+logo[2])//2),str((logo[1]+logo[3])//2))
             scroll_find("Разработчик")
-            tap("Разработчик")
+            developer = bounds_for_tag("bag-about-developer")
+            capture("about-developer-revealed")
+            shell("input","tap",str((developer[0]+developer[2])//2),str((developer[1]+developer[3])//2))
             find("Пароль разработчика")
             find("Для проверки требуется подключение к серверу.")
             assert not any(n.get("text") in ("Показать ключ", "Копировать", "KLIPY API: ключ", "Войти по биометрии", "Отключить биометрию") for n in nodes()), "Offline non-owner developer section disclosed unlocked controls"
+            back()
+            find("О приложении")
             back()
             if story_error is not None:
                 raise story_error
@@ -1241,9 +1309,10 @@ def main():
             # Verify all three lower panels use the persisted non-default glass scale.
             assert_main_nav_geometry()
             scaled_main=bounds_for_tag("bag-main-bottom-bar")
+            scaled_top=bounds_for_tag("bag-main-top-bar")
             tap("Чаты")
             tap("Smoke Peer")
-            assert_chat_panel_geometry(scaled_main)
+            assert_chat_panel_geometry(scaled_top)
             tap("Эмодзи")
             assert_media_dock_geometry(scaled_main)
             back()
@@ -1278,8 +1347,9 @@ def main():
             glass_list=raw_frame()
             capture("glass-list-before-chat")
             glass_main=bounds_for_tag("bag-main-bottom-bar")
+            glass_top=bounds_for_tag("bag-main-top-bar")
             tap("Smoke Peer")
-            assert_chat_panel_geometry(glass_main)
+            assert_chat_panel_geometry(glass_top)
             tap("Эмодзи")
             assert_media_dock_geometry(glass_main)
             back()

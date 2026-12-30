@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui
 
+import app.bag.messenger.i18n.tr
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -152,9 +154,9 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
     if (!onboardingDone || state.profile == null) {
         if (persistenceError != null && state.profile == null) {
             Column(Modifier.fillMaxSize().statusBarsPadding().padding(24.dp), verticalArrangement = Arrangement.Center) {
-                Text("Хранилище BAG", style = MaterialTheme.typography.headlineSmall)
+                Text(tr("Хранилище BAG"), style = MaterialTheme.typography.headlineSmall)
                 Text(persistenceError.orEmpty(), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error)
-                Text("Не удаляйте приложение. Если ошибка повторяется, сохраните данные устройства и обратитесь за поддержкой.", Modifier.padding(top = 8.dp))
+                Text(tr("Не удаляйте приложение. Если ошибка повторяется, сохраните данные устройства и обратитесь за поддержкой."), Modifier.padding(top = 8.dp))
             }
         } else OnboardingScreen { onboardingDone = true }
         return
@@ -216,7 +218,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
     val companion = when {
         single != null && minimized && !pip -> CallCompanion(
             title = repo.nameOf(single.peerId), startedAt = single.startedAt,
-            status = if (single.phase == Phase.RINGING) "Вызов…" else "Соединение…",
+            status = if (single.phase == Phase.RINGING) tr("Вызов…") else tr("Соединение…"),
             video = single.video, track = remoteVideo, egl = calls.eglBase,
             mirror = shouldMirrorPreview(remoteVideoContent(single.peerSharing), state.settings.vidMirrorSelf, state.settings.vidMirrorRemote),
             returnToCall = { minimized = false },
@@ -225,7 +227,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
             val remote = group.peers.firstOrNull { it.video != null }
             CallCompanion(
                 title = gcalls.titleFor(group.members), startedAt = group.startedAt,
-                status = if (group.phase == GPhase.RINGING) "Приглашение…" else "Соединение…",
+                status = if (group.phase == GPhase.RINGING) tr("Приглашение…") else tr("Соединение…"),
                 video = group.video, track = remote?.video, egl = gcalls.eglBase,
                 mirror = shouldMirrorPreview(remoteVideoContent(remote?.sharing == true), state.settings.vidMirrorSelf, state.settings.vidMirrorRemote),
                 returnToCall = { gMin = false },
@@ -303,9 +305,12 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                             onArchive = { nav.navigate("archive") },
                             onFavorites = { state.profile?.id?.let { goChat(it) } },
                             onStatuses = { nav.navigate("status") },
+                            onAccount = { nav.navigate("set/account") },
                         )
                     }
-                    composable("about") { AboutScreen(onBack = { nav.popBackStack() }) }
+                    composable("about") {
+                        AboutScreen(onBack = { nav.popBackStack() }, onOpenDeveloper = { nav.navigate("set/developer") })
+                    }
                     composable("chat/{id}") { e ->
                         // AnimatedContent may retain an old destination for one frame,
                         // including when a predictive gesture commits. Do not compose its
@@ -334,10 +339,10 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
         (upd as? app.bag.messenger.net.UpdateState.Available)?.let { a ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { updater.dismiss() },
-                title = { Text("Доступно обновление ${a.info.version}") },
-                text = { Text(a.info.notes.ifBlank { "Новая версия BAG готова к установке." }) },
-                confirmButton = { androidx.compose.material3.TextButton({ install(a.info) }) { Text("Обновить") } },
-                dismissButton = { androidx.compose.material3.TextButton({ updater.dismiss() }) { Text("Позже") } },
+                title = { Text(tr("Доступно обновление ⟦1⟧", a.info.version)) },
+                text = { Text(a.info.notes.ifBlank { tr("Новая версия BAG готова к установке.") }) },
+                confirmButton = { androidx.compose.material3.TextButton({ install(a.info) }) { Text(tr("Обновить")) } },
+                dismissButton = { androidx.compose.material3.TextButton({ updater.dismiss() }) { Text(tr("Позже")) } },
             )
         }
 
@@ -375,7 +380,7 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
             Modifier.width(width).testTag("bag-main-bottom-bar")
                 .semantics {
                     testTagsAsResourceId = true
-                    contentDescription = "Основная навигация"
+                    contentDescription = tr("Основная навигация")
                 }.glassPanel(shape, shapeAdjusted = true), shape = shape,
             color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 0.dp, shadowElevation = if (glass) 0.dp else 4.dp,
@@ -408,7 +413,7 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                             .semantics {
                                 selected = sel
                                 contentDescription = if (t.route == "chats" && unread > 0)
-                                    "${t.label}, непрочитанных: $unread" else t.label
+                                    tr("⟦1⟧, непрочитанных: ⟦2⟧", tr(t.label), unread) else tr(t.label)
                             }
                             .clickable(role = Role.Tab) { onSelect(t.route) }
                             .padding(horizontal = 1.dp, vertical = 4.dp),
@@ -421,13 +426,13 @@ private fun FloatingNavBar(route: String?, unread: Int, me: String, meId: String
                             ) { Icon(if (sel) t.selected else t.icon, null, Modifier.size(20.dp), tint = fg) }
                             else Icon(if (sel) t.selected else t.icon, null, Modifier.size(20.dp), tint = fg)
                             "profile" -> app.bag.messenger.ui.common.Avatar(
-                                me.ifBlank { "Я" }, meId, 20.dp,
+                                me.ifBlank { tr("Я") }, meId, 20.dp,
                                 modifier = if (sel) Modifier.border(1.dp, fg, androidx.compose.foundation.shape.CircleShape) else Modifier,
                             )
                             else -> Icon(if (sel) t.selected else t.icon, null, Modifier.size(20.dp), tint = fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(t.label, fontSize = 10.sp, lineHeight = 12.sp, color = fg,
+                        Text(tr(t.label), fontSize = 10.sp, lineHeight = 12.sp, color = fg,
                             softWrap = false, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
                     }

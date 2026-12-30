@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.contacts
 
+import app.bag.messenger.i18n.tr
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -97,17 +99,17 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
         if (searching) GlassTopAppBar(
             compact = true,
             title = {
-                TextField(query, { query = it }, singleLine = true, placeholder = { Text("Имя или BAG ID") },
+                TextField(query, { query = it }, singleLine = true, placeholder = { Text(tr("Имя или BAG ID")) },
                     colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent), modifier = Modifier.fillMaxWidth())
             },
-            actions = { IconButton({ searching = false; query = "" }) { Icon(Icons.Default.Close, "Закрыть") } },
+            actions = { IconButton({ searching = false; query = "" }) { Icon(Icons.Default.Close, tr("Закрыть")) } },
         ) else GlassTopAppBar(
             compact = true,
-            title = { Text("Контакты", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(tr("Контакты"), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             actions = {
-                IconButton({ searching = true }) { Icon(Icons.Default.Search, "Поиск") }
-                IconButton({ add = true }) { Icon(Icons.Default.PersonAdd, "Добавить контакт") }
+                IconButton({ searching = true }) { Icon(Icons.Default.Search, tr("Поиск")) }
+                IconButton({ add = true }) { Icon(Icons.Default.PersonAdd, tr("Добавить контакт")) }
             },
         )
     }) { pad ->
@@ -119,14 +121,14 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
             if (!searching) {
                 state.profile?.let { me ->
                     item(key = "invite") {
-                        ActionTile(Icons.Default.Share, "Пригласить друзей", "Ваш BAG ID: @${me.id}", Modifier.padding(bottom = 8.dp)) {
-                            actions.share("Я в BAG — напишите мне! Мой BAG ID: @${me.id}")
+                        ActionTile(Icons.Default.Share, tr("Пригласить друзей"), tr("Ваш BAG ID: @⟦1⟧", me.id), Modifier.padding(bottom = 8.dp)) {
+                            actions.share(tr("Я в BAG — напишите мне! Мой BAG ID: @⟦1⟧", me.id))
                         }
                     }
                 }
                 if (favs.isNotEmpty()) item(key = "favorites") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TileSectionTitle("Избранные")
+                        TileSectionTitle(tr("Избранные"))
                         val tileWidth = if (LocalDensity.current.fontScale > 1.25f) 122.dp else 96.dp
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(favs, key = { it.id }) { c ->
@@ -147,9 +149,9 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
             }
             if (all.isEmpty()) item(key = "empty") {
                 if (state.contacts.isEmpty()) CompactEmptyTile(
-                    "У вас пока нет контактов", "Добавьте друга по его BAG ID или пригласите в BAG",
-                    action = { Button({ add = true }) { Text("Добавить контакт") } },
-                ) else CompactEmptyTile("Ничего не найдено", "Попробуйте ввести другое имя или BAG ID.")
+                    tr("У вас пока нет контактов"), tr("Добавьте друга по его BAG ID или пригласите в BAG"),
+                    action = { Button({ add = true }) { Text(tr("Добавить контакт")) } },
+                ) else CompactEmptyTile(tr("Ничего не найдено"), tr("Попробуйте ввести другое имя или BAG ID."))
             }
             var letter: String? = null
             all.forEach { c ->
@@ -176,20 +178,20 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(c.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(if (c.id in online) "В сети" else "@${c.id}", style = MaterialTheme.typography.bodySmall,
+                                    Text(if (c.id in online) tr("В сети") else "@${c.id}", style = MaterialTheme.typography.bodySmall,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                                         color = if (c.id in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            IconButton({ onOpenChat(c.id) }) { Icon(Icons.AutoMirrored.Filled.Chat, "Написать ${c.name}", tint = MaterialTheme.colorScheme.primary) }
+                            IconButton({ onOpenChat(c.id) }) { Icon(Icons.AutoMirrored.Filled.Chat, tr("Написать ⟦1⟧", c.name), tint = MaterialTheme.colorScheme.primary) }
                             Box {
-                                IconButton({ menuFor = c }) { Icon(Icons.Default.MoreVert, "Действия с контактом ${c.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                IconButton({ menuFor = c }) { Icon(Icons.Default.MoreVert, tr("Действия с контактом ⟦1⟧", c.name), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                                 DropdownMenu(menuFor?.id == c.id, { menuFor = null }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                    DropdownMenuItem({ Text("Написать") }, { menuFor = null; onOpenChat(c.id) })
-                                    DropdownMenuItem({ Text("Позвонить") }, { menuFor = null; actions.startCall(c.id, false) })
-                                    DropdownMenuItem({ Text("Видеозвонок") }, { menuFor = null; actions.startCall(c.id, true) })
-                                    DropdownMenuItem({ Text(if (c.favorite) "Убрать из избранного" else "В избранное") }, { menuFor = null; repo.toggleFavorite(c.id) })
-                                    DropdownMenuItem({ Text("Удалить контакт", color = MaterialTheme.colorScheme.error) }, { menuFor = null; deleteFor = c })
+                                    DropdownMenuItem({ Text(tr("Написать")) }, { menuFor = null; onOpenChat(c.id) })
+                                    DropdownMenuItem({ Text(tr("Позвонить")) }, { menuFor = null; actions.startCall(c.id, false) })
+                                    DropdownMenuItem({ Text(tr("Видеозвонок")) }, { menuFor = null; actions.startCall(c.id, true) })
+                                    DropdownMenuItem({ Text(if (c.favorite) tr("Убрать из избранного") else tr("В избранное")) }, { menuFor = null; repo.toggleFavorite(c.id) })
+                                    DropdownMenuItem({ Text(tr("Удалить контакт"), color = MaterialTheme.colorScheme.error) }, { menuFor = null; deleteFor = c })
                                 }
                             }
                         }
@@ -199,7 +201,7 @@ fun ContactsScreen(onOpenChat: (String) -> Unit, onOpenProfile: (String) -> Unit
         }
     }
     if (add) AddContactDialog(onDismiss = { add = false }, onAdded = { add = false; onOpenChat(it) })
-    deleteFor?.let { c -> ConfirmDialog("Удалить контакт?", "${c.name} будет удалён из списка контактов.", "Удалить", { repo.removeContact(c.id) }, { deleteFor = null }) }
+    deleteFor?.let { c -> ConfirmDialog(tr("Удалить контакт?"), tr("⟦1⟧ будет удалён из списка контактов.", c.name), tr("Удалить"), { repo.removeContact(c.id) }, { deleteFor = null }) }
 }
 
 @Composable
@@ -212,7 +214,7 @@ fun AddContactDialog(onDismiss: () -> Unit, onAdded: (String) -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Добавить контакт") },
+        title = { Text(tr("Добавить контакт")) },
         text = {
             Column {
                 OutlinedTextField(id, { id = it.lowercase().trim().removePrefix("@"); result = null; error = null },
@@ -220,25 +222,25 @@ fun AddContactDialog(onDismiss: () -> Unit, onAdded: (String) -> Unit) {
                     modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
                 if (busy) CircularProgressIndicator(Modifier.padding(top = 12.dp))
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
-                result?.let { r -> if (r.found) Text("Найден: ${r.name} (${if (r.online) "в сети" else "не в сети"})", Modifier.padding(top = 8.dp)) }
+                result?.let { r -> if (r.found) Text(tr("Найден: ⟦1⟧ (⟦2⟧)", r.name, if (r.online) tr("в сети") else tr("не в сети")), Modifier.padding(top = 8.dp)) }
             }
         },
         confirmButton = {
             val r = result
-            if (r != null && r.found) Button({ repo.addContact(r.id, r.name ?: r.id); onAdded(r.id) }) { Text("Добавить") }
+            if (r != null && r.found) Button({ repo.addContact(r.id, r.name ?: r.id); onAdded(r.id) }) { Text(tr("Добавить")) }
             else Button(enabled = id.length >= 4 && !busy && id != repo.myId, onClick = {
                 busy = true
                 scope.launch {
                     val res = repo.lookup(id)
                     busy = false
                     when {
-                        res == null -> error = "Нет связи с сервером. Попробуйте позже."
-                        !res.found -> error = "Пользователь с таким BAG ID не найден."
+                        res == null -> error = tr("Нет связи с сервером. Попробуйте позже.")
+                        !res.found -> error = tr("Пользователь с таким BAG ID не найден.")
                         else -> result = res
                     }
                 }
-            }) { Text("Найти") }
+            }) { Text(tr("Найти")) }
         },
-        dismissButton = { TextButton(onDismiss) { Text("Отмена") } },
+        dismissButton = { TextButton(onDismiss) { Text(tr("Отмена")) } },
     )
 }

@@ -1,5 +1,7 @@
 package app.bag.messenger.data
 
+import app.bag.messenger.i18n.tr
+
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -53,19 +55,19 @@ data class Message(
 ) {
     /** Короткая подпись для списка чатов и уведомлений. */
     fun preview(): String {
-        if (parseBagLocation(text) != null) return "Геопозиция"
+        if (parseBagLocation(text) != null) return tr("Геопозиция")
         // A provider reference is encrypted chat transport, not a visible URL or notification body.
         if (att == null && app.bag.messenger.ui.chat.KlipyReference.parse(text) != null) return "GIF"
         val a = att ?: return text
         return when (a.kind) {
-            "photo" -> if (text.isBlank()) "Фото" else "Фото: $text"
-            "file" -> "Файл: ${a.name}"
-            "music" -> "Музыка: ${a.name}"
-            "voice" -> "Голосовое сообщение"
-            "vnote" -> "Видеосообщение"
-            "contact" -> "Контакт"
-            "event" -> "Событие: " + runCatching { JSONObject(a.extra.orEmpty()).optString("t") }.getOrDefault("")
-            "poll" -> "Опрос: " + runCatching { JSONObject(a.extra.orEmpty()).optString("q") }.getOrDefault("")
+            "photo" -> if (text.isBlank()) tr("Фото") else tr("Фото: ⟦1⟧", text)
+            "file" -> tr("Файл: ⟦1⟧", a.name)
+            "music" -> tr("Музыка: ⟦1⟧", a.name)
+            "voice" -> tr("Голосовое сообщение")
+            "vnote" -> tr("Видеосообщение")
+            "contact" -> tr("Контакт")
+            "event" -> tr("Событие: ") + runCatching { JSONObject(a.extra.orEmpty()).optString("t") }.getOrDefault("")
+            "poll" -> tr("Опрос: ") + runCatching { JSONObject(a.extra.orEmpty()).optString("q") }.getOrDefault("")
             else -> text
         }
     }

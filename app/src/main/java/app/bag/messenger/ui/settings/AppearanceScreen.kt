@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.settings
 
+import app.bag.messenger.i18n.tr
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -100,10 +102,10 @@ fun AppearanceSection() {
                     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
                     val sample = app.bag.messenger.data.BoundedImages.sampleSize(bounds.outWidth, bounds.outHeight, 1600)
-                        ?: error("Слишком большое изображение")
+                        ?: error(tr("Слишком большое изображение"))
                     val image = ctx.contentResolver.openInputStream(uri)?.use {
                         android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
-                    } ?: error("Не удалось прочитать фото")
+                    } ?: error(tr("Не удалось прочитать фото"))
                     try {
                         val output = java.io.ByteArrayOutputStream()
                         check(image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, output))
@@ -112,14 +114,14 @@ fun AppearanceSection() {
                 }
                 wallRev++
                 repo.updateSettings { it.copy(wall = "custom") }
-            }.onFailure { actions.toast("Не удалось загрузить картинку") }
+            }.onFailure { actions.toast(tr("Не удалось загрузить картинку")) }
         }
     }
 
     // ---- размер текста + предпросмотр
     val sizeSp = (s.textScale * BASE_SP).roundToInt().coerceIn(12, 24)
     Row(Modifier.padding(16.dp, 16.dp, 16.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Размер текста", Modifier.weight(1f), fontWeight = FontWeight.Medium)
+        Text(tr("Размер текста"), Modifier.weight(1f), fontWeight = FontWeight.Medium)
         Text(sizeSp.toString(), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
     }
     Slider(
@@ -129,26 +131,26 @@ fun AppearanceSection() {
     ChatPreview(s, wallRev)
 
     Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TileButton("Изменить обои", Modifier.weight(1f)) { pick.launch("image/*") }
-        TileButton(if (isDark) "Дневная тема" else "Ночная тема", Modifier.weight(1f)) {
+        TileButton(tr("Изменить обои"), Modifier.weight(1f)) { pick.launch("image/*") }
+        TileButton(if (isDark) tr("Дневная тема") else tr("Ночная тема"), Modifier.weight(1f)) {
             repo.updateSettings { if (isDark) it.copy(palette = it.dayTheme) else it.copy(palette = it.nightTheme) }
         }
     }
 
     // ---- обои
-    Header("Обои чата")
+    Header(tr("Обои чата"))
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        WallTile(if (effective == "garden") "По теме" else "Нет", s.wall == "none", { repo.updateSettings { it.copy(wall = "none") } }) {
+        WallTile(if (effective == "garden") tr("По теме") else tr("Нет"), s.wall == "none", { repo.updateSettings { it.copy(wall = "none") } }) {
             if (effective == "garden") ChatWallpaper("none") else Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
         }
-        WallTile("Узор", s.wall == "pattern", { repo.updateSettings { it.copy(wall = "pattern") } }) {
+        WallTile(tr("Узор"), s.wall == "pattern", { repo.updateSettings { it.copy(wall = "pattern") } }) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
             ChatWallpaper("pattern")
         }
         Walls.forEach { w ->
-            WallTile(w.title, s.wall == w.key, { repo.updateSettings { it.copy(wall = w.key) } }) { ChatWallpaper(w.key) }
+            WallTile(tr(w.title), s.wall == w.key, { repo.updateSettings { it.copy(wall = w.key) } }) { ChatWallpaper(w.key) }
         }
-        WallTile("Своя", s.wall == "custom", { pick.launch("image/*") }) {
+        WallTile(tr("Своя"), s.wall == "custom", { pick.launch("image/*") }) {
             if (customWallFile(ctx).exists()) ChatWallpaper("custom") else Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                 Icon(Icons.Default.PhotoLibrary, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -156,7 +158,7 @@ fun AppearanceSection() {
     }
 
     // ---- акцент
-    Header("Цвет акцента")
+    Header(tr("Цвет акцента"))
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Accents.forEach { a ->
             val color = if (a == "theme") skinFor(effective)?.accent ?: MaterialTheme.colorScheme.primary else Color(("FF" + a.drop(1)).toLong(16))
@@ -166,19 +168,19 @@ fun AppearanceSection() {
                     .clickable { repo.updateSettings { it.copy(accent = a) } },
                 contentAlignment = Alignment.Center,
             ) {
-                if (a == "theme") Text("А", color = Color.White, fontWeight = FontWeight.Bold)
+                if (a == "theme") Text(tr("А"), color = Color.White, fontWeight = FontWeight.Bold)
                 else if (sel) Icon(Icons.Default.Check, null, tint = Color.White)
             }
         }
     }
-    Text("Первый кружок — цвет из выбранной темы.", Modifier.padding(16.dp, 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(tr("Первый кружок — цвет из выбранной темы."), Modifier.padding(16.dp, 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
     // ---- темы
-    Header("Цветовая тема")
+    Header(tr("Цветовая тема"))
     val cards = buildList {
-        add(ThemeEntry("dynamic", "Как в системе", null, null))
-        Skins.forEach { add(ThemeEntry(it.key, it.title, it, null)) }
-        Palettes.filter { it.key != "dynamic" }.forEach { add(ThemeEntry(it.key, it.title, null, it.swatch)) }
+        add(ThemeEntry("dynamic", tr("Как в системе"), null, null))
+        Skins.forEach { add(ThemeEntry(it.key, tr(it.title), it, null)) }
+        Palettes.filter { it.key != "dynamic" }.forEach { add(ThemeEntry(it.key, tr(it.title), null, it.swatch)) }
     }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
       val columns = if (maxWidth < 330.dp || LocalDensity.current.fontScale > 1.25f) 2 else 3
@@ -203,25 +205,25 @@ fun AppearanceSection() {
       }
     }
     if (skinFor(s.palette) == null) {
-        Header("Режим")
+        Header(tr("Режим"))
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(ThemeMode.SYSTEM to "Системный", ThemeMode.LIGHT to "Светлый", ThemeMode.DARK to "Тёмный").forEach { (m, l) ->
+            listOf(ThemeMode.SYSTEM to tr("Системный"), ThemeMode.LIGHT to tr("Светлый"), ThemeMode.DARK to tr("Тёмный")).forEach { (m, l) ->
                 FilterChip(selected = s.theme == m, onClick = { repo.updateSettings { it.copy(theme = m) } }, label = { Text(l) })
             }
         }
     }
     if (s.palette == "glass") {
-        Header("Визуальная текстура Liquid Glass")
+        Header(tr("Визуальная текстура Liquid Glass"))
         GlassVisualTextureOptions(s) { change -> repo.updateSettings(change) }
     }
 
-    SwitchRow("Смена темы ночью", "С 21:00 до 07:00 включается ночная тема, днём — дневная. Выбранные вами светлая и тёмная темы запоминаются.", s.autoNight) { v ->
+    SwitchRow(tr("Смена темы ночью"), tr("С 21:00 до 07:00 включается ночная тема, днём — дневная. Выбранные вами светлая и тёмная темы запоминаются."), s.autoNight) { v ->
         repo.updateSettings { it.copy(autoNight = v) }
     }
 
     // ---- скругление
     Row(Modifier.padding(16.dp, 16.dp, 16.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Углы блоков с сообщениями", Modifier.weight(1f), fontWeight = FontWeight.Medium)
+        Text(tr("Углы блоков с сообщениями"), Modifier.weight(1f), fontWeight = FontWeight.Medium)
         Text(s.bubbleRadius.toString(), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
     }
     Slider(
@@ -230,14 +232,14 @@ fun AppearanceSection() {
     )
 
     // ---- список чатов
-    Header("Список чатов")
-    ChoiceRow("Двустрочный", "Имя и одна строка сообщения", s.listStyle == "two") { repo.updateSettings { it.copy(listStyle = "two") } }
-    ChoiceRow("Трёхстрочный", "Имя и до двух строк сообщения", s.listStyle == "three") { repo.updateSettings { it.copy(listStyle = "three") } }
+    Header(tr("Список чатов"))
+    ChoiceRow(tr("Двустрочный"), tr("Имя и одна строка сообщения"), s.listStyle == "two") { repo.updateSettings { it.copy(listStyle = "two") } }
+    ChoiceRow(tr("Трёхстрочный"), tr("Имя и до двух строк сообщения"), s.listStyle == "three") { repo.updateSettings { it.copy(listStyle = "three") } }
 
-    Header("Смахивание влево в списке чатов")
-    ChoiceRow("Архивировать", null, s.swipe == "archive") { repo.updateSettings { it.copy(swipe = "archive") } }
-    ChoiceRow("Закрепить", null, s.swipe == "pin") { repo.updateSettings { it.copy(swipe = "pin") } }
-    ChoiceRow("Прочитано / не прочитано", null, s.swipe == "read") { repo.updateSettings { it.copy(swipe = "read") } }
+    Header(tr("Смахивание влево в списке чатов"))
+    ChoiceRow(tr("Архивировать"), null, s.swipe == "archive") { repo.updateSettings { it.copy(swipe = "archive") } }
+    ChoiceRow(tr("Закрепить"), null, s.swipe == "pin") { repo.updateSettings { it.copy(swipe = "pin") } }
+    ChoiceRow(tr("Прочитано / не прочитано"), null, s.swipe == "read") { repo.updateSettings { it.copy(swipe = "read") } }
     Spacer(Modifier.height(24.dp))
 }
 
@@ -319,14 +321,14 @@ private fun ChatPreview(s: Settings, rev: Int) {
         key(rev) { ChatWallpaper(s.wall) }
         Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.background(cc.inBubble, RoundedCornerShape(r, r, r, tail)).padding(horizontal = 12.dp, vertical = 7.dp)) {
-                Text("Доброе утро! 👋", fontSize = fs, color = MaterialTheme.colorScheme.onSurface)
+                Text(tr("Доброе утро! 👋"), fontSize = fs, color = MaterialTheme.colorScheme.onSurface)
             }
             Box(Modifier.background(cc.inBubble, RoundedCornerShape(r, r, r, tail)).padding(horizontal = 12.dp, vertical = 7.dp)) {
-                Text("Во сколько сегодня созвонимся?", fontSize = fs, color = MaterialTheme.colorScheme.onSurface)
+                Text(tr("Во сколько сегодня созвонимся?"), fontSize = fs, color = MaterialTheme.colorScheme.onSurface)
             }
             Spacer(Modifier.weight(1f))
             Box(Modifier.align(Alignment.End).background(cc.outBubble, RoundedCornerShape(r, r, tail, r)).padding(horizontal = 12.dp, vertical = 7.dp)) {
-                Text("В 12:00 — подойдёт?", fontSize = fs, color = MaterialTheme.colorScheme.onSurface)
+                Text(tr("В 12:00 — подойдёт?"), fontSize = fs, color = MaterialTheme.colorScheme.onSurface)
             }
         }
     }

@@ -2,6 +2,11 @@
 
 package app.bag.messenger.ui.onboarding
 
+import app.bag.messenger.i18n.tr
+import app.bag.messenger.i18n.BagLanguage
+import app.bag.messenger.i18n.BagLocale
+import androidx.compose.ui.platform.LocalContext
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,6 +51,7 @@ private val ID_RE = Regex("^[a-z0-9_]{4,20}$")
 @Composable
 fun OnboardingScreen(onFinished: () -> Unit) {
     val repo = LocalRepo.current
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var step by remember { mutableIntStateOf(0) }
     var name by remember { mutableStateOf("") }
@@ -68,28 +74,33 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                     0 -> {
                         Spacer(Modifier.height(48.dp))
                         BagLogo(size = 200.dp)
-                        Spacer(Modifier.height(32.dp))
-                        Text("Общение без лишнего", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(8.dp))
+                        TextButton({
+                            val target = if (BagLanguage.current == BagLocale.RUSSIAN) BagLocale.ENGLISH else BagLocale.RUSSIAN
+                            if (!BagLanguage.select(ctx, target)) android.widget.Toast.makeText(ctx, tr("Не удалось сохранить язык"), android.widget.Toast.LENGTH_SHORT).show()
+                        }) { Text(if (BagLanguage.current == BagLocale.RUSSIAN) "English" else "Русский") }
+                        Spacer(Modifier.height(8.dp))
+                        Text(tr("Общение без лишнего"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
                         Text(
-                            "Чаты и звонки напрямую между устройствами.",
+                            tr("Чаты и звонки напрямую между устройствами."),
                             style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp),
                         )
                         Spacer(Modifier.height(48.dp))
-                        Button(onClick = { step = 1 }, Modifier.fillMaxWidth().height(52.dp)) { Text("Начать") }
-                        OutlinedButton(onClick = { step = 4 }, Modifier.fillMaxWidth().padding(top = 8.dp).height(52.dp)) { Text("У меня уже есть аккаунт") }
+                        Button(onClick = { step = 1 }, Modifier.fillMaxWidth().height(52.dp)) { Text(tr("Начать")) }
+                        OutlinedButton(onClick = { step = 4 }, Modifier.fillMaxWidth().padding(top = 8.dp).height(52.dp)) { Text(tr("У меня уже есть аккаунт")) }
                     }
                     4 -> {
                         BagLogo(size = 72.dp, animated = false)
-                        Text("Вход на новом устройстве", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 16.dp))
+                        Text(tr("Вход на новом устройстве"), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 16.dp))
                         Text(
-                            "На устройстве, где вы уже вошли, откройте Настройки → Устройства → «Подключить устройство» и введите показанный код. Ключи шифрования передаются только в зашифрованном виде.",
+                            tr("На устройстве, где вы уже вошли, откройте Настройки → Устройства → «Подключить устройство» и введите показанный код. Ключи шифрования передаются только в зашифрованном виде."),
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
                         )
                         Spacer(Modifier.height(16.dp))
                         OutlinedTextField(
                             linkCode, { linkCode = it.uppercase().take(24); error = null },
-                            label = { Text("Код привязки") }, placeholder = { Text("XXXX-XXXX-XXXX-XXXX-XXXX") }, singleLine = true,
+                            label = { Text(tr("Код привязки")) }, placeholder = { Text("XXXX-XXXX-XXXX-XXXX-XXXX") }, singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
@@ -104,11 +115,11 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                                         onFailure = {
                                             val m = it.message.orEmpty()
                                             error = when {
-                                                m == "bad-code" -> "Код неверный или устарел (он действует 10 минут и только один раз)."
-                                                m == "too-many" -> "К аккаунту уже подключено максимум устройств."
-                                                m == "timeout" -> "Сервер не ответил. Проверьте интернет и повторите."
-                                                m.startsWith("network:") -> "Не удалось подключиться к серверу (${m.removePrefix("network:")})."
-                                                else -> "Не удалось подключить устройство. Создайте новый код и повторите."
+                                                m == "bad-code" -> tr("Код неверный или устарел (он действует 10 минут и только один раз).")
+                                                m == "too-many" -> tr("К аккаунту уже подключено максимум устройств.")
+                                                m == "timeout" -> tr("Сервер не ответил. Проверьте интернет и повторите.")
+                                                m.startsWith("network:") -> tr("Не удалось подключиться к серверу (⟦1⟧).", m.removePrefix("network:"))
+                                                else -> tr("Не удалось подключить устройство. Создайте новый код и повторите.")
                                             }
                                         },
                                     )
@@ -116,25 +127,25 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().height(52.dp),
-                        ) { if (busy) CircularProgressIndicator(Modifier.height(24.dp)) else Text("Подключить") }
-                        TextButton(onClick = { step = 0; error = null }, Modifier.padding(top = 8.dp)) { Text("Назад") }
+                        ) { if (busy) CircularProgressIndicator(Modifier.height(24.dp)) else Text(tr("Подключить")) }
+                        TextButton(onClick = { step = 0; error = null }, Modifier.padding(top = 8.dp)) { Text(tr("Назад")) }
                     }
                     1 -> {
                         BagLogo(size = 72.dp, animated = false)
-                        Text("Создайте профиль", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 16.dp))
+                        Text(tr("Создайте профиль"), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 16.dp))
                         Spacer(Modifier.height(16.dp))
-                        OutlinedTextField(name, { name = it.take(40) }, label = { Text("Имя") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(name, { name = it.take(40) }, label = { Text(tr("Имя")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             id, { id = it.lowercase().filter { c -> c.isLetterOrDigit() && c.code < 128 || c == '_' }.take(20); error = null },
-                            label = { Text("BAG ID (по нему вас найдут)") }, prefix = { Text("@") }, singleLine = true,
+                            label = { Text(tr("BAG ID (по нему вас найдут)")) }, prefix = { Text("@") }, singleLine = true,
                             isError = id.isNotEmpty() && !idOk,
-                            supportingText = { Text("4–20 символов: a–z, 0–9, _") },
+                            supportingText = { Text(tr("4–20 символов: a–z, 0–9, _")) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(12.dp))
-                        OutlinedTextField(bio, { bio = it.take(120) }, label = { Text("О себе (необязательно)") }, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(bio, { bio = it.take(120) }, label = { Text(tr("О себе (необязательно)")) }, modifier = Modifier.fillMaxWidth())
                         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
                         Spacer(Modifier.height(16.dp))
                         Button(
@@ -147,12 +158,12 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                                         onFailure = {
                                             val m = it.message.orEmpty()
                                             error = when {
-                                                m == "id-taken" -> "Этот BAG ID уже занят. Выберите другой."
-                                                m == "bad-id" -> "Некорректный BAG ID."
-                                                m == "bad-url" || m == "no-url" -> "Введите корректный адрес сервера, например wss://ваш-сервер.onrender.com"
-                                                m == "timeout" -> "Сервер не ответил за 12 секунд. Если он на бесплатном хостинге, он мог «спать» — подождите минуту и нажмите ещё раз."
-                                                m.startsWith("network:") -> "Не удалось подключиться к серверу (${m.removePrefix("network:")}). Проверьте адрес и интернет."
-                                                else -> "Не удалось связаться с сервером. Проверьте адрес и интернет."
+                                                m == "id-taken" -> tr("Этот BAG ID уже занят. Выберите другой.")
+                                                m == "bad-id" -> tr("Некорректный BAG ID.")
+                                                m == "bad-url" || m == "no-url" -> tr("Введите корректный адрес сервера, например wss://ваш-сервер.onrender.com")
+                                                m == "timeout" -> tr("Сервер не ответил за 12 секунд. Если он на бесплатном хостинге, он мог «спать» — подождите минуту и нажмите ещё раз.")
+                                                m.startsWith("network:") -> tr("Не удалось подключиться к серверу (⟦1⟧). Проверьте адрес и интернет.", m.removePrefix("network:"))
+                                                else -> tr("Не удалось связаться с сервером. Проверьте адрес и интернет.")
                                             }
                                         },
                                     )
@@ -160,18 +171,18 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().height(52.dp),
-                        ) { if (busy) CircularProgressIndicator(Modifier.height(24.dp)) else Text("Продолжить") }
+                        ) { if (busy) CircularProgressIndicator(Modifier.height(24.dp)) else Text(tr("Продолжить")) }
                     }
                     else -> {
                         Spacer(Modifier.height(48.dp))
                         BagLogo(size = 120.dp)
-                        Text("Разрешения BAG", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp), textAlign = TextAlign.Center)
-                        Text("Выберите, что разрешить сейчас. Все доступы необязательны и их можно изменить в настройках Android.",
+                        Text(tr("Разрешения BAG"), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp), textAlign = TextAlign.Center)
+                        Text(tr("Выберите, что разрешить сейчас. Все доступы необязательны и их можно изменить в настройках Android."),
                             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp, bottom = 16.dp))
                         PermissionsSection()
                         Spacer(Modifier.height(12.dp))
-                        Button(onClick = { step = 3 }, Modifier.fillMaxWidth().height(52.dp)) { Text("Продолжить") }
-                        TextButton(onClick = { step = 3 }, Modifier.fillMaxWidth()) { Text("Настрою позже") }
+                        Button(onClick = { step = 3 }, Modifier.fillMaxWidth().height(52.dp)) { Text(tr("Продолжить")) }
+                        TextButton(onClick = { step = 3 }, Modifier.fillMaxWidth()) { Text(tr("Настрою позже")) }
                     }
                 }
             }

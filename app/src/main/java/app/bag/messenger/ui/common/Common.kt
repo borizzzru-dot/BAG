@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.common
 
+import app.bag.messenger.i18n.tr
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -110,12 +112,12 @@ fun ConfirmDialog(title: String, text: String, confirm: String, onConfirm: () ->
         onDismissRequest = onDismiss,
         title = { Text(title) }, text = { Text(text) },
         confirmButton = { TextButton(onClick = { onConfirm(); onDismiss() }) { Text(confirm, color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Отмена")) } },
     )
 }
 
 private val zone: ZoneId get() = ZoneId.systemDefault()
-private val ruLocale = Locale("ru")
+private val appLocale get() = app.bag.messenger.i18n.BagLanguage.locale
 fun dayOf(t: Long): LocalDate = Instant.ofEpochMilli(t).atZone(zone).toLocalDate()
 fun timeText(t: Long): String = DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(t).atZone(zone))
 
@@ -124,7 +126,7 @@ fun listTime(t: Long): String {
     val d = dayOf(t); val today = LocalDate.now()
     return when {
         d == today -> timeText(t)
-        d == today.minusDays(1) -> "Вчера"
+        d == today.minusDays(1) -> tr("Вчера")
         else -> DateTimeFormatter.ofPattern("dd.MM").format(d)
     }
 }
@@ -132,9 +134,9 @@ fun listTime(t: Long): String {
 fun dayLabel(t: Long): String {
     val d = dayOf(t); val today = LocalDate.now()
     return when {
-        d == today -> "Сегодня"
-        d == today.minusDays(1) -> "Вчера"
-        else -> DateTimeFormatter.ofPattern("d MMMM", ruLocale).format(d)
+        d == today -> tr("Сегодня")
+        d == today.minusDays(1) -> tr("Вчера")
+        else -> DateTimeFormatter.ofPattern("d MMMM", appLocale).format(d)
     }
 }
 

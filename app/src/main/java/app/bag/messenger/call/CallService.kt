@@ -1,5 +1,7 @@
 package app.bag.messenger.call
 
+import app.bag.messenger.i18n.tr
+
 import android.app.Notification
 import android.app.Service
 import android.Manifest
@@ -46,11 +48,11 @@ class CallService : Service() {
         val n: Notification = NotificationCompat.Builder(this, Notifier.CH_ONGOING)
             .setSmallIcon(android.R.drawable.sym_action_call)
             .setContentTitle("BAG")
-            .setContentText(if (share) "Вы показываете экран" else if (video) "Идёт видеозвонок" else "Идёт звонок")
+            .setContentText(if (share) tr("Вы показываете экран") else if (video) tr("Идёт видеозвонок") else tr("Идёт звонок"))
             .setOngoing(true).setCategory(NotificationCompat.CATEGORY_CALL)
             .setContentIntent(Notifier.openIntent(this, null, 3))
-            .apply { if (share) addAction(android.R.drawable.ic_media_pause, "Остановить показ", stopShare) }
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Завершить", hang)
+            .apply { if (share) addAction(android.R.drawable.ic_media_pause, tr("Остановить показ"), stopShare) }
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, tr("Завершить"), hang)
             .build()
         val started = runCatching {
             check(ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)

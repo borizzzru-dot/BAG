@@ -54,12 +54,12 @@ internal data class ChatComposerMetrics(
 
 internal fun chatComposerMetrics(
     availableWidthDp: Float,
-    navigationHeightDp: Float,
+    topHeightDp: Float,
     fontScale: Float = 1f,
 ): ChatComposerMetrics {
     val width = if (availableWidthDp.isFinite()) availableWidthDp.coerceAtLeast(0f) else 360f
-    val height = if (navigationHeightDp.isFinite()) navigationHeightDp.coerceAtLeast(MIN_ACTION_TOUCH_DP)
-        else mainNavigationBarHeight(MAIN_TOP_BAR_HEIGHT_DP)
+    val height = if (topHeightDp.isFinite()) topHeightDp.coerceAtLeast(MIN_ACTION_TOUCH_DP)
+        else MAIN_TOP_BAR_HEIGHT_DP
     // Keep a 44dp writing lane at ordinary and narrow sizes. The only
     // fallback is an explicit overflow menu containing the same actions.
     val scale = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2.5f) else 1f

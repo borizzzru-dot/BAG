@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import androidx.compose.foundation.Image
@@ -87,8 +89,8 @@ private fun LockRecordingPill(onLock: () -> Unit, modifier: Modifier = Modifier)
         Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(Icons.Default.KeyboardArrowUp, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-            Icon(Icons.Default.Lock, "Закрепить запись видеокружка", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
-            Text("Закрепить", Modifier.weight(1f, fill = false), maxLines = 2, style = MaterialTheme.typography.labelLarge,
+            Icon(Icons.Default.Lock, tr("Закрепить запись видеокружка"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
+            Text(tr("Закрепить"), Modifier.weight(1f, fill = false), maxLines = 2, style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold)
         }
     }
@@ -110,11 +112,11 @@ private fun RoundVideoCircle(controller: VideoNoteController, owner: LifecycleOw
                     }
                     owner != null && phase == RoundVideoPhase.CAPTURING -> VideoNotePreview(controller, owner, Modifier.fillMaxSize())
                     else -> Box(Modifier.fillMaxSize().clip(CircleShape).background(Color.Black.copy(alpha = .85f)), contentAlignment = Alignment.Center) {
-                        Text("Камера недоступна", color = Color.White)
+                        Text(tr("Камера недоступна"), color = Color.White)
                     }
                 }
                 if (phase == RoundVideoPhase.CAPTURING && !controller.started)
-                    Text("Подключаю камеру…", color = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = .65f), RoundedCornerShape(14.dp)).padding(8.dp), style = MaterialTheme.typography.labelMedium)
+                    Text(tr("Подключаю камеру…"), color = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = .65f), RoundedCornerShape(14.dp)).padding(8.dp), style = MaterialTheme.typography.labelMedium)
                 Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp), shape = RoundedCornerShape(18.dp), color = Color.Black.copy(alpha = .62f)) {
                     Text(durationText(controller.seconds.intValue), Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
@@ -138,9 +140,9 @@ private fun RoundVideoDraftPreview(file: File, modifier: Modifier = Modifier) {
     }
     var show by remember(file.path) { mutableStateOf(false) }
     Box(modifier.clip(CircleShape).background(Color.Black).clickable { show = true }, contentAlignment = Alignment.Center) {
-        image?.let { Image(it, "Записанный видеокружок", Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        image?.let { Image(it, tr("Записанный видеокружок"), Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         Surface(shape = CircleShape, color = Color.Black.copy(alpha = .50f), modifier = Modifier.size(54.dp)) {
-            Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.PlayArrow, "Просмотреть видеокружок", tint = Color.White, modifier = Modifier.size(34.dp)) }
+            Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.PlayArrow, tr("Просмотреть видеокружок"), tint = Color.White, modifier = Modifier.size(34.dp)) }
         }
     }
     if (show) VideoNoteViewer(file.path) { show = false }

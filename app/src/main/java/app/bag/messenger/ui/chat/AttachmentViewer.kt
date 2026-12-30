@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -133,9 +135,9 @@ internal fun AttachmentViewer(
                 saving = true
                 try {
                     saved = withContext(Dispatchers.IO) { AttachmentExport.saveDocument(ctx, file, uri) }
-                    toast("Файл сохранён")
+                    toast(tr("Файл сохранён"))
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { toast("Не удалось сохранить файл") }
+                catch (_: Exception) { toast(tr("Не удалось сохранить файл")) }
                 finally { saving = false }
             }
         }
@@ -153,9 +155,9 @@ internal fun AttachmentViewer(
                     saved = withContext(Dispatchers.IO) {
                         if (Build.VERSION.SDK_INT >= 29) AttachmentExport.saveToPhone(ctx, local, a.name, p) else error("MediaStore unavailable")
                     }
-                    toast(if (isGallery) "Сохранено в галерею" else "Сохранено в загрузки")
+                    toast(if (isGallery) tr("Сохранено в галерею") else tr("Сохранено в загрузки"))
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { toast("Не удалось сохранить файл") }
+                catch (_: Exception) { toast(tr("Не удалось сохранить файл")) }
                 finally { saving = false }
             }
         } else createDocument.launch(safeAttachmentExportName(a.name, p))
@@ -184,10 +186,10 @@ internal fun AttachmentViewer(
                     Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Закрыть просмотр") }
+                    IconButton(onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Закрыть просмотр")) }
                     Column(Modifier.weight(1f)) {
-                        Text("Просмотр файла", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text(a.name.ifBlank { "Вложение" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        Text(tr("Просмотр файла"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text(a.name.ifBlank { tr("Вложение") }, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -201,19 +203,19 @@ internal fun AttachmentViewer(
                                 val progress = download?.progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
                                 if (progress != null) {
                                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                                    Text("Загрузка… ${(progress * 100).toInt()}%")
+                                    Text(tr("Загрузка… ⟦1⟧%", (progress * 100).toInt()))
                                 } else {
                                     CircularProgressIndicator()
-                                    Text("Загрузка…")
+                                    Text(tr("Загрузка…"))
                                 }
-                                Text("После проверки файл откроется автоматически", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(tr("После проверки файл откроется автоматически"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             } else if (onDownload != null) {
                                 val error = download?.error
                                 if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
-                                else Text(if (a.size > ATTACHMENT_AUTO_DOWNLOAD_BYTES) "Файл больше 20 МБ. Загрузить для просмотра?"
-                                    else "Файл ещё не загружен", style = MaterialTheme.typography.titleMedium)
-                                Button(onDownload) { Text(if (error != null) "Повторить" else "Загрузить") }
-                            } else Text("Файл недоступен. Попросите собеседника отправить его ещё раз.")
+                                else Text(if (a.size > ATTACHMENT_AUTO_DOWNLOAD_BYTES) tr("Файл больше 20 МБ. Загрузить для просмотра?")
+                                    else tr("Файл ещё не загружен"), style = MaterialTheme.typography.titleMedium)
+                                Button(onDownload) { Text(if (error != null) tr("Повторить") else tr("Загрузить")) }
+                            } else Text(tr("Файл недоступен. Попросите собеседника отправить его ещё раз."))
                         }
                     }
                 } else if (presentation == null) {
@@ -241,18 +243,18 @@ internal fun AttachmentViewer(
                         if (!presentation.active) TextButton(
                             { openExternal(ctx, a, file, presentation, share = false, toast = toast) },
                             Modifier.weight(1.2f), enabled = externalPlaybackAllowed,
-                        ) { Text("Открыть в другом приложении", maxLines = 3) }
+                        ) { Text(tr("Открыть в другом приложении"), maxLines = 3) }
                         TextButton(
                             { save() }, Modifier.weight(1.1f), enabled = !saving && saved == null,
-                        ) { Text(if (saving) "Сохраняю…" else if (isGallery) "Сохранить в галерею" else if (Build.VERSION.SDK_INT >= 29) "Сохранить в загрузки" else "Сохранить файл", maxLines = 3) }
+                        ) { Text(if (saving) tr("Сохраняю…") else if (isGallery) tr("Сохранить в галерею") else if (Build.VERSION.SDK_INT >= 29) tr("Сохранить в загрузки") else tr("Сохранить файл"), maxLines = 3) }
                         TextButton({ openExternal(ctx, a, file, presentation, share = true, toast = toast) }, Modifier.weight(.8f)) {
-                            Text("Поделиться", maxLines = 2)
+                            Text(tr("Поделиться"), maxLines = 2)
                         }
                     }
                     if (saved != null && !presentation.active) TextButton(
                         { saved?.let { openSaved(ctx, it, presentation, toast) } },
                         Modifier.fillMaxWidth(), enabled = externalPlaybackAllowed,
-                    ) { Text("Открыть сохранённый файл") }
+                    ) { Text(tr("Открыть сохранённый файл")) }
 
                 }
             }
@@ -303,11 +305,11 @@ private fun ChatMediaViewer(
                 Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Закрыть просмотр", tint = Color.White) }
+                IconButton(onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Закрыть просмотр"), tint = Color.White) }
                 Column(Modifier.weight(1f)) {
                     Text(info.sender.ifBlank { info.chat }, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium, color = Color.White,
-                        modifier = Modifier.semantics { contentDescription = "Просмотр файла: " + info.sender })
+                        modifier = Modifier.semantics { contentDescription = tr("Просмотр файла: ") + info.sender })
                     val subtitle = if (info.sender == info.chat) info.date else "${info.chat} · ${info.date}"
                     Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .75f))
@@ -315,20 +317,20 @@ private fun ChatMediaViewer(
                 if (info.count > 0) Text("${info.index + 1}/${info.count}", color = Color.White,
                     modifier = Modifier.padding(horizontal = 8.dp))
                 Box {
-                    IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Действия с медиа", tint = Color.White) }
+                    IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, tr("Действия с медиа"), tint = Color.White) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text(if (saving) "Сохраняю…" else "Сохранить в галерею") },
+                        DropdownMenuItem(text = { Text(if (saving) tr("Сохраняю…") else tr("Сохранить в галерею")) },
                             enabled = !saving && !saved, onClick = { menu = false; onSave() })
-                        if (saved) DropdownMenuItem(text = { Text("Открыть сохранённый файл") }, enabled = externalPlaybackAllowed, onClick = { menu = false; onOpenSaved() })
-                        DropdownMenuItem(text = { Text("Поделиться") }, onClick = { menu = false; onShare() })
-                        DropdownMenuItem(text = { Text("Открыть в другом приложении") }, enabled = externalPlaybackAllowed, onClick = { menu = false; onOpenExternal() })
+                        if (saved) DropdownMenuItem(text = { Text(tr("Открыть сохранённый файл")) }, enabled = externalPlaybackAllowed, onClick = { menu = false; onOpenSaved() })
+                        DropdownMenuItem(text = { Text(tr("Поделиться")) }, onClick = { menu = false; onShare() })
+                        DropdownMenuItem(text = { Text(tr("Открыть в другом приложении")) }, enabled = externalPlaybackAllowed, onClick = { menu = false; onOpenExternal() })
                     }
                 }
             }
             Box(
                 Modifier.weight(1f).fillMaxWidth()
                     .semantics {
-                        onClick(label = if (controls) "Скрыть элементы управления" else "Показать элементы управления") {
+                        onClick(label = if (controls) tr("Скрыть элементы управления") else tr("Показать элементы управления")) {
                             controls = !controls
                             true
                         }
@@ -366,11 +368,11 @@ private fun ChatMediaViewer(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = { info.previous?.invoke() }, enabled = info.previous != null) {
-                    Icon(Icons.Default.KeyboardArrowLeft, "Предыдущее медиа", tint = Color.White.copy(alpha = if (info.previous != null) 1f else .3f))
+                    Icon(Icons.Default.KeyboardArrowLeft, tr("Предыдущее медиа"), tint = Color.White.copy(alpha = if (info.previous != null) 1f else .3f))
                 }
-                Text("${info.index + 1} из ${info.count}", color = Color.White.copy(alpha = .82f))
+                Text(tr("⟦1⟧ из ⟦2⟧", info.index + 1, info.count), color = Color.White.copy(alpha = .82f))
                 IconButton(onClick = { info.next?.invoke() }, enabled = info.next != null) {
-                    Icon(Icons.Default.KeyboardArrowRight, "Следующее медиа", tint = Color.White.copy(alpha = if (info.next != null) 1f else .3f))
+                    Icon(Icons.Default.KeyboardArrowRight, tr("Следующее медиа"), tint = Color.White.copy(alpha = if (info.next != null) 1f else .3f))
                 }
             }
         }
@@ -380,7 +382,7 @@ private fun ChatMediaViewer(
 /** Only via the user's explicit button, never automatically when a renderer fails. */
 private fun openExternal(ctx: Context, a: Attachment, local: File, presentation: AttachmentPresentation, share: Boolean, toast: (String) -> Unit) {
     if (!share && presentation.active) return
-    if (!local.isFile) { toast("Файл недоступен"); return }
+    if (!local.isFile) { toast(tr("Файл недоступен")); return }
     runCatching {
         val f = local.canonicalFile
         require(f.parentFile == File(ctx.filesDir, "att").canonicalFile)
@@ -390,9 +392,9 @@ private fun openExternal(ctx: Context, a: Attachment, local: File, presentation:
             else Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
         intent.clipData = ClipData.newRawUri(a.name, uri)
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        ctx.startActivity(Intent.createChooser(intent, if (share) "Поделиться файлом" else "Открыть файл")
+        ctx.startActivity(Intent.createChooser(intent, if (share) tr("Поделиться файлом") else tr("Открыть файл"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.onFailure { toast("Нет приложения для открытия файла") }
+    }.onFailure { toast(tr("Нет приложения для открытия файла")) }
 }
 
 private fun openSaved(ctx: Context, uri: Uri, presentation: AttachmentPresentation, toast: (String) -> Unit) {
@@ -400,9 +402,9 @@ private fun openSaved(ctx: Context, uri: Uri, presentation: AttachmentPresentati
     runCatching {
         val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, presentation.mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        intent.clipData = ClipData.newRawUri("Файл", uri)
-        ctx.startActivity(Intent.createChooser(intent, "Открыть сохранённый файл").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.onFailure { toast("Нет приложения для открытия файла") }
+        intent.clipData = ClipData.newRawUri(tr("Файл"), uri)
+        ctx.startActivity(Intent.createChooser(intent, tr("Открыть сохранённый файл")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure { toast(tr("Нет приложения для открытия файла")) }
 }
 
 @Composable
@@ -414,23 +416,23 @@ private fun FileDetails(a: Attachment, bytes: Long, active: Boolean) {
     ) {
         Icon(Icons.Default.Description, null, Modifier.size(76.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(16.dp))
-        Text(a.name.ifBlank { "Файл" }, style = MaterialTheme.typography.titleMedium)
+        Text(a.name.ifBlank { tr("Файл") }, style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         Text(safeExternalMime(a.mime) + " · " + readableBytes(bytes), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(22.dp))
-        Text("Предпросмотр этого формата недоступен", style = MaterialTheme.typography.titleSmall)
+        Text(tr("Предпросмотр этого формата недоступен"), style = MaterialTheme.typography.titleSmall)
         Text(
-            if (active) "BAG не запускает программы, установщики и активные документы."
-            else "Файл скачан. Его можно открыть в подходящем приложении или переслать.",
+            if (active) tr("BAG не запускает программы, установщики и активные документы.")
+            else tr("Файл скачан. Его можно открыть в подходящем приложении или переслать."),
             Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
 private fun readableBytes(bytes: Long): String = when {
-    bytes >= 1024 * 1024 -> String.format(Locale.getDefault(), "%.1f МБ", bytes / (1024.0 * 1024))
-    bytes >= 1024 -> String.format(Locale.getDefault(), "%.0f КБ", bytes / 1024.0)
-    else -> "$bytes Б"
+    bytes >= 1024 * 1024 -> String.format(Locale.getDefault(), tr("%.1f МБ"), bytes / (1024.0 * 1024))
+    bytes >= 1024 -> String.format(Locale.getDefault(), tr("%.0f КБ"), bytes / 1024.0)
+    else -> tr("⟦1⟧ Б", bytes)
 }
 
 private data class LoadResult<T>(val value: T?)
@@ -438,7 +440,7 @@ private data class LoadResult<T>(val value: T?)
 private fun PreviewLoading() = Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         CircularProgressIndicator()
-        Text("Открываю вложение…", Modifier.padding(top = 12.dp))
+        Text(tr("Открываю вложение…"), Modifier.padding(top = 12.dp))
     }
 }
 
@@ -485,12 +487,12 @@ private fun StaticImageFilePreview(file: File, stillOnly: Boolean = false, onZoo
     val result = decoded
     when {
         result == null -> PreviewLoading()
-        result.value == null -> PreviewError("Не удалось открыть изображение. Попробуйте другое приложение.")
+        result.value == null -> PreviewError(tr("Не удалось открыть изображение. Попробуйте другое приложение."))
         else -> {
             val bitmap = remember(result) { result.value.asImageBitmap() }
             Box(Modifier.fillMaxSize()) {
-                ZoomableImage(bitmap, "Просмотр изображения", Modifier.fillMaxSize(), dark = true, onZoomChanged = onZoomChanged)
-                if (stillOnly) Text("Показан первый кадр. Анимация доступна в другом приложении.",
+                ZoomableImage(bitmap, tr("Просмотр изображения"), Modifier.fillMaxSize(), dark = true, onZoomChanged = onZoomChanged)
+                if (stillOnly) Text(tr("Показан первый кадр. Анимация доступна в другом приложении."),
                     Modifier.align(Alignment.BottomCenter).background(Color.Black.copy(alpha = .7f)).padding(10.dp), color = Color.White)
             }
         }
@@ -552,7 +554,7 @@ private fun AnimatedImageFilePreview(file: File, onZoomChanged: (Boolean) -> Uni
     }
     Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds().onSizeChanged { bounds = it; offset = clamp(offset, scale) }.transformable(zoomState, canPan = { scale > 1.01f })) {
         AndroidView(
-            factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Просмотр изображения" } },
+            factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = tr("Просмотр изображения") } },
             update = { view ->
                 if (view.drawable !== drawable) {
                     view.setImageDrawable(drawable)
@@ -564,7 +566,7 @@ private fun AnimatedImageFilePreview(file: File, onZoomChanged: (Boolean) -> Uni
             },
         )
         if (scale > 1.01f) Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = MaterialTheme.shapes.medium) {
-            TextButton({ scale = 1f; offset = Offset.Zero; onZoomChanged(false) }) { Text("Сбросить масштаб") }
+            TextButton({ scale = 1f; offset = Offset.Zero; onZoomChanged(false) }) { Text(tr("Сбросить масштаб")) }
         }
     }
 }
@@ -602,7 +604,7 @@ private fun ZoomableImage(bitmap: ImageBitmap, label: String, modifier: Modifier
             Modifier.align(Alignment.TopEnd).padding(8.dp),
             shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
-            TextButton({ scale = 1f; offset = Offset.Zero; onZoomChanged(false) }) { Text("Сбросить масштаб") }
+            TextButton({ scale = 1f; offset = Offset.Zero; onZoomChanged(false) }) { Text(tr("Сбросить масштаб")) }
         }
     }
 }
@@ -643,18 +645,18 @@ private fun PdfFilePreview(file: File) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 result == null -> PreviewLoading()
-                page == null -> PreviewError("Не удалось открыть PDF (формат повреждён или защищён)")
+                page == null -> PreviewError(tr("Не удалось открыть PDF (формат повреждён или защищён)"))
                 else -> key(index) {
                     val bitmap = remember(page) { page.image.asImageBitmap() }
-                    ZoomableImage(bitmap, "Страница PDF", Modifier.fillMaxSize(), dark = false)
+                    ZoomableImage(bitmap, tr("Страница PDF"), Modifier.fillMaxSize(), dark = false)
                 }
             }
         }
         if (page != null) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ index-- }, enabled = index > 0) { Text("Назад") }
-            Text("Страница " + (index + 1) + " из " + page.count)
-            TextButton({ index++ }, enabled = index + 1 < page.count) { Text("Далее") }
+            TextButton({ index-- }, enabled = index > 0) { Text(tr("Назад")) }
+            Text(tr("Страница ") + (index + 1) + tr(" из ") + page.count)
+            TextButton({ index++ }, enabled = index + 1 < page.count) { Text(tr("Далее")) }
         }
     }
 }
@@ -668,12 +670,12 @@ private fun TextFilePreview(file: File) {
     val preview = result?.value
     when {
         result == null -> PreviewLoading()
-        preview == null -> PreviewError("Не удалось открыть текстовый файл")
+        preview == null -> PreviewError(tr("Не удалось открыть текстовый файл"))
         else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
-            if (preview.content.isBlank()) Text("Пустой текстовый файл") else Text(preview.content)
+            if (preview.content.isBlank()) Text(tr("Пустой текстовый файл")) else Text(preview.content)
             if (preview.truncated) {
                 Spacer(Modifier.height(16.dp))
-                Text("Показана только начальная часть файла. Для просмотра целиком откройте его в другом приложении.",
+                Text(tr("Показана только начальная часть файла. Для просмотра целиком откройте его в другом приложении."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -917,7 +919,7 @@ internal fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fa
                 AndroidView(
                     factory = { context ->
                         TextureView(context).apply {
-                            contentDescription = "Просмотр видео"
+                            contentDescription = tr("Просмотр видео")
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                 private var output: Surface? = null
                                 override fun onSurfaceTextureAvailable(texture: SurfaceTexture, w: Int, h: Int) {
@@ -948,9 +950,9 @@ internal fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fa
                     },
                 )
                 if (videoScale > 1.01f) Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = MaterialTheme.shapes.medium) {
-                    TextButton({ videoScale = 1f; videoOffset = Offset.Zero }) { Text("Сбросить масштаб") }
+                    TextButton({ videoScale = 1f; videoOffset = Offset.Zero }) { Text(tr("Сбросить масштаб")) }
                 }
-            } else Icon(Icons.Outlined.MusicNote, "Аудиофайл", Modifier.size(108.dp), tint = MaterialTheme.colorScheme.primary)
+            } else Icon(Icons.Outlined.MusicNote, tr("Аудиофайл"), Modifier.size(108.dp), tint = MaterialTheme.colorScheme.primary)
             if (immersive && controls && ready && !error) {
                 FilledIconButton(
                     onClick = ::togglePlayback,
@@ -959,26 +961,26 @@ internal fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fa
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.Black.copy(alpha = .62f), contentColor = Color.White),
                 ) {
                     Icon(if (playing || resumeOnFocusGain) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        if (playing || resumeOnFocusGain) "Пауза" else "Воспроизвести", Modifier.size(40.dp))
+                        if (playing || resumeOnFocusGain) tr("Пауза") else tr("Воспроизвести"), Modifier.size(40.dp))
                 }
             }
             if (!ready && !error) CircularProgressIndicator()
-            if (error) Text("Не удалось воспроизвести файл", Modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp),
+            if (error) Text(tr("Не удалось воспроизвести файл"), Modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp),
                 color = MaterialTheme.colorScheme.onSurface)
         }
         if (soundPolicy != AttachmentSoundPolicy.NORMAL_FOCUS) Text(
-            if (video) "Видео без звука во время звонка" else "Аудио доступно после звонка",
+            if (video) tr("Видео без звука во время звонка") else tr("Аудио доступно после звонка"),
             Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             color = if (immersive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (!immersive || controls || error || focusDenied) {
         if (!immersive || error || focusDenied || resumeOnFocusGain) Text(
-            if (error) "Файл не поддерживается или повреждён"
-            else if (!ready) "Открываю вложение…"
-            else if (focusDenied) "Не удалось начать воспроизведение: аудио занято"
-            else if (resumeOnFocusGain) "Воспроизведение временно приостановлено"
-            else if (video) { if (playing) "Видео воспроизводится" else "Видео готово" }
-            else { if (playing) "Аудио воспроизводится" else "Аудио готово" },
+            if (error) tr("Файл не поддерживается или повреждён")
+            else if (!ready) tr("Открываю вложение…")
+            else if (focusDenied) tr("Не удалось начать воспроизведение: аудио занято")
+            else if (resumeOnFocusGain) tr("Воспроизведение временно приостановлено")
+            else if (video) { if (playing) tr("Видео воспроизводится") else tr("Видео готово") }
+            else { if (playing) tr("Аудио воспроизводится") else tr("Аудио готово") },
             Modifier.padding(top = 8.dp), color = if (immersive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Slider(
@@ -997,11 +999,11 @@ internal fun PlaybackPreview(file: File, video: Boolean, immersive: Boolean = fa
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(durationLabel(position), modifier = Modifier.semantics {
-                contentDescription = "Позиция воспроизведения: " + durationLabel(position)
+                contentDescription = tr("Позиция воспроизведения: ") + durationLabel(position)
             }, style = MaterialTheme.typography.bodySmall, color = if (immersive) Color.White else LocalContentColor.current)
             if (!immersive) FilledIconButton(onClick = ::togglePlayback, enabled = ready && resumed && soundPolicy != AttachmentSoundPolicy.BLOCK_AUDIO && (!video || surface?.isValid == true), modifier = Modifier.size(54.dp)) {
                 Icon(if (playing || resumeOnFocusGain) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    if (playing || resumeOnFocusGain) "Пауза" else "Воспроизвести", Modifier.size(28.dp))
+                    if (playing || resumeOnFocusGain) tr("Пауза") else tr("Воспроизвести"), Modifier.size(28.dp))
             }
             Text(durationLabel(duration), style = MaterialTheme.typography.bodySmall,
                 color = if (immersive) Color.White else LocalContentColor.current)

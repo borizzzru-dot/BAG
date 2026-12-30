@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
@@ -97,7 +99,7 @@ private fun PollPhoto(encoded: String?, modifier: Modifier=Modifier) {
             runCatching { BoundedImages.decodeBytes(Base64.getDecoder().decode(safe),640)?.asImageBitmap() }.getOrNull()
         }
     }
-    image?.let { Image(it,"Фото опроса",modifier.clip(RoundedCornerShape(12.dp)),contentScale=ContentScale.Fit) }
+    image?.let { Image(it,tr("Фото опроса"),modifier.clip(RoundedCornerShape(12.dp)),contentScale=ContentScale.Fit) }
 }
 
 @Composable
@@ -166,7 +168,7 @@ internal fun PollComposer(peerId:String,onCreated:()->Unit,modifier:Modifier=Mod
             scope.launch {
                 try {
                     val image=withContext(Dispatchers.IO) { importPollPhoto(context,uri) }
-                    if(image==null) actions.toast("Не удалось сжать фото опроса")
+                    if(image==null) actions.toast(tr("Не удалось сжать фото опроса"))
                     else if(slot=="question") questionPhoto=image
                     else options.indexOfFirst { it.id==slot }.takeIf { it>=0 }?.let { i -> options[i]=options[i].copy(photo=image) }
                 } finally { busy=false }
@@ -186,69 +188,69 @@ internal fun PollComposer(peerId:String,onCreated:()->Unit,modifier:Modifier=Mod
         (!quiz || correctIndex!=null) && (!limited || (deadline ?: 0)>System.currentTimeMillis())
     Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text("Новый опрос",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(tr("Новый опрос"),Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
             Button(onClick={
                 if(repo.sendPoll(peerId,question,description,valid.map { Polls.DraftOption(it.label,it.photo) },config,questionPhoto)) onCreated()
-                else actions.toast("Проверьте вопрос, варианты и срок действия")
-            },enabled=canCreate) { Text("Создать") }
+                else actions.toast(tr("Проверьте вопрос, варианты и срок действия"))
+            },enabled=canCreate) { Text(tr("Создать")) }
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            PollSection("Вопрос") {
-                OutlinedTextField(question,{question=it.take(120)},Modifier.fillMaxWidth(),label={Text("Задайте вопрос")},maxLines=3)
-                OutlinedTextField(description,{description=it.take(500)},Modifier.fillMaxWidth(),label={Text("Описание (необязательно)")},maxLines=4)
+            PollSection(tr("Вопрос")) {
+                OutlinedTextField(question,{question=it.take(120)},Modifier.fillMaxWidth(),label={Text(tr("Задайте вопрос"))},maxLines=3)
+                OutlinedTextField(description,{description=it.take(500)},Modifier.fillMaxWidth(),label={Text(tr("Описание (необязательно)"))},maxLines=4)
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    TextButton({attach("question")},enabled=!busy) { Icon(Icons.Outlined.AttachFile,null); Spacer(Modifier.width(6.dp)); Text("Добавить фото к вопросу") }
-                    if(questionPhoto!=null) IconButton({questionPhoto=null}) { Icon(Icons.Default.Close,"Удалить фото вопроса") }
+                    TextButton({attach("question")},enabled=!busy) { Icon(Icons.Outlined.AttachFile,null); Spacer(Modifier.width(6.dp)); Text(tr("Добавить фото к вопросу")) }
+                    if(questionPhoto!=null) IconButton({questionPhoto=null}) { Icon(Icons.Default.Close,tr("Удалить фото вопроса")) }
                 }
                 PollPhoto(questionPhoto,Modifier.fillMaxWidth().heightIn(max=150.dp))
             }
-            PollSection("Варианты ответа") {
+            PollSection(tr("Варианты ответа")) {
                 options.forEachIndexed { i, d ->
                     key(d.id) {
                         Column {
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                                 Column {
                                     IconButton(onClick={if(i>0) { val prev=options[i-1]; options[i-1]=d; options[i]=prev }},enabled=i>0,modifier=Modifier.size(36.dp)) {
-                                        Icon(Icons.Default.KeyboardArrowUp,"Поднять вариант ${i+1}")
+                                        Icon(Icons.Default.KeyboardArrowUp,tr("Поднять вариант ⟦1⟧", i+1))
                                     }
                                     IconButton(onClick={if(i<options.lastIndex) { val next=options[i+1]; options[i+1]=d; options[i]=next }},enabled=i<options.lastIndex,modifier=Modifier.size(36.dp)) {
-                                        Icon(Icons.Default.KeyboardArrowDown,"Опустить вариант ${i+1}")
+                                        Icon(Icons.Default.KeyboardArrowDown,tr("Опустить вариант ⟦1⟧", i+1))
                                     }
                                 }
                                 if(quiz) RadioButton(correct==d.id,{correct=d.id},enabled=d.label.isNotBlank(),modifier=Modifier.size(36.dp))
-                                OutlinedTextField(d.label,{options[i]=d.copy(label=it.take(60))},Modifier.weight(1f),label={Text("Ответ ${i+1}")},maxLines=2)
-                                IconButton({attach(d.id)},enabled=!busy,modifier=Modifier.size(44.dp)) { Icon(Icons.Outlined.AttachFile,"Фото варианта ${i+1}") }
-                                if(options.size>2) IconButton({options.removeAt(i); if(correct==d.id) correct=null},modifier=Modifier.size(36.dp)) { Icon(Icons.Default.Close,"Удалить вариант ${i+1}") }
+                                OutlinedTextField(d.label,{options[i]=d.copy(label=it.take(60))},Modifier.weight(1f),label={Text(tr("Ответ ⟦1⟧", i+1))},maxLines=2)
+                                IconButton({attach(d.id)},enabled=!busy,modifier=Modifier.size(44.dp)) { Icon(Icons.Outlined.AttachFile,tr("Фото варианта ⟦1⟧", i+1)) }
+                                if(options.size>2) IconButton({options.removeAt(i); if(correct==d.id) correct=null},modifier=Modifier.size(36.dp)) { Icon(Icons.Default.Close,tr("Удалить вариант ⟦1⟧", i+1)) }
                             }
                             if(d.photo!=null) Row(verticalAlignment=Alignment.CenterVertically) {
                                 PollPhoto(d.photo,Modifier.weight(1f).height(100.dp))
-                                IconButton({options[i]=d.copy(photo=null)}) { Icon(Icons.Default.Close,"Удалить фото варианта ${i+1}") }
+                                IconButton({options[i]=d.copy(photo=null)}) { Icon(Icons.Default.Close,tr("Удалить фото варианта ⟦1⟧", i+1)) }
                             }
                         }
                     }
                 }
                 TextButton({options.add(Draft())},enabled=options.size<Polls.MAX_OPTIONS) {
-                    Icon(Icons.Default.Add,null); Spacer(Modifier.width(6.dp)); Text("Добавить ответ…")
+                    Icon(Icons.Default.Add,null); Spacer(Modifier.width(6.dp)); Text(tr("Добавить ответ…"))
                 }
-                Text("Можно добавить ещё ${Polls.MAX_OPTIONS-options.size} вариантов ответа.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tr("Можно добавить ещё ⟦1⟧ вариантов ответа.", Polls.MAX_OPTIONS-options.size),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            PollSection("Настройки") {
-                PollSetting("Имена участников","Показывать имена проголосовавших рядом с ответами. При отключении имена скрыты в интерфейсе, не гарантируется анонимность участников чата.",names){names=it}
-                PollSetting("Несколько ответов","Участники могут выбрать более одного варианта.",multiple){multiple=it}
-                PollSetting("Добавление вариантов","Участники могут предложить новые варианты до общего лимита.",adding){adding=it}
-                PollSetting("Изменение ответа","Участники могут изменить выбранный ответ.",changing){changing=it}
-                PollSetting("Случайный порядок","У каждого участника свой постоянный порядок ответов.",shuffle){shuffle=it}
-                PollSetting("Правильный ответ","Отметьте правильный вариант в списке выше.",quiz){quiz=it; if(!it) correct=null}
-                if(quiz && correctIndex==null) Text("Выберите правильный вариант в списке ответов.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-                PollSetting("Ограничение срока","Опрос завершится в заданные дату и время.",limited){
+            PollSection(tr("Настройки")) {
+                PollSetting(tr("Имена участников"),tr("Показывать имена проголосовавших рядом с ответами. При отключении имена скрыты в интерфейсе, не гарантируется анонимность участников чата."),names){names=it}
+                PollSetting(tr("Несколько ответов"),tr("Участники могут выбрать более одного варианта."),multiple){multiple=it}
+                PollSetting(tr("Добавление вариантов"),tr("Участники могут предложить новые варианты до общего лимита."),adding){adding=it}
+                PollSetting(tr("Изменение ответа"),tr("Участники могут изменить выбранный ответ."),changing){changing=it}
+                PollSetting(tr("Случайный порядок"),tr("У каждого участника свой постоянный порядок ответов."),shuffle){shuffle=it}
+                PollSetting(tr("Правильный ответ"),tr("Отметьте правильный вариант в списке выше."),quiz){quiz=it; if(!it) correct=null}
+                if(quiz && correctIndex==null) Text(tr("Выберите правильный вариант в списке ответов."),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                PollSetting(tr("Ограничение срока"),tr("Опрос завершится в заданные дату и время."),limited){
                     limited=it
                     if(it) selectDeadline(context,deadline){at->deadline=at} else deadline=null
                 }
                 if(limited) TextButton({selectDeadline(context,deadline){at->deadline=at}}) {
-                    Text(deadline?.let(::formatDeadline) ?: "Выбрать дату и время")
+                    Text(deadline?.let(::formatDeadline) ?: tr("Выбрать дату и время"))
                 }
-                if(limited && deadline != null && deadline!! <= System.currentTimeMillis()) Text("Укажите будущее время.",color=MaterialTheme.colorScheme.error)
-                Text("Расширенные функции доступнее в новой версии BAG. Старые версии видят обычный список исходных ответов.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if(limited && deadline != null && deadline!! <= System.currentTimeMillis()) Text(tr("Укажите будущее время."),color=MaterialTheme.colorScheme.error)
+                Text(tr("Расширенные функции доступнее в новой версии BAG. Старые версии видят обычный список исходных ответов."),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
@@ -262,7 +264,7 @@ internal fun PollFullDialog(peerId:String,onDismiss:()->Unit) {
     Dialog(onDismissRequest=onDismiss, properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         Surface(Modifier.fillMaxSize().statusBarsPadding().imePadding().navigationBarsPadding()) {
             Column {
-                IconButton(onDismiss) { Icon(Icons.Default.Close,"Закрыть опрос") }
+                IconButton(onDismiss) { Icon(Icons.Default.Close,tr("Закрыть опрос")) }
                 PollComposer(peerId,onDismiss,Modifier.weight(1f))
             }
         }
@@ -274,7 +276,7 @@ internal fun PollContent(m:Message,a:Attachment,onLong:()->Unit={}) {
     val repo=LocalRepo.current
     val actions=LocalActions.current
     val o=remember(a.extra) { runCatching { JSONObject(a.extra.orEmpty()) }.getOrNull() }
-    if(o==null) { Text("Не удалось открыть опрос"); return }
+    if(o==null) { Text(tr("Не удалось открыть опрос")); return }
     val cfg=Polls.cfg(o)
     val me=repo.myId.orEmpty()
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -298,7 +300,7 @@ internal fun PollContent(m:Message,a:Attachment,onLong:()->Unit={}) {
             modifier=Modifier.combinedClickable(onClick={},onLongClick=onLong))
         if(o.optString("desc").isNotBlank()) Text(o.optString("desc").take(500),style=MaterialTheme.typography.bodySmall)
         PollPhoto(o.optString("questionPhoto"),Modifier.fillMaxWidth().heightIn(max=180.dp))
-        if(cfg.deadline!=null) Text(if(closed) "Опрос завершён" else "До ${formatDeadline(cfg.deadline)}",
+        if(cfg.deadline!=null) Text(if(closed) tr("Опрос завершён") else tr("До ⟦1⟧", formatDeadline(cfg.deadline)),
             style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         options.forEach { opt ->
             val voters=ballots.filterValues { opt.id in it }.keys
@@ -311,7 +313,7 @@ internal fun PollContent(m:Message,a:Attachment,onLong:()->Unit={}) {
                     if(!canSelect) return@combinedClickable
                     if(cfg.multiple) pendingChoices=if(opt.id in pendingChoices) pendingChoices-opt.id else pendingChoices+opt.id
                     else if(opt.id !in mine) {
-                        if(!repo.votePoll(m.chatId,m.id,setOf(opt.id))) actions.toast("Голос не принят: проверьте срок и настройки опроса")
+                        if(!repo.votePoll(m.chatId,m.id,setOf(opt.id))) actions.toast(tr("Голос не принят: проверьте срок и настройки опроса"))
                     }
                 },onLongClick=onLong
             ).padding(vertical=5.dp)) {
@@ -329,19 +331,19 @@ internal fun PollContent(m:Message,a:Attachment,onLong:()->Unit={}) {
             }
         }
         if(cfg.multiple && canVote) Button(onClick={
-            if(!repo.votePoll(m.chatId,m.id,pendingChoices)) actions.toast("Голос не принят: проверьте срок и настройки опроса")
+            if(!repo.votePoll(m.chatId,m.id,pendingChoices)) actions.toast(tr("Голос не принят: проверьте срок и настройки опроса"))
         },enabled=pendingChoices!=mine && (pendingChoices.isNotEmpty() || (cfg.changing && mine.isNotEmpty())),modifier=Modifier.fillMaxWidth()) {
-            Text(if(mine.isEmpty()) "Проголосовать" else "Изменить ответ")
+            Text(if(mine.isEmpty()) tr("Проголосовать") else tr("Изменить ответ"))
         }
-        if(cfg.adding && !closed && options.size<Polls.MAX_OPTIONS) TextButton({showAdd=true}) { Text("Добавить вариант") }
-        Text("Голосов: ${ballots.size}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        if(!cfg.changing && mine.isNotEmpty()) Text("Ответ нельзя изменить",style=MaterialTheme.typography.labelSmall)
+        if(cfg.adding && !closed && options.size<Polls.MAX_OPTIONS) TextButton({showAdd=true}) { Text(tr("Добавить вариант")) }
+        Text(tr("Голосов: ⟦1⟧", ballots.size),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(!cfg.changing && mine.isNotEmpty()) Text(tr("Ответ нельзя изменить"),style=MaterialTheme.typography.labelSmall)
     }
-    if(showAdd) AlertDialog(onDismissRequest={showAdd=false},title={Text("Новый вариант")},
-        text={OutlinedTextField(newOption,{newOption=it.take(60)},label={Text("Ответ")},modifier=Modifier.fillMaxWidth())},
+    if(showAdd) AlertDialog(onDismissRequest={showAdd=false},title={Text(tr("Новый вариант"))},
+        text={OutlinedTextField(newOption,{newOption=it.take(60)},label={Text(tr("Ответ"))},modifier=Modifier.fillMaxWidth())},
         confirmButton={TextButton({
             if(repo.proposePollOption(m.chatId,m.id,newOption)) {showAdd=false;newOption=""}
-            else actions.toast("Не удалось добавить вариант: проверьте срок и лимит")
-        },enabled=newOption.isNotBlank() && options.none { it.label.equals(newOption.trim(),true) }){Text("Добавить")}},
-        dismissButton={TextButton({showAdd=false}){Text("Отмена")}})
+            else actions.toast(tr("Не удалось добавить вариант: проверьте срок и лимит"))
+        },enabled=newOption.isNotBlank() && options.none { it.label.equals(newOption.trim(),true) }){Text(tr("Добавить"))}},
+        dismissButton={TextButton({showAdd=false}){Text(tr("Отмена"))}})
 }

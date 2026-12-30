@@ -1,5 +1,7 @@
 package app.bag.messenger
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -79,7 +81,7 @@ class ShareMediaActivity : ComponentActivity() {
             selectedAccount = oldAccount
             selectedServer = oldServer
             queued = savedInstanceState.getInt("shareQueued")
-            problem = "Отправка могла быть прервана. Проверьте чат перед повторной отправкой."
+            problem = tr("Отправка могла быть прервана. Проверьте чат перед повторной отправкой.")
         } else {
             val state = app.repo.state.value
             prepare(intent, oldPeer.takeIf { oldAccount == state.profile?.id && oldServer == state.accountServer })
@@ -99,7 +101,7 @@ class ShareMediaActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (sending) {
-            Toast.makeText(this, "Дождитесь текущей отправки и повторите выбор файлов.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, tr("Дождитесь текущей отправки и повторите выбор файлов."), Toast.LENGTH_SHORT).show()
             return
         }
         setIntent(intent)
@@ -121,40 +123,40 @@ class ShareMediaActivity : ComponentActivity() {
     private fun streams(source: Intent): List<Uri> {
         val action = source.action
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE)
-            fail("Выберите фото или видео через меню «Поделиться».")
+            fail(tr("Выберите фото или видео через меню «Поделиться»."))
         if (!ShareMediaPolicy.allowedIntentMime(source.type) ||
             source.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0)
-            fail("Галерея не предоставила безопасный доступ к фото или видео.")
+            fail(tr("Галерея не предоставила безопасный доступ к фото или видео."))
 
         val fromExtra = if (source.hasExtra(Intent.EXTRA_STREAM)) {
             if (action == Intent.ACTION_SEND) {
                 val single = if (Build.VERSION.SDK_INT >= 33)
                     source.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 else source.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-                listOf(single ?: fail("Не удалось получить выбранный файл."))
+                listOf(single ?: fail(tr("Не удалось получить выбранный файл.")))
             } else {
                 if (Build.VERSION.SDK_INT >= 33)
                     source.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                        ?: fail("Не удалось получить выбранные файлы.")
+                        ?: fail(tr("Не удалось получить выбранные файлы."))
                 else source.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-                    ?: fail("Не удалось получить выбранные файлы.")
+                    ?: fail(tr("Не удалось получить выбранные файлы."))
             }
         } else {
             // Some gallery providers use ClipData instead of EXTRA_STREAM.
-            val clip = source.clipData ?: fail("Файлы не выбраны.")
-            if (clip.itemCount !in 1..SHARE_MAX_ITEMS) fail("Можно отправить до 10 файлов за раз.")
-            (0 until clip.itemCount).map { i -> clip.getItemAt(i).uri ?: fail("Поддерживаются только фото и видео.") }
+            val clip = source.clipData ?: fail(tr("Файлы не выбраны."))
+            if (clip.itemCount !in 1..SHARE_MAX_ITEMS) fail(tr("Можно отправить до 10 файлов за раз."))
+            (0 until clip.itemCount).map { i -> clip.getItemAt(i).uri ?: fail(tr("Поддерживаются только фото и видео.")) }
         }
 
         if (fromExtra.size !in 1..SHARE_MAX_ITEMS || (action == Intent.ACTION_SEND && fromExtra.size != 1))
-            fail("Можно отправить до 10 файлов за раз.")
+            fail(tr("Можно отправить до 10 файлов за раз."))
         val chosen = fromExtra.distinct()
         chosen.forEach { uri ->
             if (uri.scheme != "content" || uri.authority.isNullOrBlank() ||
                 uri.authority == packageName + ".files" || uri.toString().length > 4096 ||
                 checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
                     Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED)
-                fail("Галерея не предоставила доступ к одному из выбранных файлов.")
+                fail(tr("Галерея не предоставила доступ к одному из выбранных файлов."))
         }
         return chosen
     }
@@ -180,7 +182,7 @@ class ShareMediaActivity : ComponentActivity() {
                     streams(source).map { uri ->
                         val mime = ShareMediaPolicy.normalizedMediaMime(contentResolver.getType(uri))
                         if (!ShareMediaPolicy.accepts(source.type, mime))
-                            fail("В выборе есть неподдерживаемый файл. Можно отправлять только фото и видео.")
+                            fail(tr("В выборе есть неподдерживаемый файл. Можно отправлять только фото и видео."))
                         val metadata = runCatching {
                             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
                                 null, null, null)?.use { cursor ->
@@ -196,25 +198,25 @@ class ShareMediaActivity : ComponentActivity() {
                         val size = metadata?.second
                         if (size != null) {
                             if (size == 0L || size > AttachmentStore.MAX_BYTES)
-                                fail("Пустой или слишком большой файл. Лимит: " + (AttachmentStore.MAX_BYTES / 1048576) + " МБ.")
+                                fail(tr("Пустой или слишком большой файл. Лимит: ") + (AttachmentStore.MAX_BYTES / 1048576) + tr(" МБ."))
                             knownSize += size
-                            if (knownSize > SHARE_BATCH_MAX_BYTES) fail("Суммарный размер превышает 300 МБ. Выберите меньше файлов.")
+                            if (knownSize > SHARE_BATCH_MAX_BYTES) fail(tr("Суммарный размер превышает 300 МБ. Выберите меньше файлов."))
                         }
                         Media(uri, mime!!, name, size)
                     }
                 }
                 if (selectedAccount != app.repo.myId || selectedServer != app.repo.state.value.accountServer)
-                    fail("Аккаунт изменился. Поделитесь файлами заново.")
+                    fail(tr("Аккаунт изменился. Поделитесь файлами заново."))
                 files = entries
                 selectedPeer = previousPeer?.takeIf { it in ShareMediaPolicy.recipientIds(app.repo.state.value) }
                 loading = false
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
-                problem = e.message ?: "Не удалось прочитать выбор из галереи."
+                problem = e.message ?: tr("Не удалось прочитать выбор из галереи.")
                 loading = false
             } catch (_: Exception) {
-                problem = "Не удалось прочитать выбранные фото или видео."
+                problem = tr("Не удалось прочитать выбранные фото или видео.")
                 loading = false
             }
         }
@@ -231,7 +233,7 @@ class ShareMediaActivity : ComponentActivity() {
     private suspend fun stage(item: Media, folder: File, remaining: Long): Pair<Uri, Long> {
         if (checkUriPermission(item.uri, android.os.Process.myPid(), android.os.Process.myUid(),
                 Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED)
-            fail("Доступ к файлу отозван.")
+            fail(tr("Доступ к файлу отозван."))
         val types = MimeTypeMap.getSingleton()
         val suffix = item.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val providerSuffix = types.getExtensionFromMimeType(item.mime)?.takeIf { it.matches(Regex("[a-zA-Z0-9]{1,10}")) }
@@ -243,7 +245,7 @@ class ShareMediaActivity : ComponentActivity() {
         val dest = File(folder, stem + "." + extension)
         val limit = minOf(AttachmentStore.MAX_BYTES, remaining)
         var total = 0L
-        val input = contentResolver.openInputStream(item.uri) ?: fail("Не удалось открыть файл.")
+        val input = contentResolver.openInputStream(item.uri) ?: fail(tr("Не удалось открыть файл."))
         input.use { from ->
             dest.outputStream().buffered().use { to ->
                 val buffer = ByteArray(64 * 1024)
@@ -251,14 +253,14 @@ class ShareMediaActivity : ComponentActivity() {
                     coroutineContext.ensureActive()
                     val n = from.read(buffer)
                     if (n < 0) break
-                    if (n == 0) fail("Не удалось прочитать файл.")
+                    if (n == 0) fail(tr("Не удалось прочитать файл."))
                     total += n
-                    if (total > limit) fail("Превышен лимит размера файлов.")
+                    if (total > limit) fail(tr("Превышен лимит размера файлов."))
                     to.write(buffer, 0, n)
                 }
             }
         }
-        if (total == 0L) fail("Файл пуст.")
+        if (total == 0L) fail(tr("Файл пуст."))
         return FileProvider.getUriForFile(this, packageName + ".files", dest) to total
     }
 
@@ -284,7 +286,7 @@ class ShareMediaActivity : ComponentActivity() {
                     activeFolder = folder
                     val result = withContext(Dispatchers.IO) {
                         try {
-                            if (!folder.mkdirs()) fail("Не удалось подготовить файл.")
+                            if (!folder.mkdirs()) fail(tr("Не удалось подготовить файл."))
                             val (uri, bytes) = stage(item, folder, remaining)
                             if (!canSend(peer)) return@withContext false to bytes
                             val photo = item.mime.startsWith("image/") && item.mime != "image/gif"
@@ -312,17 +314,17 @@ class ShareMediaActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                problem = "Отправка прервана. Проверьте чат перед повтором."
+                problem = tr("Отправка прервана. Проверьте чат перед повтором.")
             } finally {
                 activeFolder?.deleteRecursively()
                 sending = false
             }
             if (queued == chosen.size && problem == null && canSend(peer)) {
-                Toast.makeText(this@ShareMediaActivity, "В очередь добавлено: $queued", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@ShareMediaActivity, tr("В очередь добавлено: ⟦1⟧", queued), Toast.LENGTH_SHORT).show()
                 openBag(peer)
             } else if (problem == null) {
-                problem = "В очередь добавлено $queued из ${chosen.size}. " +
-                    if (stopRequested) "Отправка остановлена." else "Проверьте доступ к файлам, размер и чат."
+                problem = tr("В очередь добавлено ⟦1⟧ из ⟦2⟧. ", queued, chosen.size) +
+                    if (stopRequested) tr("Отправка остановлена.") else tr("Проверьте доступ к файлам, размер и чат.")
             }
         }
     }
@@ -347,35 +349,35 @@ class ShareMediaActivity : ComponentActivity() {
                 Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Поделиться через BAG", style = MaterialTheme.typography.headlineSmall)
+                Text(tr("Поделиться через BAG"), style = MaterialTheme.typography.headlineSmall)
                 if (loading) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("Читаем выбранные фото и видео…")
+                    Text(tr("Читаем выбранные фото и видео…"))
                     Spacer(Modifier.weight(1f))
-                    OutlinedButton(onClick = { finish() }, Modifier.fillMaxWidth()) { Text("Отмена") }
+                    OutlinedButton(onClick = { finish() }, Modifier.fillMaxWidth()) { Text(tr("Отмена")) }
                 } else if (sending) {
-                    Text("Добавлено в очередь: $queued из ${files.size}")
+                    Text(tr("Добавлено в очередь: ⟦1⟧ из ⟦2⟧", queued, files.size))
                     LinearProgressIndicator(progress = { processed.toFloat() / files.size.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
-                    Text(if (stopRequested) "Останавливаем после текущего файла…" else "Готовим файлы для отправки…")
+                    Text(if (stopRequested) tr("Останавливаем после текущего файла…") else tr("Готовим файлы для отправки…"))
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(onClick = { stopRequested = true }, Modifier.fillMaxWidth(), enabled = !stopRequested) {
-                        Text("Остановить после текущего файла")
+                        Text(tr("Остановить после текущего файла"))
                     }
                 } else if (problem != null || submitted || state.profile == null ||
                     selectedAccount != state.profile.id || selectedServer != state.accountServer) {
-                    Text(problem ?: "Сначала войдите в BAG, затем поделитесь фото или видео повторно.")
+                    Text(problem ?: tr("Сначала войдите в BAG, затем поделитесь фото или видео повторно."))
                     Spacer(Modifier.weight(1f))
                     Button(onClick = { openBag(selectedPeer) }, Modifier.fillMaxWidth()) {
-                        Text(if (canSend(selectedPeer) && submitted) "Открыть чат" else "Открыть BAG")
+                        Text(if (canSend(selectedPeer) && submitted) tr("Открыть чат") else tr("Открыть BAG"))
                     }
-                    OutlinedButton(onClick = { finish() }, Modifier.fillMaxWidth()) { Text("Закрыть") }
+                    OutlinedButton(onClick = { finish() }, Modifier.fillMaxWidth()) { Text(tr("Закрыть")) }
                 } else {
-                    Text("Выбрано файлов: ${files.size}", style = MaterialTheme.typography.titleMedium)
+                    Text(tr("Выбрано файлов: ⟦1⟧", files.size), style = MaterialTheme.typography.titleMedium)
                     Text(files.take(3).joinToString("\n") { it.name }, maxLines = 3, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (files.size > 3) Text("И ещё ${files.size - 3}")
+                    if (files.size > 3) Text(tr("И ещё ⟦1⟧", files.size - 3))
                     HorizontalDivider()
-                    Text("Кому отправить?", style = MaterialTheme.typography.titleMedium)
+                    Text(tr("Кому отправить?"), style = MaterialTheme.typography.titleMedium)
                     LazyColumn(Modifier.weight(1f)) {
                         items(ids, key = { it }) { id ->
                             Row(
@@ -397,8 +399,8 @@ class ShareMediaActivity : ComponentActivity() {
                             }
                         }
                     }
-                    Button(onClick = ::sendSelected, enabled = selectedPeer in ids, modifier = Modifier.fillMaxWidth()) { Text("Отправить") }
-                    OutlinedButton(onClick = { finish() }, Modifier.fillMaxWidth()) { Text("Отмена") }
+                    Button(onClick = ::sendSelected, enabled = selectedPeer in ids, modifier = Modifier.fillMaxWidth()) { Text(tr("Отправить")) }
+                    OutlinedButton(onClick = { finish() }, Modifier.fillMaxWidth()) { Text(tr("Отмена")) }
                 }
             }
         }

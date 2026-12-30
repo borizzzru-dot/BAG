@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.settings
 
+import app.bag.messenger.i18n.tr
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -54,12 +56,12 @@ fun PermissionsSection(modifier: Modifier = Modifier) {
     val location = remember(revision) { allowed(Manifest.permission.ACCESS_COARSE_LOCATION) || allowed(Manifest.permission.ACCESS_FINE_LOCATION) }
     val galleryStatus = remember(revision) {
         when {
-            Build.VERSION.SDK_INT >= 33 && allowed(Manifest.permission.READ_MEDIA_IMAGES) && allowed(Manifest.permission.READ_MEDIA_VIDEO) -> "Все фото и видео"
-            Build.VERSION.SDK_INT >= 34 && allowed(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) -> "Выбранные фото и видео"
-            Build.VERSION.SDK_INT >= 33 && allowed(Manifest.permission.READ_MEDIA_IMAGES) -> "Только фото"
-            Build.VERSION.SDK_INT >= 33 && allowed(Manifest.permission.READ_MEDIA_VIDEO) -> "Только видео"
-            Build.VERSION.SDK_INT < 33 && allowed(Manifest.permission.READ_EXTERNAL_STORAGE) -> "Доступ разрешён"
-            else -> "Не разрешено; доступен системный выбор"
+            Build.VERSION.SDK_INT >= 33 && allowed(Manifest.permission.READ_MEDIA_IMAGES) && allowed(Manifest.permission.READ_MEDIA_VIDEO) -> tr("Все фото и видео")
+            Build.VERSION.SDK_INT >= 34 && allowed(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) -> tr("Выбранные фото и видео")
+            Build.VERSION.SDK_INT >= 33 && allowed(Manifest.permission.READ_MEDIA_IMAGES) -> tr("Только фото")
+            Build.VERSION.SDK_INT >= 33 && allowed(Manifest.permission.READ_MEDIA_VIDEO) -> tr("Только видео")
+            Build.VERSION.SDK_INT < 33 && allowed(Manifest.permission.READ_EXTERNAL_STORAGE) -> tr("Доступ разрешён")
+            else -> tr("Не разрешено; доступен системный выбор")
         }
     }
     val micRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++ }
@@ -69,42 +71,42 @@ fun PermissionsSection(modifier: Modifier = Modifier) {
         runCatching {
             ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)))
         }.onFailure {
-            Toast.makeText(ctx, "Откройте настройки приложений Android → BAG", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, tr("Откройте настройки приложений Android → BAG"), Toast.LENGTH_SHORT).show()
         }
     }
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Ваши данные доступны BAG только с вашего разрешения или когда вы сами выбираете файл. Чат работает и без дополнительных разрешений.",
+        Text(tr("Ваши данные доступны BAG только с вашего разрешения или когда вы сами выбираете файл. Чат работает и без дополнительных разрешений."),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        PermissionCard("Уведомления", "О новых сообщениях и входящих звонках.",
-            if (notifications) "Разрешено" else "Не разрешено",
-            if (notifications) null else "Разрешить") {
+        PermissionCard(tr("Уведомления"), tr("О новых сообщениях и входящих звонках."),
+            if (notifications) tr("Разрешено") else tr("Не разрешено"),
+            if (notifications) null else tr("Разрешить")) {
             if (Build.VERSION.SDK_INT >= 33 && !allowed(Manifest.permission.POST_NOTIFICATIONS))
                 notifRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
             else openSettings()
         }
-        PermissionCard("Микрофон", "Голосовые сообщения и разговоры.",
-            if (microphone) "Разрешено" else "Не разрешено", if (microphone) null else "Разрешить") {
+        PermissionCard(tr("Микрофон"), tr("Голосовые сообщения и разговоры."),
+            if (microphone) tr("Разрешено") else tr("Не разрешено"), if (microphone) null else tr("Разрешить")) {
             micRequest.launch(Manifest.permission.RECORD_AUDIO)
         }
-        PermissionCard("Камера", "Фото, видеозвонки и запись видеокружков.",
-            if (camera) "Разрешено" else "Не разрешено", if (camera) null else "Разрешить") {
+        PermissionCard(tr("Камера"), tr("Фото, видеозвонки и запись видеокружков."),
+            if (camera) tr("Разрешено") else tr("Не разрешено"), if (camera) null else tr("Разрешить")) {
             camRequest.launch(Manifest.permission.CAMERA)
         }
-        PermissionCard("Фото и видео",
-            "Встроенная галерея показывает медиа, доступные по разрешению Android. Можно дать частичный доступ на Android 14+, отказать и использовать системный выбор. Отправляются только выбранные вами элементы.",
+        PermissionCard(tr("Фото и видео"),
+            tr("Встроенная галерея показывает медиа, доступные по разрешению Android. Можно дать частичный доступ на Android 14+, отказать и использовать системный выбор. Отправляются только выбранные вами элементы."),
             galleryStatus, null) {}
-        PermissionCard("Документы и музыка",
-            "Системный выбор предоставляет доступ только к выбранным файлам.",
-            "Доступ по выбору", null) {}
-        PermissionCard("Контакты", "Можно выбрать отдельный контакт из телефонной книги. Вся адресная книга не запрашивается.",
-            "Доступ по выбору", null) {}
-        PermissionCard("Геопозиция", "Запрашивается по кнопке «Моя геопозиция». Можно указать координаты вручную.",
-            if (location) "Разрешено" else "Запрашивается при использовании", null) {}
+        PermissionCard(tr("Документы и музыка"),
+            tr("Системный выбор предоставляет доступ только к выбранным файлам."),
+            tr("Доступ по выбору"), null) {}
+        PermissionCard(tr("Контакты"), tr("Можно выбрать отдельный контакт из телефонной книги. Вся адресная книга не запрашивается."),
+            tr("Доступ по выбору"), null) {}
+        PermissionCard(tr("Геопозиция"), tr("Запрашивается по кнопке «Моя геопозиция». Можно указать координаты вручную."),
+            if (location) tr("Разрешено") else tr("Запрашивается при использовании"), null) {}
         OutlinedButton(onClick = ::openSettings, modifier = Modifier.fillMaxWidth()) {
-            Text("Управление разрешениями в Android")
+            Text(tr("Управление разрешениями в Android"))
         }
-        Text("Отказ от камеры, микрофона или геопозиции ограничивает только соответствующую функцию. Разрешения можно отозвать в любой момент.",
+        Text(tr("Отказ от камеры, микрофона или геопозиции ограничивает только соответствующую функцию. Разрешения можно отозвать в любой момент."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

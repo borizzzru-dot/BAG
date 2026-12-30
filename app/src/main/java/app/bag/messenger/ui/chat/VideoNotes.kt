@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.SurfaceTexture
@@ -78,7 +80,7 @@ fun VideoNoteBubble(
     fwd: String? = null, mine: Boolean = true, footer: (@Composable () -> Unit)? = null, onLong: () -> Unit = {},
 ) {
     val f = a.path?.let { File(it) }?.takeIf { it.exists() }
-    if (f == null) { Text("Видео недоступно", color = MaterialTheme.colorScheme.onSurfaceVariant); return }
+    if (f == null) { Text(tr("Видео недоступно"), color = MaterialTheme.colorScheme.onSurfaceVariant); return }
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { Played.load(ctx) }
     var open by remember { mutableStateOf(false) }
@@ -107,7 +109,7 @@ fun VideoNoteBubble(
                 contentAlignment = Alignment.Center,
             ) {
                 thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                Icon(Icons.Default.PlayArrow, "Воспроизвести видеосообщение", Modifier.size(44.dp), tint = Color.White)
+                Icon(Icons.Default.PlayArrow, tr("Воспроизвести видеосообщение"), Modifier.size(44.dp), tint = Color.White)
             }
             NoteChip(Modifier.align(Alignment.BottomStart).padding(start = 4.dp)) {
                 Text(clock(dur / 1000), color = Color.White, fontSize = 12.sp)

@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.call
 
+import app.bag.messenger.i18n.tr
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +47,7 @@ fun QualityBadge(rows: List<Pair<String, LinkQuality>>, relay: Boolean, modifier
     val color = when (level) { 3 -> QGood; 2 -> QMid; 1 -> QBad; else -> Color.White.copy(alpha = 0.4f) }
     Row(
         modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(RoundedCornerShape(8.dp))
-            .semantics { contentDescription = "Качество связи" }.clickable { open = true }.padding(horizontal = 10.dp, vertical = 8.dp),
+            .semantics { contentDescription = tr("Качество связи") }.clickable { open = true }.padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
     ) {
         for (i in 1..3) Box(
@@ -55,34 +57,34 @@ fun QualityBadge(rows: List<Pair<String, LinkQuality>>, relay: Boolean, modifier
     }
     if (open) AlertDialog(
         onDismissRequest = { open = false },
-        title = { Text("Качество связи") },
+        title = { Text(tr("Качество связи")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (known.isEmpty()) Text("Данные появятся через несколько секунд после соединения.")
+                if (known.isEmpty()) Text(tr("Данные появятся через несколько секунд после соединения."))
                 rows.forEach { (name, q) ->
                     if (q.level == 0) return@forEach
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         if (rows.size > 1) Text(name, fontWeight = FontWeight.SemiBold)
                         Text(
-                            (when (q.level) { 3 -> "Хорошая связь"; 2 -> "Средняя связь"; else -> "Плохая связь" }),
+                            (when (q.level) { 3 -> tr("Хорошая связь"); 2 -> tr("Средняя связь"); else -> tr("Плохая связь") }),
                             color = when (q.level) { 3 -> QGood; 2 -> QMid; else -> QBad }, fontWeight = FontWeight.Medium,
                         )
                         Text(
                             buildString {
-                                append("Задержка: ").append(q.rttMs?.let { "$it мс" } ?: "—")
-                                append("\nПотери пакетов: ").append("%.1f".format(java.util.Locale.US, q.lossPct)).append("%")
-                                q.jitterMs?.let { append("\nДрожание звука: $it мс") }
-                                append("\nПриём: ${q.inKbps} кбит/с · отправка: ${q.outKbps} кбит/с")
-                                if (q.res.isNotEmpty()) append("\nВидео: ${q.res}, ${q.fps} к/с")
+                                append(tr("Задержка: ")).append(q.rttMs?.let { tr("⟦1⟧ мс", it) } ?: "—")
+                                append(tr("\nПотери пакетов: ")).append("%.1f".format(java.util.Locale.US, q.lossPct)).append("%")
+                                q.jitterMs?.let { append(tr("\nДрожание звука: ⟦1⟧ мс", it)) }
+                                append(tr("\nПриём: ⟦1⟧ кбит/с · отправка: ⟦2⟧ кбит/с", q.inKbps, q.outKbps))
+                                if (q.res.isNotEmpty()) append(tr("\nВидео: ⟦1⟧, ⟦2⟧ к/с", q.res, q.fps))
                             },
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         qualityHint(q, relay)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
-                if (relay) Text("Звонок идёт через TURN-сервер, а не напрямую.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (relay) Text(tr("Звонок идёт через TURN-сервер, а не напрямую."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        confirmButton = { TextButton({ open = false }) { Text("Закрыть") } },
+        confirmButton = { TextButton({ open = false }) { Text(tr("Закрыть")) } },
     )
 }

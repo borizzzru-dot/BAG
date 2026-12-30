@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -201,7 +203,7 @@ internal fun MutedInlineVideo(file: File, aspect: Float, modifier: Modifier = Mo
                 }
             }
         },
-        update = { it.contentDescription = if (rendering) "Автопредпросмотр видео без звука" else null },
+        update = { it.contentDescription = if (rendering) tr("Автопредпросмотр видео без звука") else null },
         modifier = modifier,
     )
 }

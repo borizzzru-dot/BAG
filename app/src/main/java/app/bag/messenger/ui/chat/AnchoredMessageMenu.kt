@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -106,7 +108,7 @@ internal fun AnchoredMessageMenu(
             drawRect(dim, topLeft = Offset(0f, t), size = Size(l, b - t))
             drawRect(dim, topLeft = Offset(r, t), size = Size(size.width - r, b - t))
         }.clickable(indication = null, interactionSource = remember { MutableInteractionSource() }, onClick = onDismiss)
-            .semantics { contentDescription = "Закрыть меню сообщения" })
+            .semantics { contentDescription = tr("Закрыть меню сообщения") })
         // Measure content under the available space, then choose its precise
         // y-position. A short viewport scrolls the menu itself, not the chat.
         Layout(content = {
@@ -167,7 +169,7 @@ private fun MenuReactionRow(fill: Color, border: BorderStroke, onReact: (String)
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             menuReactions.forEach { e ->
                 IconButton({ onReact(e) }, modifier = Modifier.size(48.dp)) {
-                    Text(e, fontSize = 23.sp, modifier = Modifier.semantics { contentDescription = "Реакция $e" })
+                    Text(e, fontSize = 23.sp, modifier = Modifier.semantics { contentDescription = tr("Реакция ⟦1⟧", e) })
                 }
             }
         }
@@ -175,15 +177,15 @@ private fun MenuReactionRow(fill: Color, border: BorderStroke, onReact: (String)
 }
 
 private fun messageMenuPresentation(action: MessageMenuAction): Pair<String, ImageVector> = when (action) {
-    MessageMenuAction.REPLY -> "Ответить" to Icons.Default.Reply
-    MessageMenuAction.COPY -> "Копировать" to Icons.Default.ContentCopy
-    MessageMenuAction.FORWARD -> "Переслать" to Icons.Default.Forward
-    MessageMenuAction.PIN -> "Закрепить" to Icons.Default.PushPin
-    MessageMenuAction.UNPIN -> "Открепить" to Icons.Default.PushPin
-    MessageMenuAction.EDIT -> "Изменить" to Icons.Default.Edit
-    MessageMenuAction.REMIND -> "Напомнить" to Icons.Default.Schedule
-    MessageMenuAction.RETRY -> "Повторить отправку" to Icons.Default.Refresh
-    MessageMenuAction.REPORT_GIF -> "Пожаловаться на GIF" to Icons.Default.Flag
-    MessageMenuAction.SELECT -> "Выбрать" to Icons.Default.CheckBox
-    MessageMenuAction.DELETE -> "Удалить" to Icons.Default.Delete
+    MessageMenuAction.REPLY -> tr("Ответить") to Icons.Default.Reply
+    MessageMenuAction.COPY -> tr("Копировать") to Icons.Default.ContentCopy
+    MessageMenuAction.FORWARD -> tr("Переслать") to Icons.Default.Forward
+    MessageMenuAction.PIN -> tr("Закрепить") to Icons.Default.PushPin
+    MessageMenuAction.UNPIN -> tr("Открепить") to Icons.Default.PushPin
+    MessageMenuAction.EDIT -> tr("Изменить") to Icons.Default.Edit
+    MessageMenuAction.REMIND -> tr("Напомнить") to Icons.Default.Schedule
+    MessageMenuAction.RETRY -> tr("Повторить отправку") to Icons.Default.Refresh
+    MessageMenuAction.REPORT_GIF -> tr("Пожаловаться на GIF") to Icons.Default.Flag
+    MessageMenuAction.SELECT -> tr("Выбрать") to Icons.Default.CheckBox
+    MessageMenuAction.DELETE -> tr("Удалить") to Icons.Default.Delete
 }

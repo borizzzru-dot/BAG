@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -110,7 +112,7 @@ internal fun MediaSendPreview(
                 onFinished(count, chosen.size)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
-                problem = "Не удалось завершить отправку. Проверьте переписку."
+                problem = tr("Не удалось завершить отправку. Проверьте переписку.")
                 onFinished(count, chosen.size)
             } finally { busy = false }
         }
@@ -123,10 +125,10 @@ internal fun MediaSendPreview(
         Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 10.dp)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onDismiss, enabled = !busy) { Icon(Icons.Default.Close, "Отменить отправку", tint = Color.White) }
+                    IconButton(onClick = onDismiss, enabled = !busy) { Icon(Icons.Default.Close, tr("Отменить отправку"), tint = Color.White) }
                     Column(Modifier.weight(1f)) {
                         Text(recipient, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                        Text("Предпросмотр · ${index+1}/${selected.size}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                        Text(tr("Предпросмотр · ⟦1⟧/⟦2⟧", index+1, selected.size), color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                     }
                     if (editable) TextButton(onClick = { originals[item] = !original }, enabled = !busy) {
                         Text(if (original) "HD ✓" else "HD", color = Color.White)
@@ -142,7 +144,7 @@ internal fun MediaSendPreview(
                         TextButton(onClick = {
                             selected.removeAt(index); index = index.coerceAtMost(selected.lastIndex)
                             drawing = false; adjusting = false
-                        }, enabled = !busy) { Text("Убрать", color = Color.LightGray) }
+                        }, enabled = !busy) { Text(tr("Убрать"), color = Color.LightGray) }
                     }
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -154,7 +156,7 @@ internal fun MediaSendPreview(
                         val width = minOf(maxWidth, maxHeight * ratio)
                         val height = width / ratio
                         Box(Modifier.width(width).height(height)) {
-                            Image(photo.asImageBitmap(), "Фото перед отправкой", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                            Image(photo.asImageBitmap(), tr("Фото перед отправкой"), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                             val active = remember(item) { mutableStateListOf<PreviewPoint>() }
                             val latestEdit by rememberUpdatedState(edit)
                             Canvas(Modifier.fillMaxSize().then(if (drawing && editable && !busy)
@@ -182,43 +184,43 @@ internal fun MediaSendPreview(
                                 }
                             }
                         }
-                    } else Text("Предпросмотр недоступен. Оригинал можно отправить файлом.", color = Color.LightGray)
+                    } else Text(tr("Предпросмотр недоступен. Оригинал можно отправить файлом."), color = Color.LightGray)
                 }
                 if (editable && bitmap != null) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { edits[item] = edit.copy(rotation = normalizePreviewRotation(edit.rotation + 90)) },
-                            enabled = !busy && edit.strokes.isEmpty()) { Text("Повернуть", color = Color.White) }
+                            enabled = !busy && edit.strokes.isEmpty()) { Text(tr("Повернуть"), color = Color.White) }
                         TextButton(onClick = { edits[item] = edit.copy(square = !edit.square) },
-                            enabled = !busy && edit.strokes.isEmpty()) { Text(if (edit.square) "Полное фото" else "Квадрат", color = Color.White) }
+                            enabled = !busy && edit.strokes.isEmpty()) { Text(if (edit.square) tr("Полное фото") else tr("Квадрат"), color = Color.White) }
                         TextButton(onClick = { drawing = !drawing; adjusting = false }, enabled = !busy && edit.strokes.size < 30) {
-                            Text(if (drawing) "Готово" else "Рисовать", color = Color.White)
+                            Text(if (drawing) tr("Готово") else tr("Рисовать"), color = Color.White)
                         }
-                        TextButton(onClick = { adjusting = !adjusting; drawing = false }, enabled = !busy) { Text("Яркость", color = Color.White) }
+                        TextButton(onClick = { adjusting = !adjusting; drawing = false }, enabled = !busy) { Text(tr("Яркость"), color = Color.White) }
                         TextButton(onClick = { edits[item] = PictureEdits(); drawing = false; adjusting = false },
-                            enabled = !busy && edit.changed) { Text("Сбросить", color = Color.White) }
+                            enabled = !busy && edit.changed) { Text(tr("Сбросить"), color = Color.White) }
                     }
                     if (adjusting) Slider(edit.brightness, { edits[item] = edit.copy(brightness = it) },
                         valueRange = -1f..1f, enabled = !busy, modifier = Modifier.fillMaxWidth().height(36.dp))
                 }
                 Text(
                     when {
-                        !editable -> "Оригинал · до 100 МБ"
-                        original && edit.changed -> "HD после правок · до 2048 px"
-                        original -> "Оригинал без сжатия · до 100 МБ"
-                        bitmap == null -> "Для этого формата выберите HD (оригинал)"
-                        else -> "Стандарт · сжатое фото до 1280 px"
+                        !editable -> tr("Оригинал · до 100 МБ")
+                        original && edit.changed -> tr("HD после правок · до 2048 px")
+                        original -> tr("Оригинал без сжатия · до 100 МБ")
+                        bitmap == null -> tr("Для этого формата выберите HD (оригинал)")
+                        else -> tr("Стандарт · сжатое фото до 1280 px")
                     }, color = Color.LightGray, style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(start = 8.dp, bottom = 4.dp),
                 )
                 if (busy) {
                     LinearProgressIndicator(progress = { progress.toFloat()/selected.size.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
-                    Text("Подготовка: $progress/${selected.size}", color = Color.LightGray)
+                    Text(tr("Подготовка: ⟦1⟧/⟦2⟧", progress, selected.size), color = Color.LightGray)
                 }
                 problem?.let { Text(it, color = Color(0xffff8888)) }
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         captions[item].orEmpty(), { captions[item] = it.take(MAX_MEDIA_CAPTION) },
-                        label = { Text("Подпись") }, maxLines = 3, enabled = !busy,
+                        label = { Text(tr("Подпись")) }, maxLines = 3, enabled = !busy,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White, unfocusedTextColor = Color.White,
                             focusedLabelColor = Color.White, unfocusedLabelColor = Color.LightGray,
@@ -228,7 +230,7 @@ internal fun MediaSendPreview(
                     )
                     Spacer(Modifier.width(8.dp))
                     FilledIconButton(onClick = ::sendAll, enabled = !busy && canSend() && (!editable || bitmap != null || original)) {
-                        Icon(Icons.AutoMirrored.Filled.Send, "Отправить медиа")
+                        Icon(Icons.AutoMirrored.Filled.Send, tr("Отправить медиа"))
                     }
                 }
             }

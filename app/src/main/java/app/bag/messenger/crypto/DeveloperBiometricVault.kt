@@ -1,5 +1,7 @@
 package app.bag.messenger.crypto
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Context
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -107,7 +109,7 @@ internal class DeveloperBiometricVault(context: Context) {
                     init(Cipher.ENCRYPT_MODE, key)
                 }
             }
-            val authorized = withTimeoutOrNull(45_000) { prompt(context, cipher, "Подключить биометрию") } ?: return false
+            val authorized = withTimeoutOrNull(45_000) { prompt(context, cipher, tr("Подключить биометрию")) } ?: return false
             authorized.updateAAD(binding.toByteArray(Charsets.US_ASCII))
             val encrypted = authorized.doFinal(password)
             val iv = authorized.iv
@@ -143,7 +145,7 @@ internal class DeveloperBiometricVault(context: Context) {
             }
         } catch (_: Exception) { clear(); return null }
         return try {
-            val authorized = withTimeoutOrNull(45_000) { prompt(context, prepared.first, "Вход в раздел разработчика") } ?: return null
+            val authorized = withTimeoutOrNull(45_000) { prompt(context, prepared.first, tr("Вход в раздел разработчика")) } ?: return null
             synchronized(lock) {
                 if (prefs.getString("binding", null) != binding || !keyStore().containsAlias(alias(binding))) null
                 else {
@@ -163,9 +165,9 @@ internal class DeveloperBiometricVault(context: Context) {
             try {
                 val prompt = BiometricPrompt.Builder(context)
                     .setTitle(title)
-                    .setSubtitle("Подтвердите биометрию на этом устройстве")
+                    .setSubtitle(tr("Подтвердите биометрию на этом устройстве"))
                     .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-                    .setNegativeButton("Отмена", context.mainExecutor) { _, _ ->
+                    .setNegativeButton(tr("Отмена"), context.mainExecutor) { _, _ ->
                         if (continuation.isActive) continuation.resume(null)
                     }.build()
                 prompt.authenticate(BiometricPrompt.CryptoObject(cipher), signal, context.mainExecutor,

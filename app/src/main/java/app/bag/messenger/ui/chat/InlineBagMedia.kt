@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
@@ -42,7 +44,7 @@ internal fun InlineBagMedia(a: Attachment, onOpen: () -> Unit) {
                     if (!file.isFile || file.length() > 2_000_000) null else
                         ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, info, _ ->
                             val sample = BoundedImages.sampleSize(info.size.width, info.size.height, 360)
-                                ?: throw IllegalArgumentException("Слишком большое изображение")
+                                ?: throw IllegalArgumentException(tr("Слишком большое изображение"))
                             decoder.setTargetSampleSize(sample)
                         }
                 }.getOrNull()
@@ -64,6 +66,6 @@ internal fun InlineBagMedia(a: Attachment, onOpen: () -> Unit) {
         value = withContext(Dispatchers.IO) { path?.let { BoundedImages.decodeFile(it, 360)?.asImageBitmap() } }
     }
     val image = bitmap
-    if (image != null) Image(image, if (gif) "GIF" else if (customEmoji) "Авторский эмодзи" else "Стикер", modifier.aspectRatio(1f), contentScale = ContentScale.Fit)
-    else Box(modifier, contentAlignment = Alignment.Center) { Text(if (gif) "Открыть GIF" else if (customEmoji) "Эмодзи" else "Открыть стикер") }
+    if (image != null) Image(image, if (gif) "GIF" else if (customEmoji) tr("Авторский эмодзи") else tr("Стикер"), modifier.aspectRatio(1f), contentScale = ContentScale.Fit)
+    else Box(modifier, contentAlignment = Alignment.Center) { Text(if (gif) tr("Открыть GIF") else if (customEmoji) tr("Эмодзи") else tr("Открыть стикер")) }
 }

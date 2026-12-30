@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.Canvas
@@ -70,7 +72,7 @@ fun ForwardChip(from: String, modifier: Modifier = Modifier) {
         modifier.height(32.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f), RoundedCornerShape(16.dp)).padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.AutoMirrored.Filled.ArrowForward, "Переслано", Modifier.size(15.dp), tint = Color.White)
+        Icon(Icons.AutoMirrored.Filled.ArrowForward, tr("Переслано"), Modifier.size(15.dp), tint = Color.White)
         val ch = from.trim().firstOrNull()?.uppercaseChar()
         if (ch != null) Text(ch.toString(), Modifier.padding(start = 2.dp), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }

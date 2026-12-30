@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -86,21 +88,21 @@ import java.util.Locale
 import kotlin.coroutines.resume
 
 private data class PickerTab(val key: String, val label: String, val icon: ImageVector)
-private val attachTabs = listOf(
-    PickerTab("gallery", "Галерея", Icons.Outlined.Image),
-    PickerTab("file", "Файл", Icons.Outlined.Description),
-    PickerTab("location", "Геопозиция", Icons.Outlined.LocationOn),
-    PickerTab("article", "Статья", Icons.Outlined.Article),
-    PickerTab("poll", "Опрос", Icons.Outlined.Poll),
-    PickerTab("event", "Событие", Icons.Outlined.Event),
-    PickerTab("contact", "Контакт", Icons.Outlined.Person),
-    PickerTab("music", "Музыка", Icons.Outlined.MusicNote),
-    PickerTab("task", "Задачи", Icons.Outlined.Checklist),
+private val attachTabs get() = listOf(
+    PickerTab("gallery", tr("Галерея"), Icons.Outlined.Image),
+    PickerTab("file", tr("Файл"), Icons.Outlined.Description),
+    PickerTab("location", tr("Геопозиция"), Icons.Outlined.LocationOn),
+    PickerTab("article", tr("Статья"), Icons.Outlined.Article),
+    PickerTab("poll", tr("Опрос"), Icons.Outlined.Poll),
+    PickerTab("event", tr("Событие"), Icons.Outlined.Event),
+    PickerTab("contact", tr("Контакт"), Icons.Outlined.Person),
+    PickerTab("music", tr("Музыка"), Icons.Outlined.MusicNote),
+    PickerTab("task", tr("Задачи"), Icons.Outlined.Checklist),
 )
-private val mediaTabs = listOf(
-    PickerTab("emoji", "Эмодзи", Icons.Outlined.SentimentSatisfied),
+private val mediaTabs get() = listOf(
+    PickerTab("emoji", tr("Эмодзи"), Icons.Outlined.SentimentSatisfied),
     PickerTab("gif", "GIF", Icons.Outlined.Gif),
-    PickerTab("sticker", "Стикеры", Icons.Outlined.EmojiEmotions),
+    PickerTab("sticker", tr("Стикеры"), Icons.Outlined.EmojiEmotions),
 )
 
 /** Bottom dock: independent floating capsule; its height is reserved, never overlaid on the list. */
@@ -142,7 +144,7 @@ private fun PickerTabs(tabs: List<PickerTab>, selected: String, compactMedia: Bo
         }
         Surface(
             if (compactMedia) Modifier.width(dockWidth).testTag("bag-media-dock")
-                .semantics { testTagsAsResourceId = true; contentDescription = "Панель медиа" } else Modifier.fillMaxWidth(),
+                .semantics { testTagsAsResourceId = true; contentDescription = tr("Панель медиа") } else Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(if (compactMedia) 30.dp else 32.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shadowElevation = if (compactMedia) 3.dp else 5.dp,
@@ -160,7 +162,7 @@ private fun PickerTabs(tabs: List<PickerTab>, selected: String, compactMedia: Bo
                         Modifier.width(itemWidth).heightIn(min = media?.itemHeightDp?.dp ?: 60.dp)
                             .clip(RoundedCornerShape(if (compactMedia) 24.dp else 26.dp))
                             .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            .semantics { this.selected = active; contentDescription = tab.label }
+                            .semantics { this.selected = active; contentDescription = tr(tab.label) }
                             .clickable(role = Role.Tab) { select(tab.key) }
                             .padding(horizontal = 3.dp, vertical = if (compactMedia) 4.dp else 8.dp),
                         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
@@ -170,7 +172,7 @@ private fun PickerTabs(tabs: List<PickerTab>, selected: String, compactMedia: Bo
                         Spacer(Modifier.height(if (compactMedia) 2.dp else 3.dp))
                         val labelStyle = if (compactMedia) MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp)
                             else MaterialTheme.typography.labelSmall
-                        Text(tab.label, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        Text(tr(tab.label), color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                             maxLines = if (compactMedia) 1 else 2, softWrap = !compactMedia,
                             overflow = if (compactMedia) TextOverflow.Ellipsis else TextOverflow.Clip,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
@@ -186,7 +188,7 @@ private fun PickerTabs(tabs: List<PickerTab>, selected: String, compactMedia: Bo
 private fun SheetHeading(title: String, dismiss: () -> Unit, trailing: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.size(48.dp), onClick = dismiss) {
-            Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, "Закрыть панель", modifier = Modifier.size(25.dp)) }
+            Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, tr("Закрыть панель"), modifier = Modifier.size(25.dp)) }
         }
         Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -199,8 +201,8 @@ private fun PickerSearch(value: String, onChange: (String) -> Unit, placeholder:
     TextField(
         value, onChange, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
         singleLine = true, placeholder = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = { Icon(Icons.Default.Search, "Поиск", Modifier.size(23.dp)) },
-        trailingIcon = { if (value.isNotEmpty()) IconButton({ onChange("") }) { Icon(Icons.Default.Close, "Очистить поиск") } },
+        leadingIcon = { Icon(Icons.Default.Search, tr("Поиск"), Modifier.size(23.dp)) },
+        trailingIcon = { if (value.isNotEmpty()) IconButton({ onChange("") }) { Icon(Icons.Default.Close, tr("Очистить поиск")) } },
         shape = RoundedCornerShape(30.dp),
         colors = TextFieldDefaults.colors(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -251,12 +253,12 @@ private fun LocalThumb(att: Attachment, modifier: Modifier, order: Int, onClick:
     val shape = RoundedCornerShape(18.dp)
     Box(modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
         .then(if (order > 0) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
-        .semantics { selected = order > 0; contentDescription = att.name.ifBlank { "Фото" } }
+        .semantics { selected = order > 0; contentDescription = att.name.ifBlank { tr("Фото") } }
         .clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         val bitmap = thumb
         if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Icon(if (isVideoMime(att.mime)) Icons.Outlined.Videocam else Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
-        if (bitmap != null && isVideoMime(att.mime)) Icon(Icons.Outlined.Videocam, "Видео", Modifier.align(Alignment.BottomStart).padding(8.dp).size(26.dp).background(Color.Black.copy(alpha = .45f), CircleShape), tint = Color.White)
+        if (bitmap != null && isVideoMime(att.mime)) Icon(Icons.Outlined.Videocam, tr("Видео"), Modifier.align(Alignment.BottomStart).padding(8.dp).size(26.dp).background(Color.Black.copy(alpha = .45f), CircleShape), tint = Color.White)
         Surface(Modifier.align(Alignment.TopEnd).padding(7.dp).size(28.dp), shape = CircleShape,
             color = if (order > 0) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = .40f),
             border = androidx.compose.foundation.BorderStroke(1.5.dp, Color.White)) {
@@ -328,8 +330,8 @@ private fun PickerDismissHandle(onDismiss: () -> Unit) {
                 )
             }
             .semantics {
-                contentDescription = "Смахните вниз, чтобы закрыть панель"
-                onClick(label = "Закрыть панель") { onDismiss(); true }
+                contentDescription = tr("Смахните вниз, чтобы закрыть панель")
+                onClick(label = tr("Закрыть панель")) { onDismiss(); true }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -368,12 +370,12 @@ internal fun GardenAttachmentSheet(
     val selected = chosen.mapNotNull { path -> recent.firstOrNull { it.path == path } }
     ExpandableAttachmentSheet(onDismiss) {
         if (tab !in setOf("gallery", "poll")) {
-            SheetHeading(attachTabs.first { it.key == tab }.label, onDismiss) {
-                if (selected.isNotEmpty()) TextButton({ chosen = emptyList() }) { Text("Сбросить") }
+            SheetHeading(tr(attachTabs.first { it.key == tab }.label), onDismiss) {
+                if (selected.isNotEmpty()) TextButton({ chosen = emptyList() }) { Text(tr("Сбросить")) }
             }
         }
         if (tab in setOf("contact", "music")) PickerSearch(query, { query = it },
-            if (tab == "contact") "Поиск контактов" else "Поиск музыки")
+            if (tab == "contact") tr("Поиск контактов") else tr("Поиск музыки"))
         key(tab) {
             when (tab) {
                 "gallery" -> DeviceGallery(onGalleryUris, onGallery, onCamera, Modifier.fillMaxWidth().weight(1f))
@@ -388,21 +390,21 @@ internal fun GardenAttachmentSheet(
                         "file", "music" -> {
                             val music = tab == "music"
                             PickerRow(if (music) Icons.Outlined.MusicNote else Icons.Outlined.Folder,
-                                if (music) "Выбрать музыку" else "Внутреннее хранилище",
-                                "Файлы на устройстве и в подключённых хранилищах", if (music) onMusic else onFile)
-                            if (!music) PickerRow(Icons.Outlined.Image, "Галерея", "Оригинальные фото и видео без сжатия · до 100 МБ при совместимых версиях", onOriginalImage)
-                            PickerSection(if (music) "Недавние аудиофайлы BAG" else "Недавние файлы")
-                            if (visible.isEmpty()) Text("Нет подходящих недавних файлов.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
+                                if (music) tr("Выбрать музыку") else tr("Внутреннее хранилище"),
+                                tr("Файлы на устройстве и в подключённых хранилищах"), if (music) onMusic else onFile)
+                            if (!music) PickerRow(Icons.Outlined.Image, tr("Галерея"), tr("Оригинальные фото и видео без сжатия · до 100 МБ при совместимых версиях"), onOriginalImage)
+                            PickerSection(if (music) tr("Недавние аудиофайлы BAG") else tr("Недавние файлы"))
+                            if (visible.isEmpty()) Text(tr("Нет подходящих недавних файлов."), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
                             visible.forEach { a ->
                                 val isSelected = a.path.orEmpty() in chosen
                                 if (music) MusicPickerRow(a, isSelected, audioPreview) { toggle(a) }
                                 else PickerRow(if (isSelected) Icons.Default.CheckCircle else Icons.Outlined.Description,
-                                    a.name.ifBlank { "Файл" }, "${a.size / 1024} КБ${if (isSelected) " · выбрано" else ""}") { toggle(a) }
+                                    a.name.ifBlank { tr("Файл") }, tr("⟦1⟧ КБ⟦2⟧", a.size / 1024, if (isSelected) tr(" · выбрано") else "")) { toggle(a) }
                             }
                         }
                         "contact" -> {
-                            PickerRow(Icons.Outlined.Contacts, "Телефонная книга", "Выбрать контакт Android", onPhone)
-                            PickerSection("Контакты BAG")
+                            PickerRow(Icons.Outlined.Contacts, tr("Телефонная книга"), tr("Выбрать контакт Android"), onPhone)
+                            PickerSection(tr("Контакты BAG"))
                             contacts.filter { it.name.contains(query, true) || it.id.contains(query, true) }.sortedBy { it.name.lowercase(Locale.ROOT) }.forEach { c ->
                                 Surface(onClick = { onContact(c.id) }, shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                                     Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -427,7 +429,7 @@ internal fun GardenAttachmentSheet(
         if (selected.isNotEmpty()) Button(
             onClick = { onRecent(selected) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).heightIn(min = 48.dp),
             shape = RoundedCornerShape(26.dp),
-        ) { Icon(Icons.Default.Check, null); Spacer(Modifier.width(8.dp)); Text("Отправить · ${selected.size}") }
+        ) { Icon(Icons.Default.Check, null); Spacer(Modifier.width(8.dp)); Text(tr("Отправить · ⟦1⟧", selected.size)) }
         PickerTabs(attachTabs, tab) { tab = it }
     }
 }
@@ -438,35 +440,35 @@ private fun EventPicker(onEvent: (String, Long, String) -> Unit) {
     var place by remember { mutableStateOf("") }
     var at by remember { mutableLongStateOf(0L) }
     var picking by remember { mutableStateOf(false) }
-    Text("Новое событие", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-    OutlinedTextField(title, { title = it.take(60) }, label = { Text("Название") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(place, { place = it.take(80) }, label = { Text("Место (необязательно)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    OutlinedButton({ picking = true }, modifier = Modifier.fillMaxWidth()) { Text(if (at == 0L) "Выбрать дату и время" else "Когда: " + whenText(at)) }
+    Text(tr("Новое событие"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    OutlinedTextField(title, { title = it.take(60) }, label = { Text(tr("Название")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(place, { place = it.take(80) }, label = { Text(tr("Место (необязательно)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedButton({ picking = true }, modifier = Modifier.fillMaxWidth()) { Text(if (at == 0L) tr("Выбрать дату и время") else tr("Когда: ") + whenText(at)) }
     Button({ onEvent(title.trim(), at, place.trim()) }, enabled = title.isNotBlank() && at > System.currentTimeMillis(),
-        modifier = Modifier.fillMaxWidth()) { Text("Создать событие") }
-    if (picking) WhenDialog("Когда", eventOptions(), onPick = { at = it; picking = false }, onDismiss = { picking = false })
+        modifier = Modifier.fillMaxWidth()) { Text(tr("Создать событие")) }
+    if (picking) WhenDialog(tr("Когда"), eventOptions(), onPick = { at = it; picking = false }, onDismiss = { picking = false })
 }
 
 /** Shares a human-readable checklist using the ordinary message protocol on all BAG clients. */
 internal fun taskChecklistMessage(title: String, body: String): String? {
     val items = body.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(35).toList()
     if (items.isEmpty()) return null
-    return (title.trim().ifBlank { "Задачи" } + "\n" + items.joinToString("\n") { "☐ $it" }).take(4000)
+    return (title.trim().ifBlank { tr("Задачи") } + "\n" + items.joinToString("\n") { "☐ $it" }).take(4000)
 }
 
 @Composable
 private fun TaskPicker(onText: (String) -> Unit) {
     var title by remember { mutableStateOf("") }
     var tasks by remember { mutableStateOf("") }
-    Text("Список задач", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-    OutlinedTextField(title, { title = it.take(120) }, label = { Text("Название списка (необязательно)") },
+    Text(tr("Список задач"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    OutlinedTextField(title, { title = it.take(120) }, label = { Text(tr("Название списка (необязательно)")) },
         singleLine = true, modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(tasks, { tasks = it.take(3300) }, label = { Text("Задачи") },
-        placeholder = { Text("Одна задача в строке") }, minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(tasks, { tasks = it.take(3300) }, label = { Text(tr("Задачи")) },
+        placeholder = { Text(tr("Одна задача в строке")) }, minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth())
     val message = taskChecklistMessage(title, tasks)
-    Text("Список будет отправлен текстовым сообщением.", style = MaterialTheme.typography.bodySmall,
+    Text(tr("Список будет отправлен текстовым сообщением."), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Button({ message?.let(onText) }, enabled = message != null, modifier = Modifier.fillMaxWidth()) { Text("Отправить задачи") }
+    Button({ message?.let(onText) }, enabled = message != null, modifier = Modifier.fillMaxWidth()) { Text(tr("Отправить задачи")) }
 }
 
 @Composable
@@ -474,13 +476,13 @@ private fun ArticlePicker(onText: (String) -> Unit) {
     var title by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var link by remember { mutableStateOf("") }
-    Text("Статья", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-    Text("Отправьте заголовок, текст и, при необходимости, ссылку.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    OutlinedTextField(title, { title = it.take(160) }, label = { Text("Заголовок") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
-    OutlinedTextField(text, { text = it.take(3400) }, label = { Text("Текст статьи") }, minLines = 3, maxLines = 7, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
-    OutlinedTextField(link, { link = it.take(400) }, label = { Text("Ссылка (необязательно)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
+    Text(tr("Статья"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+    Text(tr("Отправьте заголовок, текст и, при необходимости, ссылку."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    OutlinedTextField(title, { title = it.take(160) }, label = { Text(tr("Заголовок")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
+    OutlinedTextField(text, { text = it.take(3400) }, label = { Text(tr("Текст статьи")) }, minLines = 3, maxLines = 7, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
+    OutlinedTextField(link, { link = it.take(400) }, label = { Text(tr("Ссылка (необязательно)")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
     val article = gardenArticleMessage(title, text, link)
-    Button({ article?.let(onText) }, enabled = article != null, modifier = Modifier.fillMaxWidth()) { Text("Отправить статью") }
+    Button({ article?.let(onText) }, enabled = article != null, modifier = Modifier.fillMaxWidth()) { Text(tr("Отправить статью")) }
 }
 
 @Suppress("MissingPermission")
@@ -511,7 +513,7 @@ private fun LocationPicker(peerId: String, onText: (String) -> Unit, onDismiss: 
     var lat by remember { mutableStateOf("") }
     var lon by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf("Координаты отправятся только после подтверждения.") }
+    var note by remember { mutableStateOf(tr("Координаты отправятся только после подтверждения.")) }
     fun locate() {
         if (busy) return
         busy = true
@@ -520,36 +522,36 @@ private fun LocationPicker(peerId: String, onText: (String) -> Unit, onDismiss: 
             if (result != null) {
                 lat = String.format(Locale.US, "%.6f", result.latitude); lon = String.format(Locale.US, "%.6f", result.longitude)
                 val age = (System.currentTimeMillis() - result.time).coerceAtLeast(0L) / 1000
-                note = "Проверьте точку перед отправкой. Возраст координат: $age сек.; положение может быть приблизительным."
-            } else note = "Не удалось определить положение. Введите координаты вручную."
+                note = tr("Проверьте точку перед отправкой. Возраст координат: ⟦1⟧ сек.; положение может быть приблизительным.", age)
+            } else note = tr("Не удалось определить положение. Введите координаты вручную.")
             busy = false
         }
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissions ->
-        if (permissions.values.any { it }) locate() else note = "Доступ к геопозиции не предоставлен. Можно ввести координаты вручную."
+        if (permissions.values.any { it }) locate() else note = tr("Доступ к геопозиции не предоставлен. Можно ввести координаты вручную.")
     }
     val point = gardenCoordinates(lat, lon)?.let { BagLocation(it.first, it.second) }
     var preview by remember(point) { mutableStateOf<android.graphics.Bitmap?>(null) }
     if (point != null) LocationMapPreview(point, Modifier.fillMaxWidth(), enabled = !busy) { preview = it }
     else Box(Modifier.fillMaxWidth().height(86.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-        Icon(Icons.Outlined.LocationOn, "Геопозиция", Modifier.size(44.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(Icons.Outlined.LocationOn, tr("Геопозиция"), Modifier.size(44.dp), tint = MaterialTheme.colorScheme.primary)
     }
-    Text("Поделиться местоположением", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    Text(tr("Поделиться местоположением"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     OutlinedButton({
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) locate()
         else launcher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Определяю положение…" else "Моя геопозиция") }
-    OutlinedTextField(lat, { lat = it.take(24) }, label = { Text("Широта") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
-    OutlinedTextField(lon, { lon = it.take(24) }, label = { Text("Долгота") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
+    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) tr("Определяю положение…") else tr("Моя геопозиция")) }
+    OutlinedTextField(lat, { lat = it.take(24) }, label = { Text(tr("Широта")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
+    OutlinedTextField(lon, { lon = it.take(24) }, label = { Text(tr("Долгота")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp))
     Button({
         val map = preview
         if (point != null && map != null) {
             if (repo.sendLocationMap(ctx, peerId, point, map)) onDismiss()
-            else note = "Не удалось подготовить карту. Повторите или отправьте точку без карты."
+            else note = tr("Не удалось подготовить карту. Повторите или отправьте точку без карты.")
         }
-    }, enabled = point != null && preview != null && !busy, modifier = Modifier.fillMaxWidth()) { Text("Отправить геопозицию с картой") }
+    }, enabled = point != null && preview != null && !busy, modifier = Modifier.fillMaxWidth()) { Text(tr("Отправить геопозицию с картой")) }
     TextButton({ point?.let { onText(it.message()) } }, enabled = point != null && !busy, modifier = Modifier.fillMaxWidth()) { Text("Отправить без карты") }
 }
 
@@ -587,7 +589,7 @@ private fun ArtworkTile(art: BagArt, favorite: Boolean, onChoose: () -> Unit, on
     }
     val motion = animated
     Column(modifier.clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        .semantics { contentDescription = art.label }
+        .semantics { contentDescription = if (CustomArtKind.fromKey(art.key) == null) tr(art.label) else art.label }
         .combinedClickable(onClick = onChoose, onLongClick = onFavorite).padding(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
             if (motion != null && Build.VERSION.SDK_INT >= 28) {
@@ -596,12 +598,12 @@ private fun ArtworkTile(art: BagArt, favorite: Boolean, onChoose: () -> Unit, on
                         if (view.drawable !== motion) { view.setImageDrawable(motion); (motion as? AnimatedImageDrawable)?.apply { repeatCount = 1; start() } }
                     })
                 DisposableEffect(motion) { onDispose { (motion as? AnimatedImageDrawable)?.stop() } }
-            } else bitmap?.let { Image(it, art.label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            } else bitmap?.let { Image(it, if (CustomArtKind.fromKey(art.key) == null) tr(art.label) else art.label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
             if (favorite) Surface(Modifier.align(Alignment.TopEnd).size(14.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                 Box(contentAlignment = Alignment.Center) { Text("★", color = MaterialTheme.colorScheme.primary, fontSize = 10.sp) }
             }
         }
-        Text(art.label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+        Text(if (CustomArtKind.fromKey(art.key) == null) tr(art.label) else art.label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -633,18 +635,18 @@ internal fun GardenMediaSheet(
     fun favorite(key: String) { favorites = if (key in favorites) favorites.filterNot { it == key } else listOf(key) + favorites; writeList(ctx, "fav", favorites) }
     var showLicenses by remember { mutableStateOf(false) }
     if (showLicenses) AlertDialog(
-        onDismissRequest = { showLicenses = false }, title = { Text("Лицензии коллекции") },
-        text = { Text("Стикеры: Microsoft Fluent Emoji, © Microsoft Corporation, MIT.\nhttps://github.com/microsoft/fluentui-emoji\n\nGIF: Animated Noto Emoji, © Google LLC, CC BY 4.0. Изображения уменьшены и преобразованы для BAG.\nhttps://googlefonts.github.io/noto-emoji-animation/\nhttps://creativecommons.org/licenses/by/4.0/") },
-        confirmButton = { TextButton({ showLicenses = false }) { Text("Закрыть") } },
+        onDismissRequest = { showLicenses = false }, title = { Text(tr("Лицензии коллекции")) },
+        text = { Text(tr("Стикеры: Microsoft Fluent Emoji, © Microsoft Corporation, MIT.\nhttps://github.com/microsoft/fluentui-emoji\n\nGIF: Animated Noto Emoji, © Google LLC, CC BY 4.0. Изображения уменьшены и преобразованы для BAG.\nhttps://googlefonts.github.io/noto-emoji-animation/\nhttps://creativecommons.org/licenses/by/4.0/")) },
+        confirmButton = { TextButton({ showLicenses = false }) { Text(tr("Закрыть")) } },
     )
     StablePickerSheet(onDismiss, .78f, interceptBack = tab == "gif" && gifOnline && klipyResults) {
         MediaDraftBar(draft, onDraftChange, onSendDraft, draftContext)
-        val heading = mediaTabs.first { it.key == tab }.label
+        val heading = tr(mediaTabs.first { it.key == tab }.label)
         SheetHeading(heading, onDismiss) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val kind = CustomArtKind.fromTab(tab)
-                TextButton({ if (kind == CustomArtKind.GIF) gifOnline = false; editor = kind }, Modifier.semantics { contentDescription = "Создать ${kind.title}" }) { Text("Создать") }
-                if (tab == "emoji") TextButton(onDismiss) { Text("Готово") }
+                TextButton({ if (kind == CustomArtKind.GIF) gifOnline = false; editor = kind }, Modifier.semantics { contentDescription = tr("Создать ⟦1⟧", tr(kind.title)) }) { Text(tr("Создать")) }
+                if (tab == "emoji") TextButton(onDismiss) { Text(tr("Готово")) }
             }
         }
         if (tab == "gif" && onKlipy != null) {
@@ -652,30 +654,30 @@ internal fun GardenMediaSheet(
             // creator and device picker stay a distinct source, never mixed.
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = gifOnline, onClick = { gifOnline = true }, label = { Text("KLIPY") })
-                FilterChip(selected = !gifOnline, onClick = { gifOnline = false }, label = { Text("На устройстве") })
+                FilterChip(selected = !gifOnline, onClick = { gifOnline = false }, label = { Text(tr("На устройстве")) })
             }
         }
         if (tab == "gif" && gifOnline && onKlipy != null) {
             KlipyGifPanel(Modifier.weight(1f), onSend = onKlipy, onResultsChanged = { klipyResults = it })
         } else {
-        PickerSearch(query, { query = it }, if (tab == "emoji") "Поиск категории или эмодзи" else "Поиск по названию")
+        PickerSearch(query, { query = it }, if (tab == "emoji") tr("Поиск категории или эмодзи") else tr("Поиск по названию"))
         val categories = listOf("Мои", "Недавние", "Избранное") + if (tab == "emoji") listOf("Живые эмодзи") + emojiGroups.keys.toList() else listOf("Коллекция") + bagArt.filter { it.gif == (tab == "gif") }.map { it.category }.filterNot { it == "Коллекция" }.distinct()
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             categories.forEach { c -> Surface(onClick = { filter = c }, shape = RoundedCornerShape(20.dp),
                 color = if (c == filter) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Text(c, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), fontWeight = if (c == filter) FontWeight.Bold else FontWeight.Medium, style = MaterialTheme.typography.labelMedium)
+                Text(tr(c), Modifier.padding(horizontal = 14.dp, vertical = 10.dp), fontWeight = if (c == filter) FontWeight.Bold else FontWeight.Medium, style = MaterialTheme.typography.labelMedium)
             } }
         }
         key(tab, filter) {
             if (tab == "emoji" && filter != "Мои") {
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Удерживайте элемент, чтобы добавить в избранное.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("Удерживайте элемент, чтобы добавить в избранное."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val all = (emojiGroups.values.flatten() + LiveEmojis).distinct()
                 val shown = when {
                     query.isNotBlank() -> (
-                        emojiGroups.filter { (k, v) -> k.contains(query, true) || v.any { it.contains(query) } }.values.flatten() +
-                            if ("Живые эмодзи".contains(query, true)) LiveEmojis else LiveEmojis.filter { it.contains(query) }
+                        emojiGroups.filter { (k, v) -> (k.contains(query, true) || tr(k).contains(query, true)) || v.any { it.contains(query) } }.values.flatten() +
+                            if (tr("Живые эмодзи").contains(query, true) || "Живые эмодзи".contains(query, true)) LiveEmojis else LiveEmojis.filter { it.contains(query) }
                         ).distinct()
                     filter == "Недавние" -> recent.filter { it in all }
                     filter == "Избранное" -> favorites.filter { it in all }
@@ -688,7 +690,7 @@ internal fun GardenMediaSheet(
                     filter == "Избранное" -> item.key in favorites
                     else -> false
                 } }
-                if (shown.isEmpty() && customEmoji.isEmpty()) Text("Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (shown.isEmpty() && customEmoji.isEmpty()) Text(tr("Пока пусто."), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val columns = ((LocalConfiguration.current.screenWidthDp - 28) / 47).coerceIn(5, 11)
                 shown.chunked(columns).forEach { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -727,7 +729,7 @@ internal fun GardenMediaSheet(
                 val art = builtIn + own.map { it.asArt }
                 val shown = when {
                     filter == "Мои" -> own.map { it.asArt }.filter { query.isBlank() || it.label.contains(query, true) }
-                    query.isNotBlank() -> art.filter { it.label.contains(query, true) || it.category.contains(query, true) }
+                    query.isNotBlank() -> art.filter { it.label.contains(query, true) || it.category.contains(query, true) || (it in builtIn && tr(it.label).contains(query, true)) || tr(it.category).contains(query, true) }
                     filter == "Недавние" -> recent.mapNotNull { k -> art.find { it.key == k } }
                     filter == "Избранное" -> favorites.mapNotNull { k -> art.find { it.key == k } }
                     filter == "Коллекция" -> builtIn.filterNot { it.category == "BAG классика" }
@@ -751,18 +753,18 @@ internal fun GardenMediaSheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text(if (filter == "Мои") "Ваши изображения хранятся на устройстве. Удерживайте элемент для управления."
-                            else "Удерживайте элемент, чтобы добавить в избранное.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (filter == "Мои") tr("Ваши изображения хранятся на устройстве. Удерживайте элемент для управления.")
+                            else tr("Удерживайте элемент, чтобы добавить в избранное."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (tab == "gif") item(span = { GridItemSpan(maxLineSpan) }) {
-                        PickerRow(Icons.Outlined.Gif, "Выбрать GIF на устройстве", "Анимированное изображение до 100 МБ при совместимых версиях", onGifFile)
+                        PickerRow(Icons.Outlined.Gif, tr("Выбрать GIF на устройстве"), tr("Анимированное изображение до 100 МБ при совместимых версиях"), onGifFile)
                     }
                     if (filter == "Мои") item(span = { GridItemSpan(maxLineSpan) }) {
                         val kind = CustomArtKind.fromTab(tab)
-                        TextButton({ editor = kind }) { Text("＋ Создать ${kind.title}") }
+                        TextButton({ editor = kind }) { Text(tr("＋ Создать ⟦1⟧", tr(kind.title))) }
                     }
                     if (shown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text(if (filter == "Мои") "Пока нет своих изображений." else "Пока пусто.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (filter == "Мои") tr("Пока нет своих изображений.") else tr("Пока пусто."), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     items(shown, key = { it.key }) { a ->
                         val item = own.firstOrNull { it.key == a.key }
@@ -772,11 +774,11 @@ internal fun GardenMediaSheet(
                     }
                     if (tab == "gif" && filter == "Недавние") {
                         items(recentGifs.filter { it.name.contains(query, true) }.take(12), span = { GridItemSpan(maxLineSpan) }) { att ->
-                            PickerRow(Icons.Outlined.Gif, att.name, "Недавнее вложение") { onRecent(att) }
+                            PickerRow(Icons.Outlined.Gif, att.name, tr("Недавнее вложение")) { onRecent(att) }
                         }
                     }
                     if (tab != "emoji") item(span = { GridItemSpan(maxLineSpan) }) {
-                        TextButton({ showLicenses = true }) { Text("Авторы и лицензии коллекции") }
+                        TextButton({ showLicenses = true }) { Text(tr("Авторы и лицензии коллекции")) }
                     }
                 }
             }
@@ -801,8 +803,8 @@ internal fun GardenMediaSheet(
             onDismissRequest = { managed = null },
             title = { Text(item.label) },
             text = { Column {
-                Text("Уже отправленные сообщения не изменятся при удалении из коллекции.")
-                TextButton({ favorite(item.key); managed = null }) { Text(if (item.key in favorites) "Убрать из избранного" else "В избранное") }
+                Text(tr("Уже отправленные сообщения не изменятся при удалении из коллекции."))
+                TextButton({ favorite(item.key); managed = null }) { Text(if (item.key in favorites) tr("Убрать из избранного") else tr("В избранное")) }
             } },
             confirmButton = {
                 TextButton({
@@ -813,11 +815,11 @@ internal fun GardenMediaSheet(
                             ownArt = ownArt.filterNot { it.key == item.key }
                             recent = recent.filterNot { it == item.key }; writeList(ctx, "recent", recent)
                             favorites = favorites.filterNot { it == item.key }; writeList(ctx, "fav", favorites)
-                        } else actions.toast("Не удалось удалить изображение")
+                        } else actions.toast(tr("Не удалось удалить изображение"))
                     }
-                }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+                }) { Text(tr("Удалить"), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton({ managed = null }) { Text("Отмена") } },
+            dismissButton = { TextButton({ managed = null }) { Text(tr("Отмена")) } },
         )
     }
 }
@@ -838,7 +840,7 @@ private fun MediaDraftBar(
             OutlinedTextField(
                 value = draft, onValueChange = onDraftChange, modifier = Modifier.weight(1f).heightIn(min = navHeight)
                     .testTag("bag-media-draft-input").semantics { testTagsAsResourceId = true },
-                placeholder = { Text("Сообщение") }, maxLines = 3, shape = RoundedCornerShape(28.dp),
+                placeholder = { Text(tr("Сообщение")) }, maxLines = 3, shape = RoundedCornerShape(28.dp),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                     capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences,
                 ),
@@ -846,7 +848,7 @@ private fun MediaDraftBar(
             FilledIconButton(
                 onClick = onSendDraft, enabled = draft.isNotBlank(), modifier = Modifier.size(navHeight)
                     .testTag("bag-media-draft-send").semantics { testTagsAsResourceId = true },
-            ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить") }
+            ) { Icon(Icons.AutoMirrored.Filled.Send, tr("Отправить")) }
         }
     }
 }

@@ -1,5 +1,7 @@
 package app.bag.messenger.call
 
+import app.bag.messenger.i18n.tr
+
 import org.webrtc.RTCStatsReport
 
 /**
@@ -98,10 +100,10 @@ class LinkMeter {
 fun qualityHint(q: LinkQuality, relay: Boolean): String? {
     if (q.level == 0 || q.level == 3) return null
     val why = mutableListOf<String>()
-    if (q.lossPct > 3f) why += "теряется ${"%.1f".format(java.util.Locale.US, q.lossPct)}% пакетов: сеть нестабильна (слабый Wi-Fi или мобильный сигнал)"
+    if (q.lossPct > 3f) why += tr("теряется ⟦1⟧% пакетов: сеть нестабильна (слабый Wi-Fi или мобильный сигнал)", "%.1f".format(java.util.Locale.US, q.lossPct))
     val r = q.rttMs
-    if (r != null && r > 200) why += "высокая задержка $r мс" + if (relay) ": звонок идёт через сервер, а не напрямую" else ""
+    if (r != null && r > 200) why += tr("высокая задержка ⟦1⟧ мс", r) + if (relay) tr(": звонок идёт через сервер, а не напрямую") else ""
     val j = q.jitterMs
-    if (j != null && j > 40) why += "звук приходит неравномерно (дрожание $j мс)"
+    if (j != null && j > 40) why += tr("звук приходит неравномерно (дрожание ⟦1⟧ мс)", j)
     return if (why.isEmpty()) null else why.joinToString("; ").replaceFirstChar { it.uppercase() }
 }

@@ -1,5 +1,7 @@
 package app.bag.messenger.call
 
+import app.bag.messenger.i18n.tr
+
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
@@ -228,7 +230,7 @@ class GroupCallManager(
     private var requestedFocus = CallAudioState.IDLE
     private var audioRouteRetry: Job? = null
     private var modeListener: AudioManager.OnModeChangedListener? = null
-    private val callAudioFocus = CallAudioFocus(audioManager, ::onFocusChanged) { notice("Звуковой канал временно занят другим приложением") }
+    private val callAudioFocus = CallAudioFocus(audioManager, ::onFocusChanged) { notice(tr("Звуковой канал временно занят другим приложением")) }
 
     init {
         scope.launch { repo.callSignals.collect { runCatching { onSignal(it) } } }
@@ -252,7 +254,7 @@ class GroupCallManager(
         cur.earlyIce.remove(peer)
     }
 
-    private fun checkEmpty(cur: G, note: String = "Никто не присоединился") {
+    private fun checkEmpty(cur: G, note: String = tr("Никто не присоединился")) {
         if (g === cur && cur.phase == GPhase.ACTIVE && cur.pending.isEmpty() && legs.isEmpty()) leave(note)
         else publish()
     }
@@ -268,7 +270,7 @@ class GroupCallManager(
             cur.earlyIce.remove(peer)
             cur.members.remove(peer)
             repo.sendCall(JSONObject().put("type", "call-end").put("to", peer).put("gid", cur.gid))
-            notice("Нет ответа: " + repo.nameOf(peer))
+            notice(tr("Нет ответа: ") + repo.nameOf(peer))
             checkEmpty(cur)
         }
     }
@@ -295,19 +297,19 @@ class GroupCallManager(
     fun titleFor(members: Collection<String>): String {
         val set = members.toSet() + me()
         val chat = repo.state.value.chats.firstOrNull { it.isGroup && it.members.toSet() == set }
-        return chat?.title?.takeIf { it.isNotBlank() } ?: "Групповой звонок"
+        return chat?.title?.takeIf { it.isNotBlank() } ?: tr("Групповой звонок")
     }
 
     fun start(ids: List<String>, video: Boolean) {
-        if (g != null || calls.session.value != null) { notice("Уже идёт звонок"); return }
-        if (!repo.state.value.settings.webrtcCalls) { notice("Звонки по WebRTC отключены в настройках"); return }
+        if (g != null || calls.session.value != null) { notice(tr("Уже идёт звонок")); return }
+        if (!repo.state.value.settings.webrtcCalls) { notice(tr("Звонки по WebRTC отключены в настройках")); return }
         val list = ids.map { it.trim() }.filter { memberId.matches(it) && it != me() }.distinct().take(GROUP_MAX - 1)
-        if (list.isEmpty()) { notice("Выберите участников"); return }
+        if (list.isEmpty()) { notice(tr("Выберите участников")); return }
         val cur = G(newGid(), false, me(), video, GPhase.ACTIVE, LinkedHashSet(list), LinkedHashSet(list))
         g = cur
         val cam = video && repo.state.value.settings.vidStartCam && cameraAllowed()
         if (!micAllowed() || CallService.start(app, cam).isFailure || !openLocalMedia(cam)) {
-            teardown(); notice("Не удалось запустить звонок: проверьте доступ к микрофону"); return
+            teardown(); notice(tr("Не удалось запустить звонок: проверьте доступ к микрофону")); return
         }
         prepareAudio()
         publish()
@@ -318,7 +320,7 @@ class GroupCallManager(
                 sent++; armInvite(cur, id)
             } else cur.pending.remove(id)
         }
-        if (sent == 0) { teardown(); notice("Нет соединения с сервером"); return }
+        if (sent == 0) { teardown(); notice(tr("Нет соединения с сервером")); return }
         publish()
     }
 
@@ -344,7 +346,7 @@ class GroupCallManager(
         stopRingtone(); Notifier.cancelIncomingCall(app); ringJob?.cancel()
         val cam = cur.video && withCam && repo.state.value.settings.vidStartCam && cameraAllowed()
         if (!micAllowed() || CallService.start(app, cam).isFailure || !openLocalMedia(cam)) {
-            notice("Не удалось запустить звонок: проверьте доступ к микрофону"); decline(); return
+            notice(tr("Не удалось запустить звонок: проверьте доступ к микрофону")); decline(); return
         }
         cur.phase = GPhase.ACTIVE
         repo.sendCall(JSONObject().put("type", "call-taken").put("to", me()).put("gid", cur.gid).put("peer", cur.from))
@@ -352,7 +354,7 @@ class GroupCallManager(
             if (repo.sendCall(JSONObject().put("type", "call-sdp").put("to", id).put("gid", cur.gid).put("g", "join"))) armInvite(cur, id, CONNECT_MS)
         }
         prepareAudio()
-        checkEmpty(cur, "Никого нет в звонке")
+        checkEmpty(cur, tr("Никого нет в звонке"))
     }
 
     fun decline() {
@@ -390,8 +392,8 @@ class GroupCallManager(
             stopCamera()
             CallService.start(app, false, share = screenTrack != null)
         } else if (!cameraAllowed() || CallService.start(app, true, share = screenTrack != null).isFailure) {
-            notice("Нет доступа к камере")
-        } else runCatching { startCamera() }.onFailure { stopCamera(); notice("Камера недоступна") }
+            notice(tr("Нет доступа к камере"))
+        } else runCatching { startCamera() }.onFailure { stopCamera(); notice(tr("Камера недоступна")) }
         publish()
     }
 
@@ -440,13 +442,13 @@ class GroupCallManager(
 
     fun onForegroundServiceFailed() {
         val cur = g ?: return
-        if (cur.phase == GPhase.ACTIVE) leave("Не удалось запустить службу звонка: проверьте разрешения")
+        if (cur.phase == GPhase.ACTIVE) leave(tr("Не удалось запустить службу звонка: проверьте разрешения"))
     }
 
     fun onShareServiceFailed() {
         if (pendingShare == null) return
         pendingShare = null
-        notice("Не удалось запустить службу показа экрана")
+        notice(tr("Не удалось запустить службу показа экрана"))
         if (g != null) CallService.start(app, videoTrack != null)
     }
 
@@ -458,7 +460,7 @@ class GroupCallManager(
         val cfg = repo.state.value.settings
         runCatching {
             val mpm = app.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            val proj = mpm.getMediaProjection(code, data) ?: error("нет MediaProjection")
+            val proj = mpm.getMediaProjection(code, data) ?: error(tr("нет MediaProjection"))
             proj.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() { scope.launch { stopScreenShare() } }
             }, Handler(Looper.getMainLooper()))
@@ -476,7 +478,7 @@ class GroupCallManager(
             publish()
         }.onFailure {
             stopScreenShare()
-            notice("Не удалось показать экран")
+            notice(tr("Не удалось показать экран"))
         }
     }
 
@@ -530,7 +532,7 @@ class GroupCallManager(
             if (epoch != captureEpoch || g == null || capturer == null) return@launch
             stopCamera()
             CallService.start(app, false, share = screenTrack != null)
-            publish(); notice("Камера недоступна")
+            publish(); notice(tr("Камера недоступна"))
         } }
         override fun onCameraError(e: String?) { failed() }
         override fun onCameraDisconnected() { failed() }
@@ -556,7 +558,7 @@ class GroupCallManager(
     private fun startCamera() {
         if (videoTrack != null || !cameraAllowed()) return
         val f = calls.sharedFactory()
-        val cap = createCapturer(++captureEpoch) ?: run { notice("Камера недоступна"); return }
+        val cap = createCapturer(++captureEpoch) ?: run { notice(tr("Камера недоступна")); return }
         capturer = cap
         surfaceHelper = SurfaceTextureHelper.create("bag-gcapture", calls.eglBase.eglBaseContext)
         val src = f.createVideoSource(cap.isScreencast)
@@ -592,7 +594,7 @@ class GroupCallManager(
         cameraRestart = scope.launch {
             delay(250)
             if (g != null && epoch == captureEpoch && videoTrack != null && capturer === cap && cameraAllowed()) {
-                runCatching { cap.startCapture(640, 360, 24) }.onFailure { stopCamera(); publish(); notice("Камера недоступна") }
+                runCatching { cap.startCapture(640, 360, 24) }.onFailure { stopCamera(); publish(); notice(tr("Камера недоступна")) }
             }
         }
     }
@@ -693,7 +695,7 @@ class GroupCallManager(
         cancelInvite(cur, peer)
         leg.timer = scope.launch {
             delay(CONNECT_MS + 15_000)
-            if (legs[peer]?.id == id && legs[peer]?.state != LegState.CONNECTED) { notice("Не удалось соединиться с ${repo.nameOf(peer)}"); dropLeg(peer) }
+            if (legs[peer]?.id == id && legs[peer]?.state != LegState.CONNECTED) { notice(tr("Не удалось соединиться с ⟦1⟧", repo.nameOf(peer))); dropLeg(peer) }
         }
         startStats()
         return leg
@@ -742,7 +744,7 @@ class GroupCallManager(
             leg.localSdpSent = true
             leg.outgoingIce.forEach { sendIce(gid, leg.peer, it) }
             leg.outgoingIce.clear()
-        } else notice("Нет соединения для согласования звонка")
+        } else notice(tr("Нет соединения для согласования звонка"))
     }
 
     private suspend fun onDescription(from: String, m: JSONObject) {
@@ -814,12 +816,12 @@ class GroupCallManager(
                 leg.weakJob?.cancel()
                 leg.weakJob = scope.launch {
                     delay(15_000)
-                    if (legs[peer]?.id == id && legs[peer]?.state == LegState.WEAK) { notice("Связь с ${repo.nameOf(peer)} потеряна"); dropLeg(peer) }
+                    if (legs[peer]?.id == id && legs[peer]?.state == LegState.WEAK) { notice(tr("Связь с ⟦1⟧ потеряна", repo.nameOf(peer))); dropLeg(peer) }
                 }
             }
             PeerConnection.IceConnectionState.FAILED -> {
                 if (!leg.restarted) { leg.restarted = true; negotiate(leg, iceRestart = true) }
-                else { notice("Связь с ${repo.nameOf(peer)} потеряна"); dropLeg(peer) }
+                else { notice(tr("Связь с ⟦1⟧ потеряна", repo.nameOf(peer))); dropLeg(peer) }
             }
             else -> {}
         }
@@ -833,7 +835,7 @@ class GroupCallManager(
         if (quiet) return
         publish()
         val cur = g ?: return
-        checkEmpty(cur, if (cur.startedAt != null) "Все участники вышли" else "Никто не присоединился")
+        checkEmpty(cur, if (cur.startedAt != null) tr("Все участники вышли") else tr("Никто не присоединился"))
     }
 
     /** Раз в 2 секунды смотрим, идут ли кадры от собеседника: если нет (камеру выключили), показываем аватар, а не застывший кадр. */
@@ -884,7 +886,7 @@ class GroupCallManager(
             if (target in cur.pending) {
                 cancelInvite(cur, target)
                 cur.members.remove(target)
-                notice(repo.nameOf(target) + " недоступен")
+                notice(repo.nameOf(target) + tr(" недоступен"))
                 checkEmpty(cur)
             }
             return
@@ -896,7 +898,7 @@ class GroupCallManager(
                 if (from !in cur.pending) return
                 cancelInvite(cur, from)
                 cur.members.remove(from)
-                notice(repo.nameOf(from) + if (m.optString("reason") == "busy") " занят" else " отклонил(а) звонок")
+                notice(repo.nameOf(from) + if (m.optString("reason") == "busy") tr(" занят") else tr(" отклонил(а) звонок"))
                 checkEmpty(cur)
             }
             "call-end" -> {
@@ -908,7 +910,7 @@ class GroupCallManager(
                 cancelInvite(cur, from)
                 // Reject subsequent stale join/SDP from a departed participant until invited again.
                 cur.members.remove(from)
-                if (legs.containsKey(from)) { notice(repo.nameOf(from) + " вышел(а) из звонка"); dropLeg(from) }
+                if (legs.containsKey(from)) { notice(repo.nameOf(from) + tr(" вышел(а) из звонка")); dropLeg(from) }
                 else checkEmpty(cur)
             }
             "ice" -> {
