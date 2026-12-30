@@ -1,0 +1,25 @@
+name: Dispatch verified BAG 0.9.26
+on:
+  push:
+    branches: [ops/android-0926-a781f940b2]
+    paths: [.github/workflows/dispatch-verified-0926.yml]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  request:
+    if: github.run_attempt == 1 && github.repository == 'borizzzru-dot/BAG'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify approved main and invoke existing Android pipeline once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "a781f940b22e18f52b4b43a82d8525f9b3750369"
+          test "$(gh api "repos/$repo/actions/runs/52844855352" --jq '.head_sha + ":" + .conclusion')" = "221d04e23fd1488a628afa119b7e4fafbfc77ecf:success"
+          test "$(gh api "repos/$repo/actions/workflows/release.yml/runs?head_sha=a781f940b22e18f52b4b43a82d8525f9b3750369" --jq '.total_count')" = 0
+          test "$(gh api "repos/$repo/git/matching-refs/tags/v0.9.26" --jq 'length')" = 0
+          gh workflow run release.yml --repo "$repo" --ref main -f tag=v0.9.26 -f notes='Исправлена преждевременная красная индикация при временном отказе сервера. Текст и вложения остаются в очереди, повторная отправка использует тот же идентификатор. При временном сбое загрузка больших файлов продолжается с подтверждённой части. Долгое нажатие на ожидающее сообщение позволяет повторить отправку вручную.'
