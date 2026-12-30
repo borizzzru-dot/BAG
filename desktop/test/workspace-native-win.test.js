@@ -41,7 +41,7 @@ test('Windows Workspace: four native call surfaces, race-free pin, synthetic vid
   await app.ev(`__nativeWorkspace.windows['bag-cam-local'].close()`);await app.until(`native.callWindowsState().then(ws=>ws.length===3&&!ws.some(w=>w.name==='bag-cam-local'))`);
   // Native automatic window while the actual parent BrowserWindow is minimized.
   await app.ev('native.minimizeCallWindow()');await app.until(`native.callWindowState().then(s=>s.hidden)`,15000);
-  assert.equal(await app.ev(`__nativeWorkspace.open('bag-cam-auto')`),true);
+  const autoReady=await app.ev(`(async()=>{if(!__nativeWorkspace.open('bag-cam-auto'))return {ready:false};return native.callWindowReady('bag-cam-auto',true)})()`);assert.equal(autoReady.ready,true);assert.equal(autoReady.top,true);
   await app.until(`(async()=>{const s=await native.callPipState();return s.open&&s.visible&&s.top&&__nativeWorkspace.windows['bag-cam-auto'].document.querySelector('video')?.videoWidth>0})()`,15000);
   const pip=await app.ev('native.callPipState()');assert.equal(pip.open,true);assert.equal(pip.top,true);
   await app.ev('native.show()');await app.until(`native.callPipState().then(s=>!s.open)`);await app.until(`native.callWindowState().then(s=>!s.hidden)`);
