@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {chooseAudioRoute,playOnSink} from '../src/core/audio-route.js';
 import { CallScope } from '../src/core/call-policy.js';
 import { GroupCall } from '../src/core/group.js';
-import { CallManager, defaultMediaPrefs, validScreenMid } from '../src/core/call.js';
+import { CallManager, defaultMediaPrefs, validScreenMid, videoDegradationPreference } from '../src/core/call.js';
 import { ownAudioExcluded, SHARE_AUDIO_CONSTRAINTS, shareVolume } from '../src/core/shareaudio.js';
 import {distinctOutputRoutes,sameOutputRoute,openEndpointOutput} from '../src/core/endpoint-route.js';
 
@@ -138,6 +138,17 @@ test('Win10 route invalid after capture authorization: ordinary loopback is stop
   cm.prepareShareAudioRoute=async()=>({valid:async()=>++count<=2,close:()=>{closed++;}});
   assert.equal(await cm.startShare({id:'screen:0',audio:true,route:'headphones'}),true);
   assert.equal(sys.stopped,true);assert.equal(closed,1);assert.equal(added.length,0);assert.equal(cm.s.shareAudio,false);
+});
+
+test('encrypted camera keeps selected resolution while still permitting bitrate/framerate control; unencrypted call retains preference',()=>{
+  for(const pref of ['balanced','maintain-resolution','maintain-framerate',undefined]){
+    assert.equal(videoDegradationPreference(false,true,pref),'maintain-resolution');
+    assert.equal(videoDegradationPreference(true,false,pref),'maintain-resolution');
+    assert.equal(videoDegradationPreference(true,true,pref),'maintain-resolution');
+  }
+  assert.equal(videoDegradationPreference(false,false,'maintain-framerate'),'maintain-framerate');
+  assert.equal(videoDegradationPreference(false,false,'balanced'),'balanced');
+  assert.equal(videoDegradationPreference(false,false,undefined),'balanced');
 });
 
 test('dual video: explicit screen MID is a video SDP section, never arbitrary or audio MID',()=>{

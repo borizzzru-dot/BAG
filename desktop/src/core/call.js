@@ -16,6 +16,16 @@ export function validScreenMid(sdp,mid){
   if(typeof sdp!=='string'||typeof mid!=='string'||!/^[a-zA-Z0-9_\-]{1,32}$/.test(mid))return false;
   return sdp.split(/\r?\nm=/).some((part,i)=>{const section=i?'m='+part:part,lines=section.split(/\r?\n/);return section.startsWith('m=video ')&&lines[0].split(/ +/)[1]!=='0'&&lines.includes('a=mid:'+mid)&&!lines.includes('a=recvonly')&&!lines.includes('a=inactive');});
 }
+// VP8 + encrypted insertable streams can get stuck requesting keyframes during
+// automatic resolution switches when multiple video senders share one session.
+// Keep the selected camera resolution stable in an encrypted session; congestion
+// control still adjusts bitrate and framerate. Unencrypted peers retain the
+// user's selected degradation strategy. No encrypted frame format changes.
+export function videoDegradationPreference(share, encrypted, preference){
+  return share||encrypted?'maintain-resolution':
+    ['balanced','maintain-resolution','maintain-framerate'].includes(preference)?preference:'balanced';
+}
+
 export const defaultMediaPrefs = () => ({ mic: '', cam: '', spk: '', aec: true, ns: true, agc: true, shareRes: '1080', shareFps: 30, shareAudio: true, rnnoise: false, camRes: '720', camFps: 30, mirror: true, ptt: false, vol: 100, camBps: 4000000, adaptiveVideo: true, degr: 'balanced', camWide: true, volSys: 100, vfx: {}, vidv: 2, shareAudioBps: 192000, shareSendVolume: 100, ringVol: 100, autoAnswer: false, front: true, autoRec: false, callChat: 'side', xenc: 'auto', view: { remote: 'show', local: 'show' }, pipSize: 'M', pipCorner: 'br', fit: 'contain', strangers: true, recSelf: true, ringName: '' });
 
 export class CallManager extends Emitter {
@@ -278,7 +288,7 @@ export class CallManager extends Emitter {
       if (this.cam) { this.#rememberCameraSender(pc.addTrack(this.cam, this.localStream())); this.localStream().addTrack(this.cam); }
       else if (video) this.cameraTx=pc.addTransceiver('video', { direction: 'recvonly' });
       this.#xHook();
-      this.#tune();
+      await this.#tune();if(!current()||this.pc!==pc)return;
       const offer = await pc.createOffer(); if(!current()||this.pc!==pc)return;await pc.setLocalDescription(offer);if(!current()||this.pc!==pc)return;
       this.emit('local', this.localStream());
       const ok = await this.#sendSignal({ type: 'call-offer', to: peer, sdp: offer.sdp, video: !!this.s?.video, ...(this.xkRaw ? { xk: toB64(this.xkRaw) } : {}) });
@@ -314,7 +324,7 @@ export class CallManager extends Emitter {
       if (this.cam && !this.localStream().getVideoTracks().includes(this.cam)) this.localStream().addTrack(this.cam);
       await this.#drainPendingIce(pc);
       this.#xHook();
-      this.#tune();
+      await this.#tune();if(!current()||this.pc!==pc)return;
       const ans = await pc.createAnswer();if(!current()||this.pc!==pc)return;await pc.setLocalDescription(ans);if(!current()||this.pc!==pc)return;
       this.emit('local', this.localStream());
       await this.#sendSignal({ type: 'call-answer', to: s.peer, sdp: ans.sdp, ...(this.xst ? { xa: 1 } : {}) });
@@ -578,14 +588,13 @@ export class CallManager extends Emitter {
       if(this.pc!==pc || !this.s) return;
       const network=browserNetworkBudget(this.env.connection || globalThis.navigator?.connection);
       const target=videoBudget(top,p.adaptiveVideo,network.constrained,availableOutgoing(stats));
-      const degradation=sharing?'maintain-resolution':(['balanced','maintain-resolution','maintain-framerate'].includes(p.degr)?p.degr:'balanced');
       for(const sender of pc.getSenders()) {
         if(this.pc!==pc) break;
         if(sender.track?.kind==='audio' && sender !== this.sysSender) await tuneRtpSender(sender,{audio:true});
         else if(sender.track?.kind==='video'){
           const isShare=sharing&&(session.dualVideo?sender===this.shareTx?.sender:sender.track===this.screen?.getVideoTracks()[0]);
           const maxBitrate=both?(p.adaptiveVideo===false?(isShare?shareTop:camTop):Math.min(isShare?shareTop:camTop,Math.max(40000,Math.floor(target*(isShare?0.78:0.22))))):target;
-          await tuneRtpSender(sender,{maxBitrate,degradationPreference:isShare?'maintain-resolution':(['balanced','maintain-resolution','maintain-framerate'].includes(p.degr)?p.degr:'balanced')});
+          await tuneRtpSender(sender,{maxBitrate,degradationPreference:videoDegradationPreference(isShare,!!this.xst,p.degr)});
         }
       }
     } catch {} finally { if(this.tuning===pc) this.tuning=null; }

@@ -44,7 +44,9 @@ test('Windows social UI: real Electron profile/avatars, contacts and Android-sha
     await a.ev(`document.querySelector('.pane input.inp').value='Windows Updated'`);
     await clickText(a,'.pane button','Сохранить профиль');
     await a.until(`__bag.client.state.profile.bio==='Локальное описание' && __bag.client.state.profile.name==='Windows Updated' && __bag.client.conn==='online'`,15000);
-    send({type:'lookup',id:'social_desktop'});for(let i=0;i<40&&!events.some(m=>m.type==='lookup-result'&&m.name==='Windows Updated');i++)await sleep(100);assert.ok(events.some(m=>m.type==='lookup-result'&&m.name==='Windows Updated'));
+    // Local save can precede the server's reconnect/profile update. Repeat the read-only lookup so the assertion tests eventual propagation, not one early response.
+    for(let i=0;i<50&&!events.some(m=>m.type==='lookup-result'&&m.name==='Windows Updated');i++){send({type:'lookup',id:'social_desktop'});await sleep(200);}
+    assert.ok(events.some(m=>m.type==='lookup-result'&&m.name==='Windows Updated'),'profile name must propagate to server within 10s');
     assert.equal(await a.ev(`!![...document.querySelectorAll('.pane button')].find(x=>x.textContent==='Копировать BAG ID')`),true);
     await a.ev(`document.querySelector('.dlg-h button[title="Закрыть"]').click()`);
     // Stories from the actual subscribed Android-shaped peer; sequential rendering via real DOM/JPEG.
