@@ -315,19 +315,42 @@ def scroll_find(label, forward=True, *, gutter=False, max_swipes=5):
 def texture_scroll_find(label):
     return scroll_find(label, gutter=True, max_swipes=12)
 
+def settled_attachment_handle(label, screen_h, expanded=False):
+    # The anchor label changes immediately, before the 225ms size animation
+    # finishes. Swipe at the real handle once its actual position is stable.
+    # Do not retry gestures or substitute a click: this verifies the drag.
+    prev = None
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            current = tuple(map(int, re.findall(r"\d+",find(label, timeout=3).attrib["bounds"])))
+        except AssertionError:
+            prev = None
+            continue
+        cy = (current[1]+current[3])//2
+        in_anchor = cy < screen_h*.16 if expanded else .35*screen_h <= cy <= .52*screen_h
+        if in_anchor and prev is not None and all(abs(a-b)<=3 for a,b in zip(prev,current)):
+            density=int(re.findall(r"\d+", shell("wm", "density"))[-1])/160.0
+            assert current[3]-current[1] >= 48*density-2, f"Attachment handle touch target too short: {current}"
+            return current
+        prev = current if in_anchor else None
+        time.sleep(.25)
+    raise AssertionError(f"Attachment handle {label} did not settle at its expected anchor: {prev}")
+
 def assert_sheet_positions():
     _,w,h,_=raw_frame()
-    h0=bounds("Развернуть панель до 100%")
+    h0=settled_attachment_handle("Развернуть панель до 100%",h)
     cy=(h0[1]+h0[3])//2
-    assert .35*h<=cy<=.52*h, f"Expected initial 60% panel: {h0}, screen {h}"
     x=(h0[0]+h0[2])//2
+    print(f"Attachment expand gesture start: {h0}",flush=True)
     shell("input","swipe",str(x),str(cy),str(x),str(max(10,h//15)),"400")
-    h1=bounds("Свернуть панель до 60%")
+    h1=settled_attachment_handle("Свернуть панель до 60%",h,expanded=True)
     cy1=(h1[1]+h1[3])//2
-    assert cy1 < h*.16, f"Expected expanded panel: {h1}"
+    x1=(h1[0]+h1[2])//2
     capture("attachments-full")
-    shell("input","swipe",str(x),str(cy1),str(x),str(h//2),"400")
-    h2=bounds("Развернуть панель до 100%")
+    print(f"Attachment collapse gesture start: {h1}",flush=True)
+    shell("input","swipe",str(x1),str(cy1),str(x1),str(h//2),"400")
+    h2=settled_attachment_handle("Развернуть панель до 100%",h)
     assert abs(h2[1]-h0[1])<h*.04, f"Sheet returned to wrong anchor: {h0},{h2}"
     capture("attachments-60")
 
@@ -756,10 +779,11 @@ def main():
         if phase == "social":
             # Real baseline from the shared navigation in the current Garden theme.
             back()
-            social_main=bounds_for_tag("bag-main-top-bar")
+            social_top=bounds_for_tag("bag-main-top-bar")
+            social_main=bounds_for_tag("bag-main-bottom-bar")
             tap("Smoke Peer")
             find("Smoke outgoing")
-            assert_chat_panel_geometry(social_main)
+            assert_chat_panel_geometry(social_top)
             for action in ("android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"):
                 for mime in ("image/jpeg", "video/mp4"):
                     eligible = shell("cmd", "package", "query-activities", "--brief", "-a", action, "-t", mime)
