@@ -33,6 +33,10 @@ async function selfChat(a){
 }
 async function shot(a,name){
   if(!process.env.BAG_TEST_SCREENSHOT_DIR)return;
+  // The Classic dialog still uses its original fade/pop animation. Do not
+  // capture a translucent first frame; wait for finite transitions to paint.
+  await sleep(320);
+  await a.ev("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
   mkdirSync(process.env.BAG_TEST_SCREENSHOT_DIR,{recursive:true});
   const r=await a.cdp('Page.captureScreenshot',{format:'png'});
   assert.ok(r.result?.data);
@@ -46,11 +50,13 @@ test('real Electron: new workspace, old classic, actual settings migration/reloa
   await a.ev(`(()=>{const i=document.querySelectorAll('.onb input');i[0].value='ws://127.0.0.1:${PORT}';i[1].value='Стиль BAG';i[2].value='layout_user';document.querySelector('.onb .btn.primary').click()})()`);
   await a.until("document.querySelector('.conn')?.textContent==='в сети'",20000);
   await selfChat(a);
+  assert.equal(await a.ev("(()=>{const n=document.querySelector('.side-h .me b');return n.clientWidth>0&&n.scrollWidth<=n.clientWidth+1})()"),true,'short Cyrillic profile label fits in Workspace');
   // Keep a real message across style changes; no second client or mutation of history.
   await a.ev("(()=>{const t=document.querySelector('.composer textarea');t.value='Проверяем оформление BAG';t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))})()");
   await a.until("[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent==='Проверяем оформление BAG')");
   await a.ev("window.__styleClient=__bag.client;window.__styleChat=document.querySelector('.chat');window.__styleComposer=document.querySelector('.composer textarea')");
   await openSettings(a);
+  assert.equal(await a.ev("(()=>{const ov=getComputedStyle(document.querySelector('.ov')),d=getComputedStyle(document.querySelector('.dlg'));return ov.opacity==='1'&&ov.animationName==='none'&&d.opacity==='1'&&d.animationName==='none'&&d.backgroundColor.startsWith('rgb(')})()"),true,'Workspace dialog is opaque/readable immediately');
   assert.equal(await a.ev("document.querySelector('.bag-layout-select option[value=classic]').textContent"),'Классический BAG');
   // Palette, accent, glass preference and call settings are independent of layout.
   await a.ev("document.querySelector('.tcard[title=\"Тёмная\"]').click()");

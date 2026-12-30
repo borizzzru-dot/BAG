@@ -57,20 +57,40 @@ async function setupDisplay(a,rgb,hz){
   }};
   F.audioSnapshot=()=>{const remote=new Set(calls.remote.getAudioTracks().map(t=>t.id));const out=[...document.querySelectorAll('audio')].flatMap(el=>(el.srcObject?.getAudioTracks()||[]).filter(t=>remote.has(t.id)).map(t=>({id:t.id,role:calls.remoteAudioRole(t),muted:el.muted,paused:el.paused})));return {out,unique:new Set(out.map(x=>x.id)).size===out.length};};
   F.media=()=>({samePc:calls.pc===F.pc,sameClient:__bag.client===F.client,camera:calls.cameraTx?.sender.track===F.camera,mic:calls.mic===F.mic,localShare:!!calls.s?.sharing,peerShare:!!calls.s?.peerSharing,shareAudio:!!calls.s?.shareAudio,encrypted:!!calls.s?.enc,peerCam:!!calls.s?.peerCamOn,remote:calls.remote.getTracks().map(t=>({id:t.id,kind:t.kind,role:t.kind==='video'?calls.remoteVideoRole(t):calls.remoteAudioRole(t),muted:t.muted,live:t.readyState==='live'})),audio:F.audioSnapshot()});
-  F.measure=async()=>{let frames={};for(const r of calls.pc.getReceivers()){if(r.track.kind!=='video'||r.track.readyState!=='live')continue;const s=await r.getStats();let n=0;s.forEach(v=>{if(v.type==='inbound-rtp')n+=(v.framesDecoded||0)});frames[calls.remoteVideoRole(r.track)]=n;}return frames;};
+  F.measure=async()=>{
+   const frames={};
+   // Use the exact current inbound role tracks, not every transceiver. Offer
+   // glare can leave a live-but-unused receiver whose zero counter otherwise
+   // overwrites the active role's counter.
+   for(const role of ['camera','screen']){
+    const t=calls.remoteVideoStream(role)?.getVideoTracks()[0],r=calls.pc.getReceivers().find(x=>x.track===t);
+    let decoded=0,bytes=0; if(r){const report=await r.getStats();report.forEach(v=>{if(v.type==='inbound-rtp'){decoded+=v.framesDecoded||0;bytes+=v.bytesReceived||0;}});}
+    frames[role]=decoded;frames[role+'Bytes']=bytes;
+   }
+   return frames;
+  };
   F.startProbe=()=>{const video=calls.remoteVideoStream('screen')?.getVideoTracks()[0],camera=calls.remoteVideoStream('camera')?.getVideoTracks()[0],audio=calls.remote.getAudioTracks().find(t=>calls.remoteAudioRole(t)==='sys'&&!t.muted);if(!video||!camera||!audio)throw Error('Missing actual inbound camera/screen/desktop-audio tracks');
-   const v=document.createElement('video');v.muted=true;v.playsInline=true;v.srcObject=new MediaStream([video]);v.play().catch(()=>{});const camProbe=document.createElement('video');camProbe.muted=true;camProbe.playsInline=true;camProbe.srcObject=new MediaStream([camera]);camProbe.play().catch(()=>{});
+   // Chromium is allowed to suspend decoders for detached/hidden videos. The
+   // only captured source here is the synthetic canvas, never the monitor.
+   // A tiny disposable private test layer enables genuine decoded video.
+   // Remove it before measuring the production UI's fail-closed privacy.
+   const box=document.createElement('div');box.dataset.qaSyntheticVideo='1';
+   box.style.cssText='position:fixed;left:0;bottom:0;z-index:2147483647;display:flex;width:320px;height:90px;pointer-events:none;background:black';
+   const shown=track=>{const el=document.createElement('video');el.muted=true;el.defaultMuted=true;el.playsInline=true;el.autoplay=true;el.style.cssText='width:160px;height:90px;object-fit:contain';el.srcObject=new MediaStream([track]);box.append(el);return el;};
+   const v=shown(video),camProbe=shown(camera);document.body.append(box);v.play().catch(()=>{});camProbe.play().catch(()=>{});
    const ac=new AudioContext(),an=ac.createAnalyser();an.fftSize=4096;ac.createMediaStreamSource(new MediaStream([audio])).connect(an);ac.resume();
-   const cv=document.createElement('canvas');cv.width=cv.height=8;const g=cv.getContext('2d',{willReadFrequently:true});F.probe={v,camProbe,ac,an,cv,g};F.probes.push(F.probe);};
-  F.readProbe=()=>{const {v,ac,an,g}=F.probe;let rgb=null;if(v.videoWidth){g.drawImage(v,0,0,8,8);rgb=[...g.getImageData(4,4,1,1).data.slice(0,3)]}const x=new Float32Array(an.frequencyBinCount);an.getFloatFrequencyData(x);let peak=1;for(let i=2;i<x.length;i++)if(x[i]>x[peak])peak=i;const td=new Float32Array(an.fftSize);an.getFloatTimeDomainData(td);return {rgb,hz:peak*ac.sampleRate/an.fftSize,db:x[peak],rms:Math.sqrt(td.reduce((n,z)=>n+z*z,0)/td.length)};};
-  F.cleanup=()=>{for(const p of F.probes){p.v.srcObject=null;p.camProbe.srcObject=null;p.ac.close().catch(()=>{})}for(const s of F.sources){clearInterval(s.timer);s.st.getTracks().forEach(t=>t.stop());try{s.osc?.stop();}catch{}s.ac?.close().catch(()=>{});}env.native=oldNative;env.mediaDevices=oldMedia;};
+   const cv=document.createElement('canvas');cv.width=cv.height=8;const g=cv.getContext('2d',{willReadFrequently:true});F.probe={v,camProbe,box,ac,an,cv,g};F.probes.push(F.probe);};
+  F.readProbe=()=>{const {v,ac,an,g}=F.probe;let rgb=null;if(v.videoWidth&&v.readyState>=2&&v.srcObject){g.drawImage(v,0,0,8,8);rgb=[...g.getImageData(4,4,1,1).data.slice(0,3)]}const x=new Float32Array(an.frequencyBinCount);an.getFloatFrequencyData(x);let peak=1;for(let i=2;i<x.length;i++)if(x[i]>x[peak])peak=i;const td=new Float32Array(an.fftSize);an.getFloatTimeDomainData(td);return {rgb,audioState:ac.state,cameraWidth:F.probe.camProbe.videoWidth,screenWidth:v.videoWidth,cameraFrames:F.probe.camProbe.getVideoPlaybackQuality().totalVideoFrames,screenFrames:v.getVideoPlaybackQuality().totalVideoFrames,hz:peak*ac.sampleRate/an.fftSize,db:x[peak],rms:Math.sqrt(td.reduce((n,z)=>n+z*z,0)/td.length)};};
+  F.detachProbeVideo=()=>{for(const p of F.probes){p.v.pause();p.camProbe.pause();p.v.srcObject=null;p.camProbe.srcObject=null;p.box.remove();}};
+  F.diag=async()=>({measure:await F.measure(),probe:F.probe?F.readProbe():null,tracks:calls.pc.getTransceivers().map(t=>({mid:t.mid,direction:t.direction,current:t.currentDirection,receiver:{id:t.receiver?.track?.id,kind:t.receiver?.track?.kind,muted:t.receiver?.track?.muted,live:t.receiver?.track?.readyState,role:t.receiver?.track?.kind==='video'?calls.remoteVideoRole(t.receiver.track):calls.remoteAudioRole(t.receiver.track)},sender:{kind:t.sender?.track?.kind,id:t.sender?.track?.id,live:t.sender?.track?.readyState}})),xStats:calls.xStats()});
+  F.cleanup=()=>{F.detachProbeVideo();for(const p of F.probes){p.ac.close().catch(()=>{})}for(const s of F.sources){clearInterval(s.timer);s.st.getTracks().forEach(t=>t.stop());try{s.osc?.stop();}catch{}s.ac?.close().catch(()=>{});}env.native=oldNative;env.mediaDevices=oldMedia;};
  })()`);
 }
 async function requireMedia(a,expectedScreen,expectedHz){
  const pred=`(()=>{const m=__dualFixture.media();return m.samePc&&m.sameClient&&m.camera&&m.mic&&m.localShare&&m.peerShare&&m.shareAudio&&m.encrypted&&m.remote.filter(t=>t.live&&!t.muted&&t.kind==='video').map(t=>t.role).sort().join('|')==='camera|screen'&&m.remote.filter(t=>t.live&&!t.muted&&t.kind==='audio').map(t=>t.role).sort().join('|')==='sys|voice'})()`;
  await a.until(pred,40000);
  await a.ev('__dualFixture.startProbe()');
- await a.until(`(async()=>{const s=await __dualFixture.measure();return s.camera>0&&s.screen>0})()`,30000);
+ await a.until(`(async()=>{const s=await __dualFixture.measure();const p=__dualFixture.readProbe();return s.camera>0&&s.screen>0&&p.cameraWidth>0&&p.screenWidth>0})()`,30000);
  const before=await a.ev('__dualFixture.measure()');
  await a.until(`(async()=>{const n=await __dualFixture.measure();return n.camera>${before.camera}&&n.screen>${before.screen}})()`,25000);
  await a.until(`(()=>{const p=__dualFixture.readProbe();return p.rgb&&p.rgb.every((v,i)=>Math.abs(v-${Q(expectedScreen)}[i])<55)&&Math.abs(p.hz-${expectedHz})<30&&p.db>-55&&p.rms>.03})()`,25000);
@@ -79,6 +99,7 @@ async function requireMedia(a,expectedScreen,expectedHz){
  assert.equal(evidence.media.audio.out.length,2,'Exactly voice + computer audio');
  assert.deepEqual(evidence.media.audio.out.map(x=>x.role).sort(),['sys','voice']);
  console.log('Simultaneous-share evidence',JSON.stringify({frames:evidence.frames,probe:evidence.probe,roles:evidence.media.remote.map(t=>t.role),audio:evidence.media.audio}));
+ await a.ev('__dualFixture.detachProbeVideo()');
 }
 async function roleFocus(a,role){await click(a,`.workspace-feed[data-feed-role="${role}"] [data-feed-focus]`);}
 async function assertChildrenVideoOnly(a,names){
@@ -165,6 +186,6 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   assert.equal(await b.ev(`(async()=>{const s=await import('app://bag/ui/store.js');return s.saveState(native,__bag.client.state)})()`),true);
   await b.cdp('Page.reload',{ignoreCache:true});
   await b.until(`document.querySelector('.conn')?.textContent==='в сети'&&__bag.client.state.profile.id==='dual_bob'&&__bag.client.state.messages.dual_alice?.some(m=>m.text==='dual-share-private-sentinel')`,30000);
- }catch(err){for(const [name,x] of [['Alice',a],['Bob',b]])if(x)console.log(name,await x.ev(`(async()=>({state:window.__bag?.calls?.s,fixture:window.__dualFixture?.media(),windows:await native.callWindowsState(),pc:__bag?.calls?.pc?.signalingState}))()`).catch(()=>null),x.log().slice(-1800));throw err;}
+ }catch(err){for(const [name,x] of [['Alice',a],['Bob',b]])if(x)console.log(name,JSON.stringify(await x.ev(`(async()=>({state:window.__bag?.calls?.s,fixture:window.__dualFixture?.media(),diagnostic:await window.__dualFixture?.diag?.(),windows:await native.callWindowsState(),pc:__bag?.calls?.pc?.signalingState}))()`).catch(e=>({diagnosticError:String(e)}))),x.log().slice(-1800));throw err;}
  finally{for(const x of [a,b])if(x){await x.ev('window.__dualFixture?.cleanup()').catch(()=>{});x.kill();}server?.kill();await sleep(300);rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });

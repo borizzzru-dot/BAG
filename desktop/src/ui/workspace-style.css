@@ -21,7 +21,7 @@ html[data-layout=workspace][data-theme=dark] {
 html[data-layout=workspace] body {background:var(--workspace-main);font:14px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
 html[data-layout=workspace] .aurora {display:none}
 html[data-layout=workspace] .app {padding:0;gap:0}
-html[data-layout=workspace] .app:not(.callchat):not(.bag-detached-app) {grid-template-columns:clamp(244px,24vw,326px) minmax(0,1fr)}
+html[data-layout=workspace] .app:not(.callchat):not(.bag-detached-app) {grid-template-columns:clamp(244px,24vw,326px) minmax(0,1fr);padding:0;gap:0}
 html[data-layout=workspace] .app .side,
 html[data-layout=workspace] .app .chat {
   border:0;border-radius:0;box-shadow:none;background:var(--workspace-main);
@@ -29,14 +29,17 @@ html[data-layout=workspace] .app .chat {
 }
 html[data-layout=workspace] .app .side {background:var(--workspace-sidebar);border-right:1px solid var(--workspace-separator)}
 html[data-layout=workspace] .side-h {
-  min-height:64px;flex:none;padding:10px 12px;gap:6px;
+  /* Profile gets its entire row; the three actions form a compact toolbar.
+   * Avoid shrinking even short Cyrillic display names in a 244px sidebar. */
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:auto auto;
+  min-height:0;flex:none;padding:8px 12px;gap:4px;align-items:center;
   border-bottom:1px solid var(--workspace-separator);
 }
-html[data-layout=workspace] .side-h .me {border-radius:var(--workspace-radius);min-width:0}
+html[data-layout=workspace] .side-h .me {grid-column:1/-1;width:100%;border-radius:var(--workspace-radius);min-width:0}
 html[data-layout=workspace] .side-h .me .avatar {box-shadow:none}
 html[data-layout=workspace] .side-h .me b {font-size:14px;letter-spacing:.01em}
 html[data-layout=workspace] .side-h .conn {font-size:11px}
-html[data-layout=workspace] .side-h .ibtn {width:34px;height:34px;flex:none}
+html[data-layout=workspace] .side-h .ibtn {width:100%;height:34px;flex:none}
 html[data-layout=workspace] .social-nav {
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;
   flex:none;padding:12px 12px 8px;
@@ -77,7 +80,8 @@ html[data-layout=workspace] .side .chat-i .nm {font-size:14px}
 html[data-layout=workspace] .side .chat-i .prev {font-size:12px}
 html[data-layout=workspace] .side .chat-i .badge {border-radius:7px;box-shadow:none}
 html[data-layout=workspace] .side .banner {margin:8px 12px 0;border-radius:8px}
-html[data-layout=workspace] .app.callchat .side-h {padding:8px 0;min-height:0}
+html[data-layout=workspace] .app.callchat .side-h {display:flex;padding:8px 0;min-height:0}
+html[data-layout=workspace] .app.callchat .side-h .me {width:auto}
 html[data-layout=workspace] .app.callchat .side .chat-i {padding:7px 0;margin:3px 5px;min-height:0;justify-content:center}
 /* Unlike the glass style, messages cannot travel underneath the fixed header
  * or composer. The scroll area is the only flexible grid row. This also
@@ -188,6 +192,14 @@ html[data-layout=workspace] :is(.dlg,.card,.menu,.incoming,.toast) {
   border:1px solid var(--workspace-separator);border-radius:12px;
   box-shadow:0 10px 36px #0003;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
 }
+/* Large settings windows are opaque from the first frame. The classic glass
+ * fade/pop animations are retained only in Classic. This avoids a transient
+ * unreadable dialog and ghosted underlying messages on slow GPUs. */
+html[data-layout=workspace] .ov {
+  background:rgba(0,0,0,.58);opacity:1;animation:none;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+}
+html[data-layout=workspace] :is(.dlg,.card) {opacity:1;animation:none}
 html[data-layout=workspace] .onb {background:var(--workspace-sidebar)}
 html[data-layout=workspace] .onb>.card {background:var(--workspace-main)}
 html[data-layout=workspace] :is(.btn:not(.danger),.inp) {border-radius:8px;box-shadow:none}
@@ -214,7 +226,7 @@ html[data-layout=workspace] :is(.call,.gcall) :is(button,input,select):focus-vis
 @media (max-width:930px) {
   html[data-layout=workspace] .app:not(.callchat):not(.bag-detached-app) {grid-template-columns:minmax(216px,30%) minmax(0,1fr)}
   html[data-layout=workspace] .side-h {gap:3px;padding:8px}
-  html[data-layout=workspace] .side-h .ibtn {width:30px;height:32px}
+  html[data-layout=workspace] .side-h .ibtn {width:100%;height:32px}
   html[data-layout=workspace] .chat .bot-stack {padding:7px 9px 10px}
   html[data-layout=workspace] .chat .chat-h {padding:8px 10px;gap:5px}
   html[data-layout=workspace] .chat .composer {gap:2px}
@@ -223,7 +235,7 @@ html[data-layout=workspace] :is(.call,.gcall) :is(button,input,select):focus-vis
   html[data-layout=workspace] .app:not(.callchat):not(.bag-detached-app) {grid-template-columns:minmax(0,1fr)}
   html[data-layout=workspace] .app:not(.callchat):has(.chat .composer):not(.bag-detached-app) .side {display:none}
   html[data-layout=workspace] .app:not(.callchat):not(:has(.chat .composer)):not(.bag-detached-app) .chat {display:none}
-  html[data-layout=workspace] .side-h .ibtn {width:38px;height:38px}
+  html[data-layout=workspace] .side-h .ibtn {width:100%;height:36px}
   html[data-layout=workspace] .chat .chat-h {min-height:54px;flex-wrap:wrap}
   html[data-layout=workspace] .chat .composer {flex-wrap:wrap}
   html[data-layout=workspace] .chat .composer textarea {min-width:70px}
