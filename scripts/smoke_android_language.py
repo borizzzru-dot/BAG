@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Exercise real app language selector, navigation, privacy and restart on disposable Android emulator."""
 import base64
+from contextlib import suppress
 import json
 import re
 import sys
 import time
-from smoke_android_chat import PACKAGE, adb, shell, find, tap, back, scroll_find, nodes, bounds_for_tag, capture
+from smoke_android_chat import PACKAGE, adb, shell, find, tap, back, scroll_find, nodes, bounds_for_tag, capture, OUT
 
 def assert_exact(text):
     find(text)
@@ -40,10 +41,28 @@ def main():
     payload = base64.b64encode(json.dumps(fake).encode()).decode()
     shell(f"run-as {PACKAGE} sh -c 'printf %s {payload} | base64 -d > files/bag_state.json'")
     assert json.loads(adb("exec-out", "run-as", PACKAGE, "cat", "files/bag_state.json")) == fake
-    shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity")
-    find("Smoke Peer", timeout=35)
-    # Russian remains default for existing installations.
+    # Match the six established smoke phases' known-good disposable emulator
+    # startup: stop after writing the verified fixture and enter its actual chat.
+    shell("am", "force-stop", PACKAGE)
+    for permission in ("CAMERA", "RECORD_AUDIO", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO"):
+        shell("pm", "grant", PACKAGE, "android.permission." + permission)
+    adb("logcat", "-c")
+    print(shell("am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", "--es", "chat", "smoke_peer"), flush=True)
+    try:
+        find("Untranslated user text", timeout=35)
+    except AssertionError:
+        # Known emulator first-boot launcher ANR only; never suppress BAG ANRs.
+        find("Pixel Launcher isn't responding", timeout=4)
+        tap("Close app")
+        find("Untranslated user text", timeout=35)
+    find("Прикрепить")
+    assert_exact("Сообщение")
+    assert_exact("Untranslated user text")
+    back()
+    # Russian remains default for existing installations. Assert the actual
+    # chat-list route and its seeded peer, not merely a successfully started activity.
     assert_exact("Чаты")
+    find("Smoke Peer", timeout=35)
     tap("Настройки")
     scroll_find("Язык")
     tap("Язык")
@@ -99,4 +118,16 @@ def main():
     shell("am", "force-stop", PACKAGE)
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        # Preserve the actual failed viewport for diagnosis, including failures
+        # before the first successful screen capture.
+        with suppress(Exception):
+            capture("language-failure")
+        with suppress(Exception):
+            shell("uiautomator", "dump", "/sdcard/bag-smoke-language.xml")
+            (OUT / "language-failure-ui.xml").write_bytes(adb("exec-out", "cat", "/sdcard/bag-smoke-language.xml"))
+        with suppress(Exception):
+            (OUT / "language-failure-activity.txt").write_text(shell("dumpsys", "activity", "activities"), encoding="utf-8")
+        raise
