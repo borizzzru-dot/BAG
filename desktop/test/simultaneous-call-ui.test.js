@@ -1,0 +1,163 @@
+// Real BAG application + production signaling on a disposable Linux CI host.
+// The ONLY media substitution is two synthetic display sources (canvas frames
+// + distinct WebAudio tones) and real Chromium fake webcam/mic. No desktop,
+// user account, production server, real microphone, or real hardware is used.
+// Electron CDP E2E: https://www.electronjs.org/docs/latest/tutorial/automated-testing
+// RTP frame evidence: https://www.w3.org/TR/webrtc-stats/
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import net from 'node:net';
+import {createRequire} from 'node:module';
+const {launch}=createRequire(import.meta.url)('./smoke.cjs');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const Q=JSON.stringify;
+const skip=process.platform!=='linux'; // Production SQLite directory fsync is Linux-specific.
+async function boundPort(){return new Promise((resolve,reject)=>{const s=net.createServer();s.on('error',reject);s.listen(0,'127.0.0.1',()=>{const port=s.address().port;s.close(()=>resolve(port));});});}
+async function waitHealth(port,server,log){for(let i=0;i<100;i++){if(server.exitCode!==null)throw Error('Signaling exited: '+log());try{if((await fetch(`http://127.0.0.1:${port}/health`)).ok)return;}catch{}await sleep(100);}throw Error('Loopback signaling unavailable: '+log());}
+async function account(dir,port,debug,name,id){
+ mkdirSync(dir,{recursive:true});const app=await launch(debug,dir,['--bag-pip-test','--bag-focus-test']);
+ try{
+  await app.until("!!document.querySelector('.onb')",30000);
+  await app.ev(`(()=>{const i=document.querySelectorAll('.onb input');i[0].value='ws://127.0.0.1:${port}';i[1].value=${Q(name)};i[2].value=${Q(id)};document.querySelector('.onb .btn.primary').click();})()`);
+  await app.until("document.querySelector('.conn')?.textContent==='в сети'&&!!window.__bag?.calls",30000);
+  // Only LAN host candidates: this test does not contact public STUN/TURN endpoints.
+  await app.ev(`(()=>{const env=__bag.calls.env,PC=env.RTCPeerConnection;env.RTCPeerConnection=class LocalPeer extends PC{constructor(config){super({...config,iceServers:[]});}};})()`);
+  return app;
+ }catch(err){app.kill();throw err;}
+}
+async function click(a,selector){await a.until(`!!document.querySelector(${Q(selector)})`);await a.ev(`document.querySelector(${Q(selector)}).click()`);}
+async function chat(a,b,bId,bName){
+ await a.ev(`(()=>{const s=document.querySelector('.search input');s.value=${Q(bId)};s.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+ await a.until(`!![...document.querySelectorAll('.chat-i')].find(x=>x.textContent.includes(${Q(bId)})||x.textContent.includes(${Q(bName)}))`);
+ await a.ev(`[...document.querySelectorAll('.chat-i')].find(x=>x.textContent.includes(${Q(bId)})||x.textContent.includes(${Q(bName)})).click()`);
+ await a.until(`document.querySelector('.chat-h b')?.textContent===${Q(bName)}`);
+ await a.ev(`(()=>{const t=document.querySelector('.composer textarea');t.value='dual-share-private-sentinel';t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()`);
+ await b.until(`[...document.querySelectorAll('.chat-i .prev')].some(x=>x.textContent.includes('dual-share-private-sentinel'))`,30000);
+ await b.ev(`[...document.querySelectorAll('.chat-i')].find(x=>x.textContent.includes('dual-share-private-sentinel')).click()`);
+ await b.until(`[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent==='dual-share-private-sentinel')`);
+}
+async function setupDisplay(a,rgb,hz){
+ await a.ev(`(()=>{
+  const calls=__bag.calls,env=calls.env;
+  const oldNative=env.native,oldMedia=env.mediaDevices;
+  const F=window.__dualFixture={oldNative,oldMedia,rgb:${Q(rgb)},hz:${hz},safe:true,sources:[],probes:[],windows:[],pc:calls.pc,client:__bag.client,camera:calls.cameraTx.sender.track,mic:calls.mic};
+  // Grant describes a synthetic application window chosen by the test only;
+  // actual capture privacy preflight and actual native call windows remain intact.
+  env.native={...oldNative,screenAudioCapability:async()=>({mode:'process'}),chooseScreen:async()=>({audioAllowed:true,excluded:F.safe,endpoint:false})};
+  env.mediaDevices={getUserMedia:oldMedia.getUserMedia.bind(oldMedia),enumerateDevices:oldMedia.enumerateDevices.bind(oldMedia),getDisplayMedia:async c=>{
+   const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;
+   const g=canvas.getContext('2d');let frame=0;const paint=()=>{g.fillStyle='rgb('+F.rgb.join(',')+')';g.fillRect(0,0,320,180);g.fillStyle='white';g.fillRect(frame++%290,150,10,10);};paint();
+   const timer=setInterval(paint,50),st=canvas.captureStream(20),source={timer,st};F.sources.push(source);
+   if(c.audio){const ac=source.ac=new AudioContext();const osc=source.osc=ac.createOscillator(),gain=ac.createGain(),dst=ac.createMediaStreamDestination();osc.frequency.value=F.hz;gain.gain.value=.5;osc.connect(gain).connect(dst);osc.start();ac.resume();const t=dst.stream.getAudioTracks()[0],old=t.getSettings.bind(t);t.getSettings=()=>({...old(),restrictOwnAudio:F.safe});st.addTrack(t);}
+   return st;
+  }};
+  F.audioSnapshot=()=>{const remote=new Set(calls.remote.getAudioTracks().map(t=>t.id));const out=[...document.querySelectorAll('audio')].flatMap(el=>(el.srcObject?.getAudioTracks()||[]).filter(t=>remote.has(t.id)).map(t=>({id:t.id,role:calls.remoteAudioRole(t),muted:el.muted,paused:el.paused})));return {out,unique:new Set(out.map(x=>x.id)).size===out.length};};
+  F.media=()=>({samePc:calls.pc===F.pc,sameClient:__bag.client===F.client,camera:calls.cameraTx?.sender.track===F.camera,mic:calls.mic===F.mic,localShare:!!calls.s?.sharing,peerShare:!!calls.s?.peerSharing,shareAudio:!!calls.s?.shareAudio,encrypted:!!calls.s?.enc,peerCam:!!calls.s?.peerCamOn,remote:calls.remote.getTracks().map(t=>({id:t.id,kind:t.kind,role:t.kind==='video'?calls.remoteVideoRole(t):calls.remoteAudioRole(t),muted:t.muted,live:t.readyState==='live'})),audio:F.audioSnapshot()});
+  F.measure=async()=>{let frames={};for(const r of calls.pc.getReceivers()){if(r.track.kind!=='video'||r.track.readyState!=='live')continue;const s=await r.getStats();let n=0;s.forEach(v=>{if(v.type==='inbound-rtp')n+=(v.framesDecoded||0)});frames[calls.remoteVideoRole(r.track)]=n;}return frames;};
+  F.startProbe=()=>{const video=calls.remoteVideoStream('screen')?.getVideoTracks()[0],camera=calls.remoteVideoStream('camera')?.getVideoTracks()[0],audio=calls.remote.getAudioTracks().find(t=>calls.remoteAudioRole(t)==='sys'&&!t.muted);if(!video||!camera||!audio)throw Error('Missing actual inbound camera/screen/desktop-audio tracks');
+   const v=document.createElement('video');v.muted=true;v.playsInline=true;v.srcObject=new MediaStream([video]);v.play().catch(()=>{});const camProbe=document.createElement('video');camProbe.muted=true;camProbe.playsInline=true;camProbe.srcObject=new MediaStream([camera]);camProbe.play().catch(()=>{});
+   const ac=new AudioContext(),an=ac.createAnalyser();an.fftSize=4096;ac.createMediaStreamSource(new MediaStream([audio])).connect(an);ac.resume();
+   const cv=document.createElement('canvas');cv.width=cv.height=8;const g=cv.getContext('2d',{willReadFrequently:true});F.probe={v,camProbe,ac,an,cv,g};F.probes.push(F.probe);};
+  F.readProbe=()=>{const {v,ac,an,g}=F.probe;let rgb=null;if(v.videoWidth){g.drawImage(v,0,0,8,8);rgb=[...g.getImageData(4,4,1,1).data.slice(0,3)]}const x=new Float32Array(an.frequencyBinCount);an.getFloatFrequencyData(x);let peak=1;for(let i=2;i<x.length;i++)if(x[i]>x[peak])peak=i;const td=new Float32Array(an.fftSize);an.getFloatTimeDomainData(td);return {rgb,hz:peak*ac.sampleRate/an.fftSize,db:x[peak],rms:Math.sqrt(td.reduce((n,z)=>n+z*z,0)/td.length)};};
+  F.cleanup=()=>{for(const p of F.probes){p.v.srcObject=null;p.camProbe.srcObject=null;p.ac.close().catch(()=>{})}for(const s of F.sources){clearInterval(s.timer);s.st.getTracks().forEach(t=>t.stop());try{s.osc?.stop();}catch{}s.ac?.close().catch(()=>{});}env.native=oldNative;env.mediaDevices=oldMedia;};
+ })()`);
+}
+async function requireMedia(a,expectedScreen,expectedHz){
+ const pred=`(()=>{const m=__dualFixture.media();return m.samePc&&m.sameClient&&m.camera&&m.mic&&m.localShare&&m.peerShare&&m.shareAudio&&m.encrypted&&m.remote.filter(t=>t.live&&!t.muted&&t.kind==='video').map(t=>t.role).sort().join('|')==='camera|screen'&&m.remote.filter(t=>t.live&&!t.muted&&t.kind==='audio').map(t=>t.role).sort().join('|')==='sys|voice'})()`;
+ await a.until(pred,40000);
+ await a.ev('__dualFixture.startProbe()');
+ await a.until(`(async()=>{const s=await __dualFixture.measure();return s.camera>0&&s.screen>0})()`,30000);
+ const before=await a.ev('__dualFixture.measure()');
+ await a.until(`(async()=>{const n=await __dualFixture.measure();return n.camera>${before.camera}&&n.screen>${before.screen}})()`,25000);
+ await a.until(`(()=>{const p=__dualFixture.readProbe();return p.rgb&&p.rgb.every((v,i)=>Math.abs(v-${Q(expectedScreen)}[i])<55)&&Math.abs(p.hz-${expectedHz})<30&&p.db>-55&&p.rms>.03})()`,25000);
+ const evidence=await a.ev(`(async()=>({media:__dualFixture.media(),frames:await __dualFixture.measure(),probe:__dualFixture.readProbe()}))()`);
+ assert.equal(evidence.media.audio.unique,true,'No inbound track duplicated in the call audio owner');
+ assert.equal(evidence.media.audio.out.length,2,'Exactly voice + computer audio');
+ assert.deepEqual(evidence.media.audio.out.map(x=>x.role).sort(),['sys','voice']);
+ console.log('Simultaneous-share evidence',JSON.stringify({frames:evidence.frames,probe:evidence.probe,roles:evidence.media.remote.map(t=>t.role),audio:evidence.media.audio}));
+}
+async function roleFocus(a,role){await click(a,`.workspace-feed[data-feed-role="${role}"] [data-feed-focus]`);}
+async function assertChildrenVideoOnly(a,names){
+ const result=await a.ev(`(()=>${Q(names)}.map(name=>{const w=window.open('',name),v=w?.document.querySelector('video');return {name,video:!!v,width:v?.videoWidth||0,muted:v?.muted,tracks:(v?.srcObject?.getTracks()||[]).map(t=>t.kind),audio:w?.document.querySelectorAll('audio').length}}))()`);
+ for(const w of result){assert.equal(w.video,true,JSON.stringify(w));assert.ok(w.width>0,JSON.stringify(w));assert.equal(w.muted,true);assert.deepEqual(w.tracks,['video']);assert.equal(w.audio,0);}
+}
+
+test('BAG Workspace: two actual encrypted Electron peers share camera and screen/audio in both directions; native windows and cleanup',{skip,timeout:300000},async()=>{
+ const root=mkdtempSync(join(tmpdir(),'bag-dual-workspace-')),port=await boundPort();
+ let server,log='',a,b;
+ try{
+  server=spawn(process.execPath,['server.js'],{cwd:new URL('../../server/',import.meta.url),env:{...process.env,HOST:'127.0.0.1',PORT:String(port),USERS_FILE:join(root,'users.json')},stdio:['ignore','pipe','pipe']});
+  server.stdout.on('data',d=>{log+=d});server.stderr.on('data',d=>{log+=d});await waitHealth(port,server,()=>log.slice(-1500));
+  a=await account(join(root,'a'),port,0,'Dual Alice','dual_alice');b=await account(join(root,'b'),port,0,'Dual Bob','dual_bob');
+  await chat(a,b,'dual_bob','Dual Bob');
+  await click(a,'.chat-h .ibtn[title="Видеозвонок"]');await b.until('!!document.querySelector(".incoming")',30000);
+  await b.ev(`[...document.querySelectorAll('.incoming .btn')].find(x=>x.textContent.startsWith('Ответить')).click()`);
+  for(const x of [a,b])await x.until(`__bag.calls.s?.phase==='active'&&__bag.calls.s.dualVideo&&__bag.calls.s.enc&&__bag.calls.s.peerCamOn&&!!__bag.calls.cameraTx.sender.track&&__bag.calls.remoteVideoStream('camera')?.getVideoTracks()?.some(t=>!t.muted)`,40000);
+  for(const x of [a,b])await x.until(`document.documentElement.dataset.layout==='workspace'&&!!document.querySelector('.call .call-workspace-stage')`);
+  await setupDisplay(a,[210,45,32],523);await setupDisplay(b,[30,70,218],997);
+  // Simultaneous offers stress perfect negotiation / screen MID mapping. Capture
+  // data is deliberately different so a camera or local-preview mixup is visible.
+  const started=await Promise.all([a.ev(`__bag.calls.startShare({id:'window:fixture-a',audio:true})`),b.ev(`__bag.calls.startShare({id:'window:fixture-b',audio:true})`)]);
+  assert.deepEqual(started,[true,true]);
+  await Promise.all([requireMedia(a,[30,70,218],997),requireMedia(b,[210,45,32],523)]);
+  // Unprotected disposable Linux fixture must not leak the other participant
+  // visually during its own capture. This does not prove Windows affinity.
+  for(const x of [a,b]){
+   await x.until(`['remote','screen','local','localScreen'].every(role=>!!document.querySelector('.workspace-feed[data-feed-role="'+role+'"]'))`);
+   const privacy=await x.ev(`(async()=>{const s=await native.callWindowState();const live=[...document.querySelectorAll('.workspace-feed video')].filter(v=>v.srcObject&&v.getClientRects().length&&getComputedStyle(v).visibility!=='hidden'&&getComputedStyle(v).display!=='none');return {mainProtected:!!s.mainProtected,visible:live.map(v=>v.closest('[data-feed-role]')?.dataset.feedRole),children:await native.callWindowsState()}})()`);
+   assert.equal(privacy.mainProtected,false);assert.ok(!privacy.visible.includes('remote')&&!privacy.visible.includes('screen'),'Unprotected own-share must not show peer video: '+JSON.stringify(privacy));
+   assert.ok(privacy.children.every(w=>w.protected||!w.visible),'Unprotected popout leaked');
+  }
+  // Send gain affects desktop audio only; other peer's share and mic remain.
+  await a.ev('__bag.calls.setShareAudioVolume(0)');await b.until('__dualFixture.readProbe().rms<.005',20000);
+  assert.equal(await a.ev('__bag.calls.mic===__dualFixture.mic&&__bag.calls.mic.enabled'),true);
+  await a.ev('__bag.calls.setShareAudioVolume(100)');await b.until('__dualFixture.readProbe().rms>.03',20000);
+  assert.equal(await a.ev('__dualFixture.readProbe().rms>.03'),true);
+  await a.ev('__bag.calls.stopShare()');await b.until('!__bag.calls.s.peerSharing&&__bag.calls.s.sharing&&__bag.calls.s.shareAudio',25000);
+  await a.until(`!__bag.calls.s.sharing&&__bag.calls.s.peerSharing&&__bag.calls.remoteVideoStream('screen')?.getVideoTracks()[0].readyState==='live'`);
+  // Alice is no longer capturing, so both remote streams can be shown/popped.
+  // The workspace's screen and camera tiles must render the distinct role tracks.
+  for(const [role,coreRole] of [['remote','camera'],['screen','screen']])await a.until(`(()=>{const v=document.querySelector('.workspace-feed[data-feed-role="${role}"] video'),t=__bag.calls.remoteVideoStream('${coreRole}')?.getVideoTracks()[0];return v?.videoWidth>0&&v.muted&&v.srcObject?.getVideoTracks()[0]===t})()`,25000);
+  await roleFocus(a,'screen');
+  // Pop both tiles via real UI controls; child windows are actual BrowserWindows.
+  for(const role of ['remote','screen']){await click(a,`.workspace-feed[data-feed-role="${role}"] [data-window-action="pop"]`);await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-cam-${role}'&&w.visible))`);}
+  await a.until(`['remote','screen'].every(role=>{const w=window.open('','bag-cam-'+role);return w?.document.querySelector('video')?.videoWidth>0})`,25000);
+  await assertChildrenVideoOnly(a,['bag-cam-remote','bag-cam-screen']);
+  await a.ev(`window.open('','bag-cam-screen').document.querySelector('button[aria-label="Поверх окон"]').click()`);
+  await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-cam-screen'&&w.top))`);
+  assert.equal(await a.ev('__dualFixture.media().samePc&&__dualFixture.media().sameClient&&__dualFixture.audioSnapshot().unique'),true);
+  for(const role of ['remote','screen']){await click(a,`.call [data-return-role="${role}"]`);await a.until(`native.callWindowsState().then(ws=>!ws.some(w=>w.name==='bag-cam-${role}'))`);}
+  // Camera turned OFF remotely while its screen continues: automatic PiP must
+  // fall back to the actual screen track, not black video or local screen.
+  await b.ev('__bag.calls.toggleCam()');await a.until('!__bag.calls.s.peerCamOn&&__bag.calls.s.peerSharing',15000);
+  await a.ev('native.minimizeCallWindow()');await a.until(`native.callWindowState().then(s=>s.enabled&&s.hidden)`);
+  await a.until(`native.callPipState().then(s=>s.open&&s.visible&&s.top)`,15000);
+  await a.until(`(()=>{const w=window.open('','bag-cam-auto'),v=w?.document.querySelector('video');return v?.videoWidth>0&&v.muted&&v.srcObject?.getVideoTracks()[0]?.id===__bag.calls.remoteVideoStream('screen')?.getVideoTracks()[0]?.id})()`,25000);
+  await assertChildrenVideoOnly(a,['bag-cam-auto']);
+  await a.ev('native.show()');await a.until(`native.callPipState().then(s=>!s.open)`);
+  await b.ev('__bag.calls.toggleCam()');await a.until('__bag.calls.s.peerCamOn');
+  assert.equal(await a.ev('__dualFixture.media().samePc&&__dualFixture.media().sameClient&&__dualFixture.audioSnapshot().unique'),true);
+  // A new share while Bob shares, but platform reports capture includes BAG
+  // audio; do not send the unsafe loopback track (would return peer voice).
+  await a.ev('__dualFixture.safe=false');assert.equal(await a.ev(`__bag.calls.startShare({id:'window:unsafe-audio',audio:true})`),true);
+  await a.until(`__bag.calls.s.sharing&&!__bag.calls.s.shareAudio&&!__bag.calls.sysSender?.track`);
+  assert.equal(await b.ev('__bag.calls.s.sharing&&__bag.calls.s.shareAudio'),true);
+  // Actual E2EE still processing throughout the session.
+  for(const x of [a,b])await x.until(`__bag.calls.xStats()?.enc>0&&__bag.calls.xStats()?.dec>0`);
+  // Finish both sides and ensure no child windows, audio sink, tracks leak.
+  await a.ev('__bag.calls.hangUp()');
+  for(const x of [a,b])await x.until(`(async()=>!__bag.calls.busy&&(await native.callWindowsState()).length===0&&!document.querySelector('.call'))()`);
+  for(const x of [a,b])assert.equal(await x.ev(`!__bag.calls.pc&&!__bag.calls.screen&&[...document.querySelectorAll('audio')].every(el=>!el.srcObject)`),true);
+  console.log('Dual-share, echo guard, native pop/dock/pin/minimize, hang-up cleanup passed.');
+  // Storage regression: same account and actual encrypted IndexedDB survive
+  // reload (not a claim that this is an installer upgrade; native upgrade CI separate).
+  assert.equal(await b.ev(`(async()=>{const s=await import('app://bag/ui/store.js');return s.saveState(native,__bag.client.state)})()`),true);
+  await b.cdp('Page.reload',{ignoreCache:true});
+  await b.until(`document.querySelector('.conn')?.textContent==='в сети'&&__bag.client.state.profile.id==='dual_bob'&&__bag.client.state.messages.dual_alice?.some(m=>m.text==='dual-share-private-sentinel')`,30000);
+ }catch(err){for(const [name,x] of [['Alice',a],['Bob',b]])if(x)console.log(name,await x.ev(`(async()=>({state:window.__bag?.calls?.s,fixture:window.__dualFixture?.media(),windows:await native.callWindowsState(),pc:__bag?.calls?.pc?.signalingState}))()`).catch(()=>null),x.log().slice(-1800));throw err;}
+ finally{for(const x of [a,b])if(x){await x.ev('window.__dualFixture?.cleanup()').catch(()=>{});x.kill();}server?.kill();await sleep(300);rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
+});
