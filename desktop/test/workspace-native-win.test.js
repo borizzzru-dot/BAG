@@ -47,7 +47,7 @@ test('Windows Workspace: five native call surfaces, race-free pin, synthetic vid
   await app.ev('native.minimizeCallWindow()');await app.until(`native.callWindowState().then(s=>s.hidden)`,15000);
   const autoReady=await app.ev(`(async()=>{if(!__nativeWorkspace.open('bag-cam-auto'))return {ready:false};return native.callWindowReady('bag-cam-auto',true)})()`);assert.equal(autoReady.ready,true);assert.equal(autoReady.top,true);
   await app.until(`(async()=>{const s=await native.callPipState();return s.open&&s.visible&&s.top&&__nativeWorkspace.windows['bag-cam-auto'].document.querySelector('video')?.videoWidth>0})()`,15000);
-  const pip=await app.ev('native.callPipState()');assert.equal(pip.open,true);assert.equal(pip.top,true);
+  const pip=await app.until(`(async()=>{const a=await native.callPipState();if(!a.open||!a.visible||!a.top)return false;await new Promise(r=>setTimeout(r,200));const b=await native.callPipState();return b.open&&b.visible&&b.top?b:false})()`,15000);assert.equal(pip.open,true);assert.equal(pip.top,true);
   await app.ev('native.show()');await app.until(`native.callPipState().then(s=>!s.open)`);await app.until(`native.callWindowState().then(s=>!s.hidden)`);
   // Verify native capture guard. On a platform reporting exclusion support the
   // guard must activate; if the runner cannot assert protection, child surfaces

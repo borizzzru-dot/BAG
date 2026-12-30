@@ -83,13 +83,12 @@ test('видеозвонок между двумя окнами Electron: сое
   try{
   await a.ev(`window.__callPc=__bag.calls.pc;window.__audioCount=document.querySelectorAll('audio').length;native.minimizeCallWindow()`);
   await a.until(`native.callWindowState().then(s=>s.enabled&&s.hidden)`,15000);
-  await a.until(`native.callPipState().then(s=>s.open&&s.visible&&s.top)`,15000);
-  const pip=await a.ev(`native.callPipState()`);
+  const pip=await a.until(`(async()=>{const a=await native.callPipState();if(!a.open||!a.visible||!a.top)return false;await new Promise(r=>setTimeout(r,200));const b=await native.callPipState();return b.open&&b.visible&&b.top?b:false})()`,15000);
   assert.equal(pip.top,true);assert.ok(pip.bounds.width>=220&&pip.bounds.height>=132);
   await a.until(`(()=>{const w=window.open('','bag-cam-auto');const v=w?.document.querySelector('video');return v?.videoWidth>0&&v.muted&&v.srcObject.getTracks().length===1&&v.srcObject.getVideoTracks()[0].id===__bag.calls.remote.getVideoTracks()[0].id&&!w.document.querySelector('button,audio')})()`,15000);
   assert.equal(await a.ev(`__bag.calls.pc===__callPc&&document.querySelectorAll('audio').length===__audioCount`),true);
   await a.ev(`native.moveCallPip(${pip.bounds.x-50},${pip.bounds.y-40})`);
-  await a.until(`native.callPipState().then(s=>s.open&&(s.bounds.x!==${pip.bounds.x}||s.bounds.y!==${pip.bounds.y}))`);
+  await a.until(`native.callPipState().then(s=>s.open&&s.top&&(s.bounds.x!==${pip.bounds.x}||s.bounds.y!==${pip.bounds.y}))`);
   await a.ev(`native.show()`);
   await a.until(`native.callPipState().then(s=>!s.open)`);
   await a.until(`document.querySelector('.call video.remote').videoWidth>0&&__bag.calls.pc===__callPc`);

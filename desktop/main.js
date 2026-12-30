@@ -129,6 +129,25 @@ async function findPresentation(name){
   }
   return null;
 }
+// Native mapping can transiently drop the always-on-top hint (notably
+// X11 during fullscreen -> hide -> child show). Auto PiP has no unpin
+// action: reassert only while this exact owned, visible, ready PiP is
+// eligible. No activation, no polling other applications, bounded retries.
+const autoPipReassert=new WeakMap();
+function scheduleAutoPipTop(w){
+  if(!w||w.isDestroyed()||camWins.get('bag-cam-auto')!==w)return;
+  if(autoPipReassert.has(w))return;
+  const entry={timer:null,attempts:0};autoPipReassert.set(w,entry);
+  const retry=()=>{
+    entry.timer=null;
+    if(w.isDestroyed()||camWins.get('bag-cam-auto')!==w||!focusCallActive||quitting||!mainHidden()||!presentationReady.has(w)||!w.isVisible()){autoPipReassert.delete(w);return;}
+    if(callCaptureActive&&(!captureExcludeSupported()||!w.isContentProtected?.())){autoPipReassert.delete(w);return;}
+    try{if(!w.isAlwaysOnTop())w.setAlwaysOnTop(true,'floating');}catch{}
+    if(++entry.attempts<3){entry.timer=setTimeout(retry,100);entry.timer.unref?.();}
+    else autoPipReassert.delete(w);
+  };
+  entry.timer=setTimeout(retry,30);entry.timer.unref?.();
+}
 async function readyPresentation(name,top){
   const w=await findPresentation(name);
   if(!w||!focusCallActive||quitting||name==='bag-cam-auto'&&!mainHidden())return presentationResult(null);
@@ -137,7 +156,7 @@ async function readyPresentation(name,top){
     w.setAlwaysOnTop(name==='bag-cam-auto'||top===true,'floating');
     if(!presentationReady.has(w)){
       presentationReady.add(w);
-      if(name==='bag-cam-auto')w.showInactive();else w.show();
+      if(name==='bag-cam-auto'){w.showInactive();w.setAlwaysOnTop(true,'floating');scheduleAutoPipTop(w);}else w.show();
     }
     return presentationResult(w);
   }catch{return presentationResult(null);}
@@ -357,6 +376,8 @@ function createWindow() {
     if(name==='bag-cam-auto'){
       if(!mainHidden()){w.close();return;}
       if(autoPipBounds)w.setBounds(fitPipBounds(autoPipBounds,screen.getDisplayMatching(autoPipBounds).workArea));else positionPip(w);
+      w.on('always-on-top-changed',(_event,on)=>{if(on===false)scheduleAutoPipTop(w);});
+      w.on('show',()=>scheduleAutoPipTop(w));
       w.on('move',()=>{if(!w.isDestroyed())autoPipBounds=w.getBounds();});
       w.on('resize',()=>{if(!w.isDestroyed())autoPipBounds=w.getBounds();});
       w.webContents.on('context-menu',()=>{if(!w.isDestroyed())automaticPipMenu(w).popup({window:w});});
