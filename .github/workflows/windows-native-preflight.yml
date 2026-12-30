@@ -1,0 +1,45 @@
+name: Windows 0.7 native candidate preflight
+on:
+  push:
+    branches: [test/native-win070-preflight]
+    paths: ['.github/workflows/windows-native-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - run: npm ci
+      - name: Windows-native client tests
+        run: npm run test:windows
+      - name: Real Windows DPAPI across process restarts
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "bag-dpapi-fixture"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          try {
+            & .\node_modules\.bin\electron.cmd test/dpapi-windows.cjs seed $dir
+            if ($LASTEXITCODE -ne 0) { throw "DPAPI seed failed" }
+            & .\node_modules\.bin\electron.cmd test/dpapi-windows.cjs verify $dir
+            if ($LASTEXITCODE -ne 0) { throw "DPAPI restart verification failed" }
+          } finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+      - run: npm run dist
+      - name: Verify packaged Setup upgrade and Portable launch (isolated Windows fixture)
+        run: node ../.github/scripts/verify-windows-candidate.mjs
+      - name: Candidate verification screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BAG-Windows-candidate-screenshots
+          path: ${{ runner.temp }}/bag-candidate-*-fixture/*.png
+          if-no-files-found: ignore
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BAG-Windows
+          path: |
+            desktop/release/BAG-*.exe
