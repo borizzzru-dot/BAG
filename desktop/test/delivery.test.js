@@ -264,7 +264,7 @@ test('temporary backpressure reasons preserve durable work; retries are monotoni
 });
 test('actual server after injected capacity errors: Windows survives reconnect, stable retry, no duplicate or late demotion',async()=>{
  const b=await mk('cap_win_b'),state=await register({url,id:'cap_win_a',name:'Windows capacity'});
- let now=0,blocked=true,attempts=[],activeSocket;
+ let now=0,blocked=true,attempts=[],activeSocket,blockText=false,blockOp=false,textAttempts=[],opAttempts=[];
  class CapacitySocket extends WebSocket{
   constructor(u){super(u);activeSocket=this;}
   send(raw){
@@ -272,6 +272,12 @@ test('actual server after injected capacity errors: Windows survives reconnect, 
    if(p.type==='large-begin'&&p.to==='cap_win_b'){
     attempts.push(p.id);
     if(blocked){queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({type:'large-result',request:p.type,rid:p.rid,id:p.id,peer:p.to,reason:'file-storage-full'})}));return;}
+   }
+   if(p.type==='msg'&&p.to==='cap_win_b'){
+    textAttempts.push(p.id);if(blockText){queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({type:'undelivered',kind:'msg',id:p.id,to:p.to,reason:'queue-full'})}));return;}
+   }
+   if(p.type==='vote'&&p.opId&&p.to==='cap_win_b'){
+    opAttempts.push(p.opId);if(blockOp){queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({type:'undelivered',kind:'vote',id:p.id,to:p.to,opId:p.opId,reason:'storage'})}));return;}
    }
    super.send(raw);
   }
@@ -298,4 +304,26 @@ test('actual server after injected capacity errors: Windows survives reconnect, 
  await sleep(150);assert.equal(m.pendingSync,false);assert.equal(m.syncError,undefined);
  // Explicit retry of a delivered message is a no-op, not a resend.
  a.retry('cap_win_b',m.id);assert.equal(m.status,'delivered');assert.deepEqual(attempts,[m.id,m.id,m.id]);
+ // Small message rejection receives same per-route policy, even before an ACK.
+ blockText=true;const t=a.sendMessage('cap_win_b','retry text');
+ await until(()=>t.deliveryError==='queue-full');assert.equal(t.status,'sending');
+ await reconnect();assert.deepEqual(textAttempts,[t.id]);
+ // Permanent rejection must neither be deferred nor overwritten by a late temporary one.
+ function injectText(reason){activeSocket.onmessage({data:JSON.stringify({type:'undelivered',kind:'msg',id:t.id,to:'cap_win_b',reason})});}
+ injectText('unknown-account');await until(()=>t.status==='failed');
+ injectText('storage');await sleep(100);assert.equal(t.deliveryError,'unknown-account');
+ blockText=false;a.retry('cap_win_b',t.id);await until(()=>t.status==='delivered');
+ assert.deepEqual(textAttempts,[t.id,t.id]);assert.equal(b.c.state.messages.cap_win_a.filter(x=>x.id===t.id).length,1);
+ // Durable edit/reaction operation uses same clock; reconnect cannot storm.
+ blockOp=true;await a.react('cap_win_b',t.id,'👍');
+ const op=await until(()=>a.state.deliveryOps.find(x=>x.to==='cap_win_b'&&x.error==='storage'));
+ assert.equal(op.failed,false);await reconnect();assert.deepEqual(opAttempts,[op.opId]);
+ // Terminal operation rejection survives a late transient; explicit retry once.
+ function injectOp(reason){activeSocket.onmessage({data:JSON.stringify({type:'undelivered',kind:'vote',id:t.id,to:'cap_win_b',opId:op.opId,reason})});}
+ injectOp('unknown-account');await until(()=>op.failed===true);
+ injectOp('queue-full');await sleep(100);assert.equal(op.error,'unknown-account');
+ blockOp=false;assert.equal(a.retryOperation(op.opId),true);
+ await until(()=>!a.state.deliveryOps.some(x=>x.opId===op.opId));
+ await until(()=>b.c.state.messages.cap_win_a.find(x=>x.id===t.id)?.reacts?.cap_win_a==='👍');
+ assert.deepEqual(opAttempts,[op.opId,op.opId]);
 });

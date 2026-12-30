@@ -911,14 +911,15 @@ export class BagClient extends Emitter {
     const ws=this.#ws,me=this.me;
     try{
       if(!await this.#persist())return;
+      let sent=0;
       for(const o of [...this.#ops()]){
-        if(ws!==this.#ws||me!==this.me)return;
+        if(ws!==this.#ws||me!==this.me||sent>=16)return;
         if(o.failed||!this.#deliveryRetry.allowed(o,'op')||Date.now()-(this.#lastSent.get('op:'+o.opId)||0)<30000)continue;
         const key=await this.ensureKey(o.to);if(!key)continue;
         if(ws!==this.#ws||!this.#ops().includes(o))return;
         const enc=await C.sealText(key,`${o.type}|${me}|${o.to}|${o.id}`,JSON.stringify(o.body));
         if(!this.send({type:o.type,to:o.to,id:o.id,opId:o.opId,enc}))return;
-        this.#lastSent.set('op:'+o.opId,Date.now());
+        this.#lastSent.set('op:'+o.opId,Date.now());sent++;
         if(!this.durable)this.#acceptOp({opId:o.opId,kind:o.type,to:o.to,id:o.id});
       }
     }finally{this.drainingOps=false;}
