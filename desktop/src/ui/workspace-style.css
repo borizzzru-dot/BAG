@@ -1,0 +1,247 @@
+/* BAG Workspace — separate, opt-in-by-default desktop layout. There are no
+ * unscoped visual overrides: selecting Classic restores the legacy styles,
+ * including the old glass effects, floating bars, spacing and rounding.
+ * Original BAG palette, accessibility contrast and all interaction handlers
+ * stay in the existing theme / renderer modules. */
+html[data-layout=workspace] {
+  --workspace-sidebar: color-mix(in srgb, var(--panel2) 80%, var(--panel) 20%);
+  --workspace-main: var(--panel);
+  --workspace-toolbar: var(--panel);
+  --workspace-input: var(--panel2);
+  --workspace-separator: color-mix(in srgb, var(--line) 38%, var(--panel));
+  --workspace-radius: 10px;
+  --workspace-selected: var(--bag-selected, var(--out));
+}
+html[data-layout=workspace][data-theme=dark] {
+  --workspace-sidebar: var(--bg);
+  --workspace-main: var(--panel);
+  --workspace-toolbar: var(--panel);
+  --workspace-input: var(--panel2);
+}
+html[data-layout=workspace] body {background:var(--workspace-main);font:14px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+html[data-layout=workspace] .aurora {display:none}
+html[data-layout=workspace] .app {padding:0;gap:0}
+html[data-layout=workspace] .app:not(.callchat):not(.bag-detached-app) {grid-template-columns:clamp(244px,24vw,326px) minmax(0,1fr)}
+html[data-layout=workspace] .app .side,
+html[data-layout=workspace] .app .chat {
+  border:0;border-radius:0;box-shadow:none;background:var(--workspace-main);
+  min-width:0;min-height:0;overflow:hidden;
+}
+html[data-layout=workspace] .app .side {background:var(--workspace-sidebar);border-right:1px solid var(--workspace-separator)}
+html[data-layout=workspace] .side-h {
+  min-height:64px;flex:none;padding:10px 12px;gap:6px;
+  border-bottom:1px solid var(--workspace-separator);
+}
+html[data-layout=workspace] .side-h .me {border-radius:var(--workspace-radius);min-width:0}
+html[data-layout=workspace] .side-h .me .avatar {box-shadow:none}
+html[data-layout=workspace] .side-h .me b {font-size:14px;letter-spacing:.01em}
+html[data-layout=workspace] .side-h .conn {font-size:11px}
+html[data-layout=workspace] .side-h .ibtn {width:34px;height:34px;flex:none}
+html[data-layout=workspace] .social-nav {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;
+  flex:none;padding:12px 12px 8px;
+}
+html[data-layout=workspace] .app.callchat .social-nav {display:none}
+html[data-layout=workspace] .social-nav button {
+  background:transparent;border:1px solid transparent;border-radius:8px;
+  color:var(--text);min-width:0;min-height:34px;padding:6px;
+  font-size:13px;font-weight:600;overflow-wrap:anywhere;
+}
+html[data-layout=workspace] .social-nav button:hover,
+html[data-layout=workspace] .side .me:hover {background:var(--bag-hover)}
+html[data-layout=workspace] .search {padding:5px 12px 10px;flex:none}
+html[data-layout=workspace] .search .inp {
+  width:100%;height:36px;border-radius:8px;background:var(--workspace-input);
+  border-color:var(--workspace-separator);box-shadow:none;padding:7px 10px;
+  color:var(--text);font-size:13px;
+}
+html[data-layout=workspace] .search .inp:focus {border-color:var(--accent)}
+html[data-layout=workspace] .side .list {padding:0 5px 12px;min-height:0}
+html[data-layout=workspace] .side .folders {padding:3px 6px 10px;gap:4px;min-width:0}
+html[data-layout=workspace] .side .fchip {
+  padding:4px 9px;min-height:28px;line-height:1.2;border-radius:7px;
+  color:var(--muted);font-size:12px;white-space:normal;
+}
+html[data-layout=workspace] .side .fchip.on {background:var(--workspace-input);border-color:var(--workspace-separator);color:var(--text);font-weight:600}
+html[data-layout=workspace] .side .chat-i {
+  min-height:54px;margin:2px 4px;padding:8px 9px;gap:9px;
+  border-radius:8px;border:1px solid transparent;
+  background:transparent;box-shadow:none;transform:none;
+}
+html[data-layout=workspace] .side .chat-i:not(.on):hover {background:var(--bag-hover)}
+html[data-layout=workspace] .side .chat-i.on {
+  background:var(--workspace-selected);color:var(--text);
+  border-color:transparent;box-shadow:inset 3px 0 0 var(--accent);
+}
+html[data-layout=workspace] .side .chat-i .nm {font-size:14px}
+html[data-layout=workspace] .side .chat-i .prev {font-size:12px}
+html[data-layout=workspace] .side .chat-i .badge {border-radius:7px;box-shadow:none}
+html[data-layout=workspace] .side .banner {margin:8px 12px 0;border-radius:8px}
+html[data-layout=workspace] .app.callchat .side-h {padding:8px 0;min-height:0}
+html[data-layout=workspace] .app.callchat .side .chat-i {padding:7px 0;margin:3px 5px;min-height:0;justify-content:center}
+/* Unlike the glass style, messages cannot travel underneath the fixed header
+ * or composer. The scroll area is the only flexible grid row. This also
+ * removes ResizeObserver-dependent insets when media picker/reply grows. */
+html[data-layout=workspace] .app .chat:has(>.top-stack) {
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;
+}
+html[data-layout=workspace] .chat .top-stack,
+html[data-layout=workspace] .chat .bot-stack {
+  position:relative;inset:auto;left:auto;right:auto;top:auto;bottom:auto;
+  width:100%;min-width:0;gap:0;z-index:5;
+  pointer-events:auto;
+}
+html[data-layout=workspace] .chat .top-stack {grid-row:1;grid-column:1}
+html[data-layout=workspace] .chat .bot-stack {grid-row:3;grid-column:1;padding:8px 16px 14px;gap:5px}
+html[data-layout=workspace] .chat .msgs {
+  position:relative;inset:auto;grid-row:2;grid-column:1;
+  min-width:0;min-height:0;
+  padding:16px clamp(14px,3vw,32px);
+  scroll-padding:14px 0;overflow-y:auto;overflow-x:hidden;
+  flex:1;gap:6px;background:var(--workspace-main);
+}
+html[data-layout=workspace] .chat .msgs>.msg,
+html[data-layout=workspace] .chat .msgs>.day,
+html[data-layout=workspace] .chat .msgs>.sys {flex:none}
+html[data-layout=workspace] .chat .chat-h,
+html[data-layout=workspace] .chat .sbar,
+html[data-layout=workspace] .chat .pinbar,
+html[data-layout=workspace] .chat .rich-selection,
+html[data-layout=workspace] .chat .reply-bar,
+html[data-layout=workspace] .chat .composer {
+  border-radius:0;border:0;box-shadow:none;background:var(--workspace-toolbar);
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+}
+html[data-layout=workspace] .chat .chat-h {
+  border-bottom:1px solid var(--workspace-separator);min-height:64px;padding:10px 16px;gap:10px;
+}
+html[data-layout=workspace] .chat .chat-h .t {min-width:0}
+html[data-layout=workspace] .chat .chat-h .t b {font-size:15px}
+html[data-layout=workspace] .chat .chat-h .t small {font-size:12px}
+html[data-layout=workspace] .chat .sbar,
+html[data-layout=workspace] .chat .pinbar,
+html[data-layout=workspace] .chat .rich-selection {border-bottom:1px solid var(--workspace-separator);padding:7px 12px}
+html[data-layout=workspace] .chat .rich-selection {flex-wrap:wrap}
+html[data-layout=workspace] .chat .reply-bar {padding:5px 10px;border-radius:8px;background:var(--workspace-input)}
+html[data-layout=workspace] .chat .composer {
+  min-height:50px;border:1px solid var(--workspace-separator);
+  border-radius:12px;background:var(--workspace-input);
+  padding:6px;gap:5px;align-items:flex-end;min-width:0;
+}
+html[data-layout=workspace] .chat .composer textarea,
+html[data-layout=workspace] .chat .composer textarea:focus {
+  background:transparent;box-shadow:none;min-width:0;
+  border:1px solid transparent;border-radius:8px;padding:9px 10px;
+}
+html[data-layout=workspace] .chat .composer textarea:focus-visible {
+  outline:2px solid var(--accent);outline-offset:-2px;
+}
+html[data-layout=workspace] .chat .composer .ibtn {width:34px;height:36px;flex:none}
+html[data-layout=workspace] .chat .composer .ibtn[title="Отправить"] {
+  border-radius:8px;background:var(--bag-primary,var(--accent));
+  color:var(--bag-primary-fg,var(--accent-t)) !important;
+}
+html[data-layout=workspace] .chat .composer .ibtn[title="Отправить"]:hover {filter:brightness(.94)}
+html[data-layout=workspace] .chat .composer .ibtn[title="Отправить"]:disabled {opacity:.55}
+html[data-layout=workspace] .chat .bag-media-picker {
+  width:min(100%,560px);max-height:min(40vh,420px);min-height:140px;
+  border-radius:12px;box-shadow:0 8px 30px #0002;
+}
+html[data-layout=workspace] .chat .msg {
+  max-width:min(80%,720px);padding:8px 12px 6px;
+  background:var(--in);color:var(--text);border:1px solid transparent;
+  border-radius:8px 12px 12px 12px;box-shadow:none;
+}
+html[data-layout=workspace] .chat .msg.me {
+  background:var(--bag-msg-out,var(--out));color:var(--text);
+  border-radius:12px 8px 12px 12px;box-shadow:none;
+}
+html[data-layout=workspace] .chat .msg .foot,
+html[data-layout=workspace] .chat .msg.me .foot {font-size:12px;color:var(--muted)}
+html[data-layout=workspace] .chat .msg.me .st.failed {color:var(--danger)}
+html[data-layout=workspace] .chat .msg.me .st.delivered {color:var(--accent)}
+html[data-layout=workspace] .chat .msg img.photo,
+html[data-layout=workspace] .chat .msg video {border-radius:8px}
+html[data-layout=workspace] .chat .msg .who {line-height:1.3;font-size:13px}
+html[data-layout=workspace] .chat .msg.rich-selected {outline:2px solid var(--accent);outline-offset:-2px}
+html[data-layout=workspace] .chat .msg.flash {animation:workspace-flash 1.8s}
+@keyframes workspace-flash {0%,65% {outline:2px solid var(--accent);outline-offset:-2px}}
+html[data-layout=workspace] .chat .day {
+  border:0;background:transparent;border-radius:0;color:var(--muted);
+  margin:12px 0;display:flex;width:100%;align-items:center;gap:10px;font-size:12px;
+}
+html[data-layout=workspace] .chat .day::before,
+html[data-layout=workspace] .chat .day::after {content:"";height:1px;flex:1;background:var(--workspace-separator)}
+html[data-layout=workspace] .chat .empty>div {max-width:360px;font-size:15px}
+/* Keep existing native child window and hit testing; only surfaces change. */
+html[data-layout=workspace] body.bag-detached-chat .detached-tools {background:var(--workspace-sidebar);border-bottom:1px solid var(--workspace-separator)}
+html[data-layout=workspace] body.bag-detached-chat .bag-detached-app>.chat:has(>.top-stack) {display:grid}
+html[data-layout=workspace] .app.callchat .chat .bot-stack {padding:6px 7px 9px}
+html[data-layout=workspace] .app.callchat .chat .chat-h {min-height:54px;padding:8px;gap:4px}
+html[data-layout=workspace] .app.callchat .chat .composer {gap:2px;padding:5px}
+html[data-layout=workspace] .app.callchat .chat .composer .ibtn {width:30px;height:34px}
+html[data-layout=workspace] .app.callchat .chat .msgs {padding-inline:10px}
+/* Flat menus and settings use the same palette; no foreign logo or imitation
+ * of Discord's proprietary UI. The existing modal/keyboard logic is untouched. */
+html[data-layout=workspace] :is(.dlg,.card,.menu,.incoming,.toast) {
+  background:var(--workspace-main);color:var(--text);
+  border:1px solid var(--workspace-separator);border-radius:12px;
+  box-shadow:0 10px 36px #0003;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+}
+html[data-layout=workspace] .onb {background:var(--workspace-sidebar)}
+html[data-layout=workspace] .onb>.card {background:var(--workspace-main)}
+html[data-layout=workspace] :is(.btn:not(.danger),.inp) {border-radius:8px;box-shadow:none}
+html[data-layout=workspace] .btn.primary {box-shadow:none}
+html[data-layout=workspace] .ibtn {border-radius:8px;box-shadow:none}
+html[data-layout=workspace] .set nav {background:var(--workspace-sidebar);border:0;border-right:1px solid var(--workspace-separator)}
+html[data-layout=workspace] .set nav button {border-radius:7px}
+html[data-layout=workspace] .set nav button.on {background:var(--workspace-selected);box-shadow:inset 3px 0 0 var(--accent)}
+html[data-layout=workspace] .set .pane {padding:8px 20px 16px}
+html[data-layout=workspace] .setrow {padding:11px 0;border-bottom:1px solid var(--workspace-separator)}
+html[data-layout=workspace] .setrow:last-child {border-bottom:0}
+html[data-layout=workspace] .tcard {border-radius:9px}
+html[data-layout=workspace] .tcard:hover {transform:none}
+html[data-layout=workspace] .tcard.on {box-shadow:none}
+html[data-layout=workspace] .bag-layout-select {border-color:var(--accent)}
+html[data-layout=workspace] .menu button {border-radius:7px}
+html[data-layout=workspace] .incoming {max-width:calc(100vw - 16px)}
+/* Buttons remain real focusable controls. High-contrast and reduced-motion
+ * rules are scoped last to avoid overriding system accessibility preferences. */
+html[data-layout=workspace] :is(button,input,textarea,select,a,[role=button]):focus-visible {
+  outline:2px solid var(--accent);outline-offset:-2px;
+}
+html[data-layout=workspace] :is(.call,.gcall) :is(button,input,select):focus-visible {outline-color:#fff}
+@media (max-width:930px) {
+  html[data-layout=workspace] .app:not(.callchat):not(.bag-detached-app) {grid-template-columns:minmax(216px,30%) minmax(0,1fr)}
+  html[data-layout=workspace] .side-h {gap:3px;padding:8px}
+  html[data-layout=workspace] .side-h .ibtn {width:30px;height:32px}
+  html[data-layout=workspace] .chat .bot-stack {padding:7px 9px 10px}
+  html[data-layout=workspace] .chat .chat-h {padding:8px 10px;gap:5px}
+  html[data-layout=workspace] .chat .composer {gap:2px}
+}
+@media (max-width:650px) {
+  html[data-layout=workspace] .app:not(.callchat):not(.bag-detached-app) {grid-template-columns:minmax(0,1fr)}
+  html[data-layout=workspace] .app:not(.callchat):has(.chat .composer):not(.bag-detached-app) .side {display:none}
+  html[data-layout=workspace] .app:not(.callchat):not(:has(.chat .composer)):not(.bag-detached-app) .chat {display:none}
+  html[data-layout=workspace] .side-h .ibtn {width:38px;height:38px}
+  html[data-layout=workspace] .chat .chat-h {min-height:54px;flex-wrap:wrap}
+  html[data-layout=workspace] .chat .composer {flex-wrap:wrap}
+  html[data-layout=workspace] .chat .composer textarea {min-width:70px}
+  html[data-layout=workspace] .chat .msg {max-width:92%}
+  html[data-layout=workspace] .chat .msgs {padding:12px 10px}
+  html[data-layout=workspace] .set .pane {padding:6px 8px 12px}
+}
+@media (max-height:500px) {
+  html[data-layout=workspace] .chat .bag-media-picker {max-height:32vh;min-height:100px;gap:4px;padding:6px}
+  html[data-layout=workspace] .chat .bot-stack {padding:4px 8px 6px;gap:3px}
+}
+@media (prefers-reduced-motion:reduce) {
+  html[data-layout=workspace] :is(.msg.flash,.chat-i,.tcard,.btn,.ibtn,.dlg,.card,.toast,.menu) {animation:none!important;transition:none!important}
+}
+@media (forced-colors:active) {
+  html[data-layout=workspace] :is(.app .side,.app .chat,.chat .msgs,.chat .chat-h,.chat .composer,.chat .sbar,.chat .pinbar,.chat .reply-bar,.chat .msg,.chat .msg.me,.dlg,.card,.menu,.incoming,.toast,.set nav,.side .chat-i,.social-nav button,.search .inp) {
+    background:Canvas;color:CanvasText;border-color:CanvasText;box-shadow:none;
+  }
+  html[data-layout=workspace] :is(.side .chat-i.on,.set nav button.on,.chat .composer .ibtn[title="Отправить"]) {background:Highlight;color:HighlightText!important;box-shadow:none}
+  html[data-layout=workspace] :focus-visible {outline-color:Highlight}
+}

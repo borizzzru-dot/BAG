@@ -1,17 +1,19 @@
 import { uiDocument } from './detached-chat.js';
 import { defaultMediaPrefs } from '../core/call.js';
 import { resolveTheme, buildVars } from './themes.js';
+import { normalizeLayout, applyWorkspaceLayout } from './workspace-style.js';
 import { normalizeGlass, requestedQuality, buildGlassDesign } from './glass-design.js';
 import { installCaptionGeometry, applyCaptionTheme } from './caption-style.js';
 installCaptionGeometry();
 export const ctx = { native: window.native, client: null, calls: null, openChat: null, info: null };
 const KEY = 'bag.prefs';
-const defaults = () => ({ theme: 'auto', fx: 'liquid', ...defaultMediaPrefs() });
+const defaults = () => ({ theme: 'auto', fx: 'liquid', ...defaultMediaPrefs(), layout: 'workspace' });
 export function loadPrefs() {
   let p;
   try { p = { ...defaults(), ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { p = defaults(); }
   // миграция: до версии 2 видео заполняло окно с обрезкой («увеличено»), а битрейт камеры был 2,5 Мбит/с
   if (p.vidv !== 2) { p.fit = 'contain'; if (!p.camBps || p.camBps <= 2500000) p.camBps = 4000000; p.vidv = 2; }
+  p.layout=normalizeLayout(p.layout);
   p.glass=normalizeGlass(p.glass); p.glassQuality=requestedQuality(p);
   return p;
 }
@@ -24,6 +26,7 @@ const mq=mediaFeatures.map(q=>matchMedia(q));
 /** Тема мгновенно: база (light/dark) и id темы — в атрибутах <html>, палитра — переменными на нём же. */
 export function applyTheme() {
   const root = document.documentElement;
+  const layoutChanged = applyWorkspaceLayout(root, ctx.prefs.layout);
   const th = resolveTheme(ctx.prefs.theme, mq[0].matches);
   root.dataset.theme = th.base; root.dataset.skin = th.id;
   for (const k of appliedVars) root.style.removeProperty(k);
@@ -35,7 +38,13 @@ export function applyTheme() {
   root.dataset.fx = ({refraction:'liquid',blur:'frosted',frosted:'frosted',off:'off'})[appearance.mode];
   root.dataset.glassMode=appearance.mode;root.dataset.glassQuality=appearance.quality;root.dataset.glassDepth=appearance.depth>0?'on':'off';
   document.getElementById('bag-lens')?.querySelector('feDisplacementMap')?.setAttribute('scale',String(appearance.depth));
-  applyCaptionTheme(th,appearance,ctx.native);
+  // Keep the native Windows hit targets and title-bar controls. Workspace is
+  // intentionally opaque; Classic uses the original glass caption unchanged.
+  const captionAppearance = root.dataset.layout === 'workspace'
+    ? {...appearance, mode:'off', colors:{...appearance.colors, tint:vars['--panel']}}
+    : appearance;
+  applyCaptionTheme(th,captionAppearance,ctx.native);
+  if(layoutChanged) window.dispatchEvent(new CustomEvent('bag-layout-change', {detail:root.dataset.layout}));
   document.querySelectorAll('section.bag-glass-settings').forEach(x=>x.refreshBagGlass?.());
 }
 mq.forEach(x=>x.addEventListener('change',applyTheme));
