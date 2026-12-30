@@ -393,6 +393,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun disconnect() { signaling.stop(); _storyPolicyConfirmed.value = null; clearPresence() }
 
     fun onNetworkAvailable(changed: Boolean) {
+        if (changed) acceptanceWatchdog.networkChanged()
         when (signaling.state.value) {
             ConnState.OFFLINE -> if (signaling.hasSession) signaling.retryPendingConnection() else connectIfReady()
             ConnState.ONLINE -> if (changed) reconnect()
@@ -851,10 +852,14 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val chat = s.chats.find { it.isGroup && af in it.members && s.messages[it.id].orEmpty().any { x -> x.fromMe && x.id == aid } }
         if (chat != null) {
             updateMessage(chat.id, aid) { msg ->
-                val by = msg.deliveredBy + af
-                msg.copy(deliveredBy = by, status = if (chat.members.filter { it != myId }.all { it in by }) MsgStatus.DELIVERED else msg.status)
+                applyGroupAcceptance(msg, af, chat.members, myId, delivered = true)
             }
-        } else if (s.messages[af].orEmpty().any { it.id == aid && it.fromMe }) setStatus(af, aid, MsgStatus.DELIVERED)
+            if (_state.value.messages[chat.id].orEmpty().any { it.id == aid && it.status != MsgStatus.SENDING })
+                acceptanceWatchdog.forget(chat.id to aid)
+        } else if (s.messages[af].orEmpty().any { it.id == aid && it.fromMe }) {
+            setStatus(af, aid, MsgStatus.DELIVERED)
+            acceptanceWatchdog.forget(af to aid)
+        }
     }
 
     private fun acceptOutgoing(m: JSONObject) {
@@ -877,8 +882,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val group = s.chats.find { it.isGroup && to in it.members && s.messages[it.id].orEmpty().any { x -> x.id == id && x.fromMe } }
         if (group != null) {
             updateMessage(group.id, id) { msg ->
-                val by = msg.acceptedBy + to
-                msg.copy(acceptedBy = by, status = if (msg.status != MsgStatus.DELIVERED && group.members.filter { it != myId }.all { it in by }) MsgStatus.SENT else msg.status)
+                applyGroupAcceptance(msg, to, group.members, myId, delivered = false)
             }
             if (_state.value.messages[group.id].orEmpty().any { it.id == id && it.status != MsgStatus.SENDING })
                 acceptanceWatchdog.forget(group.id to id)
@@ -998,9 +1002,25 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     val target = m.optString("to")
                     val mid = m.optString("id")
                     val chat = _state.value.chats.firstOrNull { it.isGroup && target in it.members && _state.value.messages[it.id].orEmpty().any { x -> x.id == mid && x.fromMe } }
-                    acceptanceWatchdog.forget((chat?.id ?: target) to mid)
-                    // A late rejection of a retransmission cannot undo a real acceptance.
-                    setStatus(chat?.id ?: target, mid, MsgStatus.FAILED, MsgStatus.SENDING)
+                    val chatId = chat?.id ?: target
+                    val identity = chatId to mid
+                    val current = _state.value.messages[chatId].orEmpty().find {
+                        it.id == mid && it.fromMe
+                    }
+                    // Temporary capacity/storage problems leave the stable message
+                    // in the durable outbox. A negative reply for a retransmission
+                    // cannot undo acceptance or delivery.
+                    when (outgoingRejectionAction(current?.status, m.optString("reason"))) {
+                        RejectionAction.IGNORE -> return
+                        RejectionAction.DEFER -> {
+                            acceptanceWatchdog.defer(identity, android.os.SystemClock.elapsedRealtime())
+                            return
+                        }
+                        RejectionAction.FAIL -> {
+                            acceptanceWatchdog.forget(identity)
+                            setStatus(chatId, mid, MsgStatus.FAILED, MsgStatus.SENDING)
+                        }
+                    }
                     if (appInForeground) {
                         val hint = when (m.optString("reason")) {
                             "recipient-update-required" -> tr("Для большого файла обновите BAG на устройствах получателя и повторите отправку.")
@@ -2053,7 +2073,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             if (!sendMessageFrame(m, messagePacket(me, to, m, key, plain, manifest))) { ok = false; break }
             else if (signaling.durableAck) noteAcceptance(m)
         }
-        if (!ok) acceptanceWatchdog.forget(m.chatId to m.id)
+        if (!ok) acceptanceWatchdog.forgetDeadline(m.chatId to m.id)
         if (ok) keyFor(me)?.let { own ->
             val sid = "s-" + m.id
             val enc = withContext(Dispatchers.Default) {
@@ -2278,7 +2298,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             val reason=upload(peer,key,m.id,"msg",body.toString(),false)
             if(reason!=null) {
                 if(reason !in setOf("network","busy","expired-or-unavailable")) fail(reason)
-                else if (group != null) acceptanceWatchdog.forget(m.chatId to m.id)
+                else if (group != null) acceptanceWatchdog.forgetDeadline(m.chatId to m.id)
                 return
             }
         }
@@ -2297,10 +2317,16 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     fun retry(m: Message) {
+        val live = _state.value.messages[m.chatId].orEmpty().find { it.id == m.id && it.fromMe } ?: return
+        if (live.status !in setOf(MsgStatus.SENDING, MsgStatus.FAILED)) return
         acceptanceWatchdog.forget(m.chatId to m.id)
-        setStatus(m.chatId, m.id, MsgStatus.SENDING)
-        if (signaling.state.value != ConnState.ONLINE) scope.launch(Dispatchers.IO) { writeState() }
-        resend(m.copy(status = MsgStatus.SENDING))
+        // A stale context menu cannot turn an accepted message into pending.
+        setStatus(m.chatId, m.id, MsgStatus.SENDING, onlyFrom = MsgStatus.FAILED)
+        if (signaling.state.value != ConnState.ONLINE) {
+            scope.launch(Dispatchers.IO) { writeState() }
+            if (signaling.hasSession) signaling.retryPendingConnection() else connectIfReady()
+        }
+        resend(live.copy(status = MsgStatus.SENDING))
     }
 
     private fun setStatus(chat: String, id: String, st: MsgStatus, onlyFrom: MsgStatus? = null) = mutate { s ->

@@ -90,6 +90,11 @@ class AnchoredMessageMenuPolicyTest {
         assertTrue(MessageMenuAction.REPLY in incoming)
         assertEquals(listOf(MessageMenuAction.RETRY, MessageMenuAction.COPY, MessageMenuAction.SELECT, MessageMenuAction.DELETE),
             messageMenuActions(msg(status = MsgStatus.FAILED), false, null, true))
+        val pending = msg(status = MsgStatus.SENDING)
+        assertTrue(MessageMenuAction.RETRY in messageMenuActions(pending, false, null, true))
+        assertFalse(MessageMenuAction.RETRY in messageMenuActions(pending, true, null, true))
+        assertFalse(MessageMenuAction.RETRY in messageMenuActions(msg(mine = false, status = MsgStatus.SENDING), false, null, true))
+        assertFalse(MessageMenuAction.RETRY in all)
         val departed = messageMenuActions(sent, true, null, true)
         assertFalse(MessageMenuAction.REPLY in departed)
         assertFalse(MessageMenuAction.EDIT in departed)

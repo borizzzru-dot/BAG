@@ -13,8 +13,8 @@ internal fun messageMenuActions(
 ): List<MessageMenuAction> = buildList {
     val failed = message.status == MsgStatus.FAILED
     if (!departed) {
-        if (failed) add(MessageMenuAction.RETRY)
-        else add(MessageMenuAction.REPLY)
+        if (message.fromMe && message.status in setOf(MsgStatus.SENDING, MsgStatus.FAILED)) add(MessageMenuAction.RETRY)
+        if (!failed) add(MessageMenuAction.REPLY)
     }
     add(MessageMenuAction.COPY)
     if (!failed && attachmentAvailable) add(MessageMenuAction.FORWARD)

@@ -60,4 +60,66 @@ class AcceptanceWatchdogTest {
         assertTrue(w.beginIfAllowed(id.first to "other-id",1L,small=true))
         assertFalse(w.beginIfAllowed(id,1L,small=true))
     }
+    @Test fun temporaryRejectionKeepsStableIdentityPendingWithBoundedRetry() {
+        val w = AcceptanceWatchdog()
+        assertTrue(w.beginIfAllowed(id, 0L, small = true))
+        w.note(id, 0L)
+        w.defer(id, 100L)
+        // Server can reply before coroutine has recorded socket enqueue.
+        w.note(id, 101L)
+        assertFalse(w.pending(id))
+        assertFalse(w.beginIfAllowed(id, 2099L, small = true))
+        // Reconnecting does not reset explicit backpressure.
+        w.clear()
+        assertFalse(w.beginIfAllowed(id, 2099L, small = true))
+        w.defer(id, 2090L) // duplicate does not stall the retry
+        assertTrue(w.beginIfAllowed(id, 2350L, small = true))
+        w.note(id, 2350L)
+        w.defer(id, 2400L)
+        assertFalse(w.expired(setOf(id), 6000L))
+        assertFalse(w.beginIfAllowed(id, 6399L, small = false))
+        assertTrue(w.beginIfAllowed(id, 6900L, small = false))
+        w.forget(id) // authenticated late acceptance settles the same ID
+        assertFalse(w.expired(emptySet(), 60_000L))
+        assertTrue(w.beginIfAllowed(id, 6901L, small = true))
+    }
+    @Test fun onlyKnownTemporaryRejectionsAreRetriable() {
+        for (reason in listOf("storage", "queue-full", "file-storage-full", "offline", "push-failed"))
+            assertTrue(reason, retryableMessageRejection(reason))
+        for (reason in listOf("unknown-account", "recipient-update-required", "bad-frame", "file-incomplete", ""))
+            assertFalse(reason, retryableMessageRejection(reason))
+    }
+    @Test fun backoffCapsAndGroupSendCannotEraseIt() {
+        val w = AcceptanceWatchdog()
+        var now = 100L
+        for (delay in listOf(2000L, 4000L, 8000L, 16000L, 32000L, 64000L, 128000L, 256000L, 300000L, 300000L)) {
+            w.defer(id, now)
+            w.forgetDeadline(id)
+            assertFalse(w.beginIfAllowed(id, now + delay - 1, small = true))
+            now += delay + delay / 8
+            assertTrue(w.beginIfAllowed(id, now, small = true))
+        }
+        w.defer(id, now)
+        assertFalse(w.expired(emptySet(), now))
+        assertTrue(w.beginIfAllowed(id, now, small = true))
+    }
+    @Test fun rejectionAndPartialGroupDeliveryKeepHonestStatus() {
+        val group = listOf("mine", "alice", "bob")
+        var message = Message("stable-id", "g-x", true, "text", 1L, MsgStatus.SENDING)
+        message = applyGroupAcceptance(message, "alice", group, "mine", delivered = true)
+        org.junit.Assert.assertEquals(setOf("alice"), message.acceptedBy)
+        org.junit.Assert.assertEquals(setOf("alice"), message.deliveredBy)
+        org.junit.Assert.assertEquals(MsgStatus.SENDING, message.status)
+        org.junit.Assert.assertEquals(RejectionAction.DEFER, outgoingRejectionAction(message.status, "queue-full"))
+        org.junit.Assert.assertEquals(RejectionAction.FAIL, outgoingRejectionAction(message.status, "unknown-account"))
+        message = applyGroupAcceptance(message, "bob", group, "mine", delivered = false)
+        org.junit.Assert.assertEquals(MsgStatus.SENT, message.status)
+        org.junit.Assert.assertEquals(RejectionAction.IGNORE, outgoingRejectionAction(message.status, "storage"))
+        message = applyGroupAcceptance(message, "bob", group, "mine", delivered = true)
+        org.junit.Assert.assertEquals(MsgStatus.DELIVERED, message.status)
+        org.junit.Assert.assertEquals(message, applyGroupAcceptance(message, "alice", group, "mine", delivered = false))
+        org.junit.Assert.assertEquals(RejectionAction.IGNORE, outgoingRejectionAction(message.status, "unknown-account"))
+        org.junit.Assert.assertEquals(RejectionAction.IGNORE, outgoingRejectionAction(MsgStatus.FAILED, "storage"))
+        org.junit.Assert.assertEquals(RejectionAction.IGNORE, outgoingRejectionAction(null, "storage"))
+    }
 }

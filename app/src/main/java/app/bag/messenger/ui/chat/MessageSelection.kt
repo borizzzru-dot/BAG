@@ -158,7 +158,8 @@ internal fun MessageSelectionBar(
                             DropdownMenuItem({ Text(if (pinnedId == single.id) tr("Открепить") else tr("Закрепить")) }, { menu = false; onPin(single) })
                         if (canEditSelectedMessage(single))
                             DropdownMenuItem({ Text(tr("Изменить")) }, { menu = false; onEdit(single) })
-                    } else if (single.status == MsgStatus.FAILED && !departed) {
+                    }
+                    if (single.fromMe && single.status in setOf(MsgStatus.SENDING, MsgStatus.FAILED) && !departed) {
                         DropdownMenuItem({ Text(tr("Повторить отправку")) }, { menu = false; onRetry(single) })
                     }
                     if (single.status != MsgStatus.FAILED)
