@@ -371,6 +371,52 @@ test('polite simultaneous offer rollback answers peer first and reoffers own pen
  assert.equal(sent[0].sdpType,'answer');assert.equal(sent[1].sdpType,'offer');cm.hangUp();
 });
 
+test('new desktop renegotiation turn is exclusive, remote offer is answered without rollback and release follows answer',async()=>{
+ const {cm,sent,signal}=scopedFixture();
+ cm.s={peer:'a-peer',phase:'active',dualVideo:true,serialReneg:true};cm.callScope=new CallScope('serial','bbbbbbbbbbbb',true);cm.remoteSet=true;cm.renegPending=true;
+ const trace=[];
+ const pc={signalingState:'stable',getTransceivers:()=>[],getSenders:()=>[],
+  async setLocalDescription(d){trace.push('local:'+d.type);this.localDescription=d;this.signalingState=d.type==='offer'?'have-local-offer':'stable';},
+  async setRemoteDescription(d){trace.push('remote:'+d.type);this.signalingState=d.type==='offer'?'have-remote-offer':'stable';},
+  async createAnswer(){return {type:'answer',sdp:'v=0'};},async createOffer(){trace.push('offer');return {type:'offer',sdp:'v=0'};},close(){}};
+ cm.pc=pc;
+ try{
+  await signal({type:'call-sdp',cid:'serial',sdpType:'offer',sdp:'v=0'});
+  await routeUntil(()=>sent.some(m=>m.rnControl==='request'));
+  assert.deepEqual(trace,['remote:offer','local:answer']);
+  const id=sent.find(m=>m.rnControl==='request').rnTurn;
+  await signal({type:'call-sdp',cid:'serial',rnControl:'grant',rnTurn:'wrong'});assert.equal(trace.includes('offer'),false);
+  await signal({type:'call-sdp',cid:'serial',rnControl:'grant',rnTurn:id});
+  assert.equal(sent.find(m=>m.sdpType==='offer').rnTurn,id);assert.equal(pc.signalingState,'have-local-offer');
+  assert.equal(sent.some(m=>m.rnControl==='release'),false);
+  await signal({type:'call-sdp',cid:'serial',sdpType:'answer',sdp:'v=0'});
+  assert.equal(sent.find(m=>m.rnControl==='release').rnTurn,id);
+  await signal({type:'call-sdp',cid:'serial',rnControl:'ack',rnTurn:id});assert.equal(cm.serialTurn.released,null);
+  assert.equal(trace.includes('local:rollback'),false);
+ }finally{cm.hangUp();}
+});
+
+test('new desktop coordinator grants only a stable turn and waits until release before own offer',async()=>{
+ const {cm,sent,signal}=scopedFixture();cm.c.me='0-user';
+ cm.s={peer:'a-peer',phase:'active',dualVideo:true,serialReneg:true};cm.callScope=new CallScope('serial','bbbbbbbbbbbb',true);cm.remoteSet=true;cm.renegPending=true;
+ const trace=[];
+ const pc={signalingState:'have-local-offer',getTransceivers:()=>[],getSenders:()=>[],
+  async setLocalDescription(d){trace.push('local:'+d.type);this.localDescription=d;this.signalingState=d.type==='offer'?'have-local-offer':'stable';},
+  async setRemoteDescription(d){trace.push('remote:'+d.type);this.signalingState=d.type==='offer'?'have-remote-offer':'stable';},
+  async createAnswer(){return {type:'answer',sdp:'v=0'};},async createOffer(){trace.push('offer');return {type:'offer',sdp:'v=0'};},close(){}};
+ cm.pc=pc;
+ try{
+  await signal({type:'call-sdp',cid:'serial',rnControl:'request',rnTurn:'one'});assert.equal(sent.length,0);
+  await signal({type:'call-sdp',cid:'serial',sdpType:'answer',sdp:'v=0'});await routeUntil(()=>sent.some(m=>m.rnControl==='grant'));
+  assert.equal(sent.find(m=>m.rnControl==='grant').rnTurn,'one');assert.equal(trace.includes('offer'),false);
+  await signal({type:'call-sdp',cid:'serial',sdpType:'offer',sdp:'v=0',rnTurn:'wrong'});assert.equal(trace.includes('remote:offer'),false);
+  await signal({type:'call-sdp',cid:'serial',sdpType:'offer',sdp:'v=0',rnTurn:'one'});
+  assert.equal(sent.some(m=>m.sdpType==='answer'),true);assert.equal(trace.includes('offer'),false);
+  await signal({type:'call-sdp',cid:'serial',rnControl:'release',rnTurn:'one'});
+  assert.equal(sent.find(m=>m.rnControl==='ack').rnTurn,'one');assert.equal(sent.some(m=>m.sdpType==='offer'),true);assert.equal(trace.includes('local:rollback'),false);
+ }finally{cm.hangUp();}
+});
+
 test('stale initial media permission cannot attach a microphone to a newer call',async()=>{
  let releaseOld,requested=0;const old=track('audio'),fresh=track('audio');old.id='old';fresh.id='fresh';
  const p=new Promise(resolve=>releaseOld=()=>resolve(new MediaStream([old])));

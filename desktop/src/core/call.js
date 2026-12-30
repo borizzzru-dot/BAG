@@ -55,7 +55,7 @@ export class CallManager extends Emitter {
     const initial=o.type==='call-offer'||o.type==='call-answer'&&this.s?.dualVideo;
     const negotiated=o.type==='call-sdp'&&this.s?.dualVideo;
     const mid=this.shareTx?.mid;
-    const roles=initial||negotiated?{dv:1,cameraOn:!!(this.cam&&this.cam.enabled),...(negotiated&&typeof mid==='string'?{screenMid:mid}:{})}:{};
+    const roles=initial||negotiated?{dv:1,...(initial?{rn:1}:{}),cameraOn:!!(this.cam&&this.cam.enabled),...(negotiated&&typeof mid==='string'?{screenMid:mid}:{})}:{};
     return this.c.sendCall({...o,...roles,...(this.callScope?.fields(o.to===this.c.me)||{})});
   }
   #rememberRemoteScreenMid(m){
@@ -232,7 +232,9 @@ export class CallManager extends Emitter {
   }
   async #restartIceNow(pc) {
     const s = this.s;
-    if (!s || !pc || pc.signalingState!=='stable' || this.making || this.restartAttempts>=4) return;
+    if (!s || !pc || this.restartAttempts>=4) return;
+    if(s.serialReneg){this.restartAttempts++;this.serialIceRestart=true;this.renegPending=true;return this.#renegotiateNow(pc);}
+    if(pc.signalingState!=='stable'||this.making)return;
     this.restartAttempts++; this.making=true;
     try {
       const offer = await pc.createOffer({ iceRestart: true });
@@ -253,21 +255,82 @@ export class CallManager extends Emitter {
       if (route && this.pc===pc) this.#set({ route });
     } catch {}
   }
+  // New desktop peers negotiate one exclusive offer turn. Chromium's encoded
+  // receiver can stall after glare rollback even while RTP packets arrive.
+  // Older Android/Windows peers keep the existing perfect-negotiation path.
+  #serialState(){
+    return this.serialTurn||={request:null,owned:null,remoteRequest:null,grant:null,released:null,lastRelease:null};
+  }
+  #serialSend(control,id){
+    return this.#sendSignal({type:'call-sdp',to:this.s.peer,rnControl:control,rnTurn:id});
+  }
+  #serialWake(pc){
+    if(this.pc!==pc||!this.s?.serialReneg||this.timers.serial)return;
+    this.timers.serial=setTimeout(()=>{delete this.timers.serial;if(this.pc===pc)this.#renegotiate().catch(e=>this.#log(String(e)));},800);
+  }
+  async #serialCanOffer(pc){
+    const t=this.#serialState();
+    if(this.c.me<this.s.peer){
+      if(t.grant)return false;
+      if(t.remoteRequest){
+        const id=t.remoteRequest;t.remoteRequest=null;t.grant=id;
+        const ok=await this.#serialSend('grant',id);
+        if(this.pc===pc&&!ok){t.grant=null;t.remoteRequest=id;this.#serialWake(pc);}
+        return false;
+      }
+      return true;
+    }
+    if(t.released){await this.#serialSend('release',t.released);this.#serialWake(pc);return false;}
+    if(t.owned){
+      if(this.renegPending)return true;
+      await this.#serialRelease(pc);return false;
+    }
+    if(!this.renegPending)return false;
+    t.request||=crypto.randomUUID();
+    await this.#serialSend('request',t.request);this.#serialWake(pc);return false;
+  }
+  async #serialRelease(pc){
+    const t=this.#serialState(),id=t.owned;if(!id)return;
+    t.owned=null;t.released=id;t.request=null;
+    await this.#serialSend('release',id);this.#serialWake(pc);
+  }
+  async #serialControl(pc,m){
+    const id=scopedCallId(m.rnTurn);if(!id)return;
+    const t=this.#serialState(),coord=this.c.me<this.s.peer;
+    if(coord&&m.rnControl==='request'){
+      if(t.grant===id){await this.#serialSend('grant',id);return;}
+      if(t.lastRelease===id){await this.#serialSend('ack',id);return;}
+      if(!t.grant)t.remoteRequest=id;
+    }else if(!coord&&m.rnControl==='grant'){
+      if(t.request!==id||t.released)return;
+      t.owned=id;
+    }else if(coord&&m.rnControl==='release'){
+      if(t.grant!==id&&t.lastRelease!==id)return;
+      if(t.grant===id){t.grant=null;t.lastRelease=id;}
+      await this.#serialSend('ack',id);
+    }else if(!coord&&m.rnControl==='ack'){
+      if(t.released!==id)return;t.released=null;
+    }else return;
+    if(this.pc===pc)await this.#renegotiateNow(pc);
+  }
   #renegotiate() {
     const pc=this.pc;return this.#queuePc(pc,()=>this.#renegotiateNow(pc));
   }
   async #renegotiateNow(pc) {
     const s = this.s;
-    if (!s || !pc || !this.renegPending || this.making || pc.signalingState !== 'stable' || !this.remoteSet) return;
+    if (!s || !pc || this.making || pc.signalingState !== 'stable' || !this.remoteSet) return;
+    if(s.serialReneg&&!(await this.#serialCanOffer(pc)))return;
+    if(!this.renegPending||this.pc!==pc)return;
     this.renegPending = false;
     this.#xHook();
     this.making = true;
     try {
-      const offer = await pc.createOffer(); if (this.pc!==pc || pc.signalingState !== 'stable') return;
+      const restart=!!this.serialIceRestart;this.serialIceRestart=false;
+      const offer = await pc.createOffer(restart?{iceRestart:true}:undefined); if (this.pc!==pc || pc.signalingState !== 'stable') return;
       await pc.setLocalDescription(offer);
       if(this.pc!==pc||this.s?.peer!==s.peer)return;
-      await this.#sendSignal({ type: 'call-sdp', to: s.peer, sdpType: 'offer', sdp: pc.localDescription.sdp });
-    } finally { if(this.pc===pc) { this.making = false; if (this.renegPending && pc.signalingState === 'stable') queueMicrotask(() => this.#renegotiate().catch(e => console.error('reneg', e))); } }
+      await this.#sendSignal({ type: 'call-sdp', to: s.peer, sdpType: 'offer', sdp: pc.localDescription.sdp,...(s.serialReneg&&this.serialTurn?.owned?{rnTurn:this.serialTurn.owned}:{}) });
+    } catch(e){if(this.pc===pc&&s.serialReneg&&pc.signalingState==='stable'){this.renegPending=true;this.#serialWake(pc);}throw e;} finally { if(this.pc===pc) { this.making = false; if (this.renegPending && pc.signalingState === 'stable'&&!this.timers.serial) queueMicrotask(() => this.#renegotiate().catch(e => console.error('reneg', e))); } }
   }
 
   // ---------- публичное API ----------
@@ -681,7 +744,7 @@ export class CallManager extends Emitter {
         if (m.xk) { try { this.peerXk = fromB64(m.xk); } catch { this.peerXk = null; } }
         if (this.getPrefs().xenc === 'required' && !this.peerXk) { this.#rejectOffer(m,'noenc'); this.emit('notice', 'Входящий звонок отклонён: у собеседника нет шифрования кадров (включён режим «Обязательно»)'); return; }
         this.pendingOffer = m.sdp; this.pendingIce = []; this.remoteSet = false;
-        this.s = { peer: from, video: !!m.video, incoming: true, phase: 'ringing', micOn: true, camOn: !!m.video, sharing: false, peerSharing: false, dualVideo:m.dv===1, peerCamOn:typeof m.cameraOn==='boolean'?m.cameraOn:!!m.video, startedAt: null, route: '', ice: '' };
+        this.s = { peer: from, video: !!m.video, incoming: true, phase: 'ringing', micOn: true, camOn: !!m.video, sharing: false, peerSharing: false, dualVideo:m.dv===1, serialReneg:m.dv===1&&m.rn===1, peerCamOn:typeof m.cameraOn==='boolean'?m.cameraOn:!!m.video, startedAt: null, route: '', ice: '' };
         this.emit('session', this.s);
         if (glare) { this.accept(); return; }
         this.#ring();
@@ -692,7 +755,7 @@ export class CallManager extends Emitter {
       case 'call-answer': {
         const s = this.s, pc=this.pc; if (!s || from !== s.peer || s.incoming || s.phase!=='ringing' || !pc || typeof m.sdp!=='string' || !m.sdp || m.sdp.length>262144 || !this.#match(m,true)) return;
         clearTimeout(this.timers.ring); this.#ringback(false);
-        this.#set({ phase: 'connecting',dualVideo:m.dv===1,peerCamOn:typeof m.cameraOn==='boolean'?m.cameraOn:!!s.video });
+        this.#set({ phase: 'connecting',dualVideo:m.dv===1,serialReneg:m.dv===1&&m.rn===1,peerCamOn:typeof m.cameraOn==='boolean'?m.cameraOn:!!s.video });
         this.timers.conn = setTimeout(() => { if (this.s && !this.s.startedAt) this.#finish('Не удалось установить соединение. Проверьте интернет у обоих', 'failed'); }, CONNECT_MS);
         if (this.xst) { if (m.xa) this.#xOn(); else if (this.xst.required) return this.#finish('Собеседник не поддерживает шифрование кадров (режим «Обязательно»)', 'failed'); else { this.xst = null; this.#log('Собеседник без шифрования кадров'); } }
         try { await pc.setRemoteDescription({ type:'answer',sdp:m.sdp }); if(this.pc!==pc)return; this.remoteSet=true; await this.#drainPendingIce(pc); }
@@ -707,10 +770,13 @@ export class CallManager extends Emitter {
           if(typeof m.share==='boolean')patch.peerSharing=m.share;
           if(this.s.dualVideo&&m.dv===1&&typeof m.cameraOn==='boolean')patch.peerCamOn=m.cameraOn;
           if(Object.keys(patch).length)this.#set(patch);
+          if(this.s.serialReneg&&m.rnControl){await this.#serialControl(pc,m);return;}
           if(!this.remoteSet||typeof m.sdp!=='string'||!m.sdp||m.sdp.length>262144)return;
           if(m.sdpType==='offer'){
             const collision=this.making||pc.signalingState!=='stable';
             const polite=this.c.me>from;
+            if(this.s.serialReneg&&collision){this.#log('Отложено неожиданное встречное SDP');return;}
+            if(this.s.serialReneg){const turn=this.serialTurn;if(this.c.me<from?(!turn?.grant||m.rnTurn!==turn.grant):!!turn?.owned)return;}
             if(collision&&!polite)return;
             // With polite rollback, the unnegotiated local share/camera/audio
             // transceivers still need an offer after answering the remote one.
@@ -735,8 +801,9 @@ export class CallManager extends Emitter {
             try{await pc.setRemoteDescription({type:'answer',sdp:m.sdp});}
             catch(e){if(this.pc===pc)this.remoteScreenMid=oldMid;throw e;}
             if(this.pc!==pc)return;this.#xHook();
+            if(this.s.serialReneg&&this.c.me>from&&this.serialTurn?.owned)await this.#serialRelease(pc);
           }
-          if(this.pc===pc){this.emit('remote',this.remote);if(this.renegPending&&pc.signalingState==='stable')queueMicrotask(()=>this.#renegotiate().catch(e=>this.#log(String(e))));}
+          if(this.pc===pc){this.emit('remote',this.remote);if((this.renegPending||this.s.serialReneg)&&pc.signalingState==='stable')queueMicrotask(()=>this.#renegotiate().catch(e=>this.#log(String(e))));}
         });
       }
       case 'ice': {
@@ -769,7 +836,7 @@ export class CallManager extends Emitter {
     this.ls = null;
   }
   #closePc() { const pc = this.pc; this.pc = null; this.sysSender = null;this.cameraTx=null;this.shareTx=null;this.remoteScreenMid=null;this.roleStreams={}; if (pc) { pc.onicecandidate = pc.ontrack = pc.oniceconnectionstatechange = pc.onnegotiationneeded = pc.onsignalingstatechange = null; try { pc.close(); } catch {} } }
-  #reset() { this.audioRoute.stop();this.talking=false;for (const k of Object.keys(this.timers)) clearTimeout(this.timers[k]); this.timers = {}; this.pendingIce = []; this.iceQueue = []; this.callScope=null; this.tuning=null; this.making = false; this.renegPending = false; this.xst = null; this.xkRaw = null; this.peerXk = null; }
+  #reset() { this.audioRoute.stop();this.talking=false;for (const k of Object.keys(this.timers)) clearTimeout(this.timers[k]); this.timers = {}; this.pendingIce = []; this.iceQueue = []; this.callScope=null; this.tuning=null; this.making = false; this.renegPending = false; this.serialTurn=null;this.serialIceRestart=false;this.xst = null; this.xkRaw = null; this.peerXk = null; }
   #finish(note, result) {
     const s = this.s; if (!s) return;
     const dur = s.startedAt ? Date.now() - s.startedAt : 0;
