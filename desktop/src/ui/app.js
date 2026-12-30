@@ -1,6 +1,7 @@
 import './stt.js';
 import './diag.js';
 import { captionInset } from './caption-style.js';
+import { ChatHistory, SIDEBAR_WIDTH, normalizeSidebarWidth } from './workspace-style.js';
 import { createDetachedChat, uiDocument, onUiDocumentClose } from './detached-chat.js';
 import { mediaPicker } from './media-picker.js';
 import { klipySession, klipyCard, disposeKlipySession } from './klipy-ui.js';
@@ -12,7 +13,7 @@ import { isValidCode, normalizeCode } from '../core/crypto.js';
 import { h, $, clear, avatar, avatarColor, fmtClock, fmtListTime, fmtDay, fmtSize, linkify, badgeIcon, setAvatarSource } from './util.js';
 import { ico } from './icons.js';
 import { qrSvg } from './qr.js';
-import { ctx, toast, errText, applyTheme, open as openUrl } from './ctx.js';
+import { ctx, toast, errText, applyTheme, savePrefs, open as openUrl } from './ctx.js';
 import { loadStateEx, saveState, getBlob, wipe, createAttachmentIO } from './store.js';
 import { openSettings, openInfo, openEventDialog, openContactPicker, confirmBox, cmpVer, modal } from './dialogs.js';
 import { openContacts, openCallHistory, openStories } from './social-ui.js';
@@ -37,6 +38,7 @@ const DEFAULT_SERVER = 'wss://bag.al29bag.site';
 let ui = {};                       // ссылки на живые элементы основного экрана
 let renderQ = 0;
 let detached=null;
+let chatHistory=new ChatHistory(),quickMenuSeq=0;
 function chatFocus(f){const c=ctx.client;if(!c)return;const doc=ui.chat?.ownerDocument||document;c.focused=doc===document&&typeof f==='boolean'?f:doc.hasFocus();if(c.focused&&ctx.openChat){c.markRead(ctx.openChat);if(doc!==document)window.dispatchEvent(new CustomEvent('bag-detached-chat-read',{detail:ctx.openChat}));}if(!c.focused)stopInlinePreview();native.attention(false);queue();}
 ctx.closeDetachedCallChat=()=>detached?.redock({force:true})??true;
 ctx.prepareDetachedChatForShare=()=>detached?.redock()??true;
@@ -63,6 +65,7 @@ ctx.setCallChat = (on, peer) => {
   const app = document.querySelector('.app'); on = !!on && !!app;
   ctx.callChat = on; app?.classList.toggle('callchat', on);
   if (on && peer && ctx.openChat !== peer) openChat(peer);
+  syncCaptionNav();
   queue();
   if (on) setTimeout(() => ui.chat?.querySelector('textarea')?.focus(), 80);
 };
@@ -221,10 +224,13 @@ function startMain(st) {
 
   const side = h('div', { class: 'side' });
   const chat = h('div', { class: 'chat' });
-  root.append(h('div', { class: 'app' }, side, chat));
-  ui = { side, chat };
+  const rail = h('nav',{class:'workspace-rail','aria-label':'Навигация BAG'});
+  const app=h('div',{class:'app'},rail,side,chat);
+  root.append(app);
+  ui = { side, chat, rail, app };
+  chatHistory=new ChatHistory();
   chat.addEventListener('play',guardPlay,true);chat.addEventListener('volumechange',guardVolume,true);
-  buildSide(); renderChatPane();
+  buildSide(); buildWorkspaceRail(); installSidebarResize(); installCaptionNav(); renderChatPane();
   initCallUI(); initGroupUI();
   client.start();
   checkUpdates();
@@ -253,8 +259,104 @@ function buildSide() {
   ui.banner = h('div');
   ui.search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const t = ui.search.value.trim().toLowerCase(); const first = ui.list.querySelector('.chat-i'); if (first) first.click(); else if (/^[a-z0-9_]{4,20}$/.test(t)) startByLookup(t); } });
   ui.meAv = h('div');
-  ui.socialNav=h('nav',{class:'social-nav','aria-label':'Разделы BAG'},h('button',{type:'button',onclick:openContacts},'Контакты'),h('button',{type:'button',onclick:()=>{ctx.folder=ctx.folder==='archive'?'all':'archive';renderSide();}},'Архив'),h('button',{type:'button',onclick:openCallHistory},'Звонки'),h('button',{type:'button',onclick:openStories},'Истории'));
-  ui.side.append(h('div', { class: 'side-h' }, h('div', { class: 'me', role:'button',tabIndex:0,'aria-label':'Ваш профиль',onkeydown:keyboardClick,onclick: () => openSettings('profile') }, ui.meAv, h('div', { class: 'grow' }, ui.meName, ui.conn)), h('button', { class: 'ibtn', title: 'Создать группу', onclick: () => openCreateGroup() }, ico('users')), h('button', { class: 'ibtn', title: 'Групповой звонок', onclick: () => openGroupPicker() }, ico('video')), h('button', { class: 'ibtn', title: 'Настройки', onclick: () => openSettings() }, ico('gear'))), ui.banner, ui.socialNav, h('div', { class: 'search' }, ui.search), ui.list);
+  const toggleArchive=()=>{ctx.folder=ctx.folder==='archive'?'all':'archive';renderSide();};
+  ui.socialNav=h('nav',{class:'social-nav','aria-label':'Разделы BAG'},h('button',{type:'button',onclick:openContacts},'Контакты'),h('button',{type:'button',onclick:toggleArchive},'Архив'),h('button',{type:'button',onclick:openCallHistory},'Звонки'),h('button',{type:'button',onclick:openStories},'Истории'));
+  ui.quickMic=h('button',{type:'button',class:'ibtn workspace-only workspace-mic',title:'Микрофон: настройки','aria-label':'Микрофон: настройки',onclick:()=>{
+    if (ctx.group?.active) {const status=ctx.group.snapshot();if(status?.phase==='active')ctx.group.setMic(!status.micOn);else openSettings('audio');}
+    else if(ctx.calls?.s?.phase==='active'||ctx.calls?.s?.startedAt)ctx.calls.toggleMic();
+    else openSettings('audio');
+  }},ico('mic'));
+  ui.quickInput=h('button',{type:'button',class:'ibtn workspace-only workspace-input-device',title:'Выбрать микрофон','aria-label':'Выбрать микрофон',onclick:()=>quickAudioDevices('mic',ui.quickInput)},ico('down'));
+  ui.quickOutput=h('button',{type:'button',class:'ibtn workspace-only workspace-output-device',title:'Выбрать динамики / наушники','aria-label':'Выбрать динамики / наушники',onclick:()=>quickAudioDevices('spk',ui.quickOutput)},ico('headset'));
+  ui.side.append(h('div', { class: 'side-h' }, h('div', { class: 'me', role:'button',tabIndex:0,'aria-label':'Ваш профиль',onkeydown:keyboardClick,onclick: () => openSettings('profile') }, ui.meAv, h('div', { class: 'grow' }, ui.meName, ui.conn)), h('button', { class: 'ibtn', title: 'Создать группу', onclick: () => openCreateGroup() }, ico('users')), h('button', { class: 'ibtn', title: 'Групповой звонок', onclick: () => openGroupPicker() }, ico('video')),ui.quickMic,ui.quickInput,ui.quickOutput, h('button', { class: 'ibtn', title: 'Настройки', onclick: () => openSettings() }, ico('gear'))), ui.banner, ui.socialNav, h('div', { class: 'search' }, ui.search), ui.list);
+  const micState=()=>{const s=ctx.group?.active?ctx.group.snapshot():ctx.calls?.s;const available=!!(s&&(s.phase==='active'||s.startedAt));const on=available&&!!s.micOn;
+    const label=available?(on?'Выключить микрофон':'Включить микрофон'):'Микрофон: настройки';
+    ui.quickMic.title=label;ui.quickMic.setAttribute('aria-label',label);
+    if(available)ui.quickMic.setAttribute('aria-pressed',String(!on));else ui.quickMic.removeAttribute('aria-pressed');
+    ui.quickMic.classList.toggle('muted',available&&!on);ui.quickMic.replaceChildren(ico(available&&!on?'micOff':'mic'));
+  };
+  ctx.calls.on('session',micState);ctx.group.on('state',micState);micState();
+}
+async function quickAudioDevices(key,button) {
+  const seq=++quickMenuSeq;let devices;
+  try { devices=await navigator.mediaDevices.enumerateDevices(); } catch {toast('Не удалось получить список аудиоустройств');return;}
+  if(seq!==quickMenuSeq||!button.isConnected||!button.getClientRects().length||document.querySelector('.ov,.social-dialog[open]'))return;
+  const kind = key==='mic'?'audioinput':'audiooutput';
+  const set = v=>{
+    ctx.prefs[key]=v;savePrefs();
+    if(key==='mic'){
+      const call=ctx.group?.active?ctx.group:ctx.calls;
+      void call?.switchMic(v).catch(()=>toast('Не удалось переключить микрофон'));
+    }else window.dispatchEvent(new Event('bag-sink'));
+  };
+  const items=[['','Автоматически (гарнитура)'],['default','Системное по умолчанию'],...devices.filter(d=>d.kind===kind&&d.deviceId&&!['default','communications'].includes(d.deviceId)).map((d,i)=>[d.deviceId,d.label||(key==='mic'?'Микрофон ':'Динамики / наушники ')+(i+1)])];
+  const selected=ctx.prefs[key]||'';
+  const rect=button.getBoundingClientRect();
+  const range=(title,k)=>{const number=h('b',null,(ctx.prefs[k]??100)+'%');
+    return h('label',{class:'field'},h('span',null,title+': ',number),h('input',{type:'range',min:0,max:100,step:5,value:ctx.prefs[k]??100,'aria-label':title,oninput:e=>{ctx.prefs[k]=Number(e.target.value);number.textContent=ctx.prefs[k]+'%';savePrefs();window.dispatchEvent(new Event('bag-prefs'));}}));};
+  menu({doc:document,clientX:rect.left,clientY:rect.top-6,above:true,className:'workspace-device-menu'},[
+    ...items.map(([id,label])=>[(selected===id?'✓  ':'　 ')+label,()=>set(id)]),
+    ...(selected&&!items.some(([id])=>id===selected)?[['Недоступно выбранное устройство',()=>openSettings('audio')]]:[]),
+    ...(key==='spk'?[[range('Громкость голоса','vol'),null,'node'],[range('Громкость экрана','volSys'),null,'node']]:[]),
+    ['Настройки аудио…',()=>openSettings('audio')]
+  ]);
+}
+function buildWorkspaceRail(){
+  const button=(id,label,icon,fn)=>{
+    const b=h('button',{type:'button',title:label,'aria-label':label,dataset:{rail:id},onclick:fn},ico(icon));
+    ui.rail.append(b);return b;
+  };
+  ui.railChats=button('chats','Чаты','chat',()=>{ctx.folder='all';ui.search.value='';renderSide();ui.search.focus();});
+  button('contacts','Контакты','users',openContacts);
+  button('calls','Звонки','phone',openCallHistory);
+  button('stories','Истории','image',openStories);
+  ui.railArchive=button('archive','Архив','file',()=>{ctx.folder=ctx.folder==='archive'?'all':'archive';renderSide();});
+}
+function installSidebarResize(){
+  const separator=h('div',{class:'workspace-resizer',role:'separator',tabIndex:0,'aria-label':'Ширина списка чатов','aria-orientation':'vertical','aria-valuemin':SIDEBAR_WIDTH.min,'aria-valuemax':SIDEBAR_WIDTH.max});
+  ui.side.append(separator);
+  let width=normalizeSidebarWidth(ctx.prefs.sideWidth),pointer=null,startX=0,startWidth=0;
+  const draw=()=>{ui.app.style.setProperty('--bag-side-width',width+'px');separator.setAttribute('aria-valuenow',String(width));};
+  const set=v=>{width=normalizeSidebarWidth(v);draw();};
+  const persist=()=>{ctx.prefs.sideWidth=width;savePrefs();};
+  function finish(e){if(e.pointerId!==pointer)return;pointer=null;separator.classList.remove('dragging');persist();}
+  separator.addEventListener('pointerdown',e=>{
+    if(e.button!==0||pointer!==null)return;
+    e.preventDefault();pointer=e.pointerId;startX=e.clientX;startWidth=ui.side.getBoundingClientRect().width;separator.setPointerCapture(pointer);separator.classList.add('dragging');
+  });
+  separator.addEventListener('pointermove',e=>{if(e.pointerId===pointer)set(startWidth+e.clientX-startX);});
+  separator.addEventListener('pointerup',finish);separator.addEventListener('pointercancel',finish);separator.addEventListener('lostpointercapture',finish);
+  separator.addEventListener('dblclick',()=>{set(SIDEBAR_WIDTH.initial);persist();});
+  separator.addEventListener('keydown',e=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+    e.stopPropagation();e.preventDefault();
+    const current=ui.side.getBoundingClientRect().width;
+    set(e.key==='Home'?SIDEBAR_WIDTH.min:e.key==='End'?SIDEBAR_WIDTH.max:current+(e.key==='ArrowRight'?16:-16));persist();
+  });
+  draw();
+}
+const validHistoryPeer=peer=>peer===null||peer===ctx.client?.me||!!ctx.client?.state.chats[peer];
+function syncCaptionNav(){
+  const active=!!ctx.client&&!ctx.callChat;
+  if(!ui.captionBack)return;
+  ui.captionBack.disabled=!active||!chatHistory.candidate(-1,validHistoryPeer);
+  ui.captionForward.disabled=!active||!chatHistory.candidate(1,validHistoryPeer);
+  ui.captionTitle.textContent=ctx.openChat?ctx.client.nameOf(ctx.openChat):'Чаты';
+}
+function navigateHistory(direction){
+  if(ctx.callChat||document.querySelector('.ov,.social-dialog[open],.bag-media-overlay,dialog[open]'))return;
+  const next=chatHistory.candidate(direction,validHistoryPeer);
+  if(next&&openChat(next.peer,null,false))chatHistory.commit(next);
+  syncCaptionNav();
+}
+function installCaptionNav(){
+  const drag=document.querySelector('#bag-caption .bag-caption-drag');if(!drag)return;
+  ui.captionBack=h('button',{class:'caption-nav-button',type:'button',title:'Назад (Alt+←)','aria-label':'Назад',onclick:()=>navigateHistory(-1)},ico('back'));
+  ui.captionForward=h('button',{class:'caption-nav-button caption-forward',type:'button',title:'Вперёд (Alt+→)','aria-label':'Вперёд',onclick:()=>navigateHistory(1)},ico('back'));
+  ui.captionTitle=h('div',{class:'caption-view-title','aria-live':'polite'});
+  drag.append(h('div',{class:'caption-navigation'},ui.captionBack,ui.captionForward),ui.captionTitle);
+  syncCaptionNav();
+
 }
 
 function lastOf(peer) { const l = ctx.client.state.messages[peer]; return l?.[l.length - 1]; }
@@ -270,6 +372,9 @@ function renderSide() {
   const c = ctx.client, st = c.state, p = st.profile;
   ui.meName.textContent = p.name; clear(ui.meAv).append(avatar(p.id, p.name, 40));
   ui.conn.textContent = { online: 'в сети', connecting: 'подключение…', offline: 'нет соединения' }[c.conn]; ui.conn.className = 'conn ' + c.conn;
+  const arch=ctx.folder==='archive';
+  ui.railChats?.setAttribute('aria-current',arch?'false':'page');ui.railArchive?.setAttribute('aria-current',arch?'page':'false');
+  syncCaptionNav();
   const q = ui.search.value.trim().toLowerCase();
   const ids = new Set(Object.keys(st.chats)); ids.add(c.me);
   let rows = [...ids].map((id) => ({ id, name: c.nameOf(id), last: lastOf(id), ch: st.chats[id] || { unread: 0, lastTime: 0 } }));
@@ -352,7 +457,7 @@ function menu(e, items) {
   const onKey = (ev) => { if(!m.isConnected){close();return;}if (ev.key === 'Escape') {ev.preventDefault();ev.stopImmediatePropagation();close();} };
   let closed=false,off=()=>{};
   const close = () => { if(closed)return;closed=true;off();m.remove();doc.removeEventListener('mousedown', onDown, true);doc.removeEventListener('keydown', onKey, true);win.removeEventListener('blur', close); };
-  const m = h('div', { class: 'menu' }, items.filter(Boolean).map(([l, fn, cls, icon]) => cls === 'rxrow'
+  const m = h('div', { class: 'menu'+(e.className?' '+e.className:'') }, items.filter(Boolean).map(([l, fn, cls, icon]) => cls==='node'?l:cls === 'rxrow'
     ? h('div', { class: 'rxrow' }, l.split(/\s+/).map((e) => h('button', { onclick: () => { close(); fn(e); } }, e)))
     : h('button', { class: ((cls || '') + (icon ? ' wi' : '')).trim(), onclick: () => { close(); fn(); } }, ...(icon ? [ico(icon), h('span', null, l)] : [l]))));
   m.bagClose=close;off=onUiDocumentClose(doc,close);doc.body.append(m);
@@ -367,15 +472,17 @@ function menu(e, items) {
 
 // ---------- чат ----------
 let chatUi = null, editing = null, reply = null, rec = null, lastTyping = 0, renderedFor = null;
-function openChat(peer, jumpId) {
-  if(detached){if(peer===ctx.openChat){detached.focus();if(jumpId)jumpTo(jumpId);return;}if(!detached.redock())return;}
-  if(peer!==ctx.openChat&&!closeActiveMedia('navigate')){toast('Подождите, пока вложение будет подготовлено');return;}
+function openChat(peer, jumpId, record=true) {
+  if(detached){if(peer===ctx.openChat){detached.focus();if(jumpId)jumpTo(jumpId);return true;}if(!detached.redock())return false;}
+  if(peer!==ctx.openChat&&!closeActiveMedia('navigate')){toast('Подождите, пока вложение будет подготовлено');return false;}
   if(peer!==ctx.openChat&&rec)stopRec(false);
   chatUi?.saveDraft?.();
   ctx.openChat = peer; ctx.client.openChat = peer; reply = null; editing = null;
   if (peer) { ctx.client.state.chats[peer] ||= { unread: 0, lastTime: 0 }; ctx.client.markRead(peer); }
-  renderChatPane(); queue();
+  if(record)chatHistory.visit(peer);
+  renderChatPane(); syncCaptionNav(); queue();
   if (jumpId) setTimeout(() => jumpTo(jumpId), 60);
+  return true;
 }
 function renderChatPane() {
   const peer = ctx.openChat, c = ctx.client, el = ui.chat;
@@ -765,7 +872,8 @@ function chatKeys(e) {
   if (!ctx.client || doc.querySelector('.ov, .social-dialog[open],dialog[open],.bag-media-overlay')) return;
   const localChat=chatUi&&ui.chat.ownerDocument===doc;
   const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
-  if (ctrl && (k === 'f' || k === 'а') && localChat) { e.preventDefault(); toggleSearch(true); }
+  if(doc===document&&e.altKey&&!ctrl&&!e.shiftKey&&['ArrowLeft','ArrowRight'].includes(e.key)&&document.documentElement.dataset.layout==='workspace'&&!ctx.callChat){e.preventDefault();navigateHistory(e.key==='ArrowLeft'?-1:1);}
+  else if (ctrl && (k === 'f' || k === 'а') && localChat) { e.preventDefault(); toggleSearch(true); }
   else if (doc===document&&ctrl && (k === 'k' || k === 'л')) { e.preventDefault(); ui.search?.focus(); ui.search?.select(); }
   else if (doc===document&&((e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) || (ctrl && e.key === 'Tab'))) {
     e.preventDefault();

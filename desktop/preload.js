@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('native', {
   callPipState: () => ipcRenderer.invoke('call-pip:state'),
   callWindowsState: () => ipcRenderer.invoke('call-windows:state'),
   focusCallWindow: name => ipcRenderer.invoke('call-window:focus',name),
+  callStageFullscreen: on_ => ipcRenderer.invoke('call-stage:fullscreen',on_===true),
   callWindowReady: (name,on_) => ipcRenderer.invoke('call-window:ready',name,on_===true),
   onCallWindowClosed: on('call-window:closed'),
   popTop: (name, on_) => ipcRenderer.invoke('pop:top', name, !!on_),

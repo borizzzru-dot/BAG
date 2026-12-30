@@ -15,6 +15,7 @@ jobs:
     # Linux directory fsync. Keep ALL real-server and fault/restart tests on
     # the supported server OS; never force the JSON fallback to make CI pass.
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -29,19 +30,19 @@ jobs:
       - run: npm ci
         working-directory: server
       - name: Production SQLite, migration, durability and server tests
-        run: npm test
+        run: timeout 360s npm test
         working-directory: server
       - run: npm ci
         working-directory: desktop
       - name: Full desktop protocol and Android interoperability tests
-        run: npm test
+        run: timeout 360s npm test
         working-directory: desktop
       - name: Интерфейс и звонок в настоящем Electron
         env:
           BAG_TEST_SCREENSHOT_DIR: ${{ runner.temp }}/bag-workspace-ui
         run: |
           sudo apt-get update -y && sudo apt-get install -y xvfb openbox libnss3 libgtk-3-0t64 libasound2t64 libgbm1 gnome-keyring dbus-x11
-          dbus-run-session -- bash -c 'set -e; printf "%s" "bag-ci-disposable-keyring" | gnome-keyring-daemon --unlock; eval "$(gnome-keyring-daemon --start --components=secrets)"; export GNOME_KEYRING_CONTROL BAG_TEST_OS_KEYRING=1 XDG_CURRENT_DESKTOP=GNOME; xvfb-run -a npm run test:ui'
+          dbus-run-session -- bash -c 'set -e; printf "%s" "bag-ci-disposable-keyring" | gnome-keyring-daemon --unlock; eval "$(gnome-keyring-daemon --start --components=secrets)"; export GNOME_KEYRING_CONTROL BAG_TEST_OS_KEYRING=1 XDG_CURRENT_DESKTOP=GNOME; timeout --kill-after=15s 900s xvfb-run -a npm run test:ui'
         working-directory: desktop
       - name: Workspace visual evidence
         if: always()
@@ -55,6 +56,7 @@ jobs:
   release:
     needs: protocol
     runs-on: windows-latest
+    timeout-minutes: 40
     defaults: { run: { working-directory: desktop } }
     steps:
       - uses: actions/checkout@v4

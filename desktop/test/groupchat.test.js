@@ -131,3 +131,12 @@ test('группа: событие с ответами «приду/возмож
   c.setMyTag(gid, '');
   await until(() => !a.state.chats[gid].tags?.ev_carl);
 });
+
+test('group picker: searchable ID/name, duplicate contacts, retained selection, full-group bound', async()=>{
+  const {participantSelection}=await import('../src/ui/participant-picker.js');
+  const p=participantSelection([{id:'anna',name:'Анна'},{id:'bob',name:'Боб'},{id:'anna',name:'Анна'},{id:'ch',name:'Чарли'}],{existing:2,limit:4,initial:['invalid','anna','anna']});
+  assert.deepEqual(p.ids,['anna']);assert.equal(p.count,3);assert.deepEqual(p.matching('  @BOB ').map(x=>x.id),['bob']);assert.deepEqual(p.matching('АНН').map(x=>x.id),['anna']);
+  assert.equal(p.select('bob',true),true);assert.equal(p.count,4);assert.equal(p.select('ch',true),false);assert.deepEqual(p.matching('чар').map(x=>x.id),['ch']);assert.deepEqual(p.ids,['anna','bob']);
+  assert.equal(p.select('bob',false),true);assert.equal(p.select('ch',true),true);assert.deepEqual(p.ids,['anna','ch']);assert.equal(p.select('someone',true),false);
+  const full=participantSelection([{id:'x',name:'X'}],{existing:50,limit:50,initial:['x']});assert.deepEqual(full.ids,[]);assert.equal(full.select('x',true),false);
+});

@@ -65,3 +65,13 @@ html[data-layout="workspace"] .mini-call-actions{display:flex;gap:6px}
 html[data-layout="workspace"] .mini-call-actions button{padding:7px 8px;border-radius:8px;background:#354862;color:white;font-size:11px;flex:1;white-space:nowrap}
 html[data-layout="workspace"] .mini-call-actions .mini-end{background:#bc3b45}
 html[data-layout="workspace"] .mini-call-actions .mini-mic[aria-pressed="false"]{background:#4c333b}
+
+/* Gallery focus and native whole-call presentation controls. */
+.call .workspace-members,.call .workspace-popout{display:none}
+html[data-layout="workspace"] .call .call-top-actions .workspace-popout,
+html[data-layout="workspace"] .call .call-top-actions .workspace-members:not([hidden]){display:grid;place-items:center}
+html[data-layout="workspace"] .call .call-top-actions .workspace-popout{font-size:22px;font-weight:500}
+html[data-layout="workspace"] .call .call-top-actions .ibtn:disabled{opacity:.45;cursor:not-allowed}
+/* Compact call remains a normal in-app panel; resizing never touches media.
+ * Width is bounded by the viewport so it cannot hide navigation on scaled PCs. */
+html[data-layout="workspace"] .workspace-callbar{resize:horizontal;overflow:auto;min-width:min(215px,calc(100vw - 28px));max-width:min(540px,calc(100vw - 28px))}

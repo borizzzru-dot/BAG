@@ -1,7 +1,7 @@
 import { uiDocument } from './detached-chat.js';
 import { defaultMediaPrefs } from '../core/call.js';
 import { resolveTheme, buildVars } from './themes.js';
-import { normalizeLayout, applyWorkspaceLayout } from './workspace-style.js';
+import { normalizeLayout, applyWorkspaceLayout, workspaceReadingVars } from './workspace-style.js';
 import { normalizeGlass, requestedQuality, buildGlassDesign } from './glass-design.js';
 import { installCaptionGeometry, applyCaptionTheme } from './caption-style.js';
 installCaptionGeometry();
@@ -32,7 +32,7 @@ export function applyTheme() {
   for (const k of appliedVars) root.style.removeProperty(k);
   const appearance=buildGlassDesign(th,ctx.prefs.accent,ctx.prefs,{reducedTransparency:mq[1].matches||nativeAppearance.reducedTransparency,highContrast:mq[2].matches||nativeAppearance.highContrast,forcedColors:mq[3].matches||nativeAppearance.forcedColors,softwareGpu:nativeAppearance.softwareGpu,backdrop:CSS.supports('backdrop-filter','blur(2px)'),refraction:CSS.supports('backdrop-filter','url(#bag-lens)'),cores:navigator.hardwareConcurrency,memory:navigator.deviceMemory});
   ctx.glassAppearance=appearance;
-  const vars={...buildVars(th,ctx.prefs.accent),...appearance.vars};
+  const vars={...buildVars(th,ctx.prefs.accent),...appearance.vars,...workspaceReadingVars(ctx.prefs)};
   for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
   appliedVars = Object.keys(vars);
   root.dataset.fx = ({refraction:'liquid',blur:'frosted',frosted:'frosted',off:'off'})[appearance.mode];

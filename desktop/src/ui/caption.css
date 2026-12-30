@@ -47,3 +47,25 @@ html[data-caption-overlay=on][data-caption-glass=on][data-glass-mode=refraction]
   -webkit-backdrop-filter:blur(var(--bag-blur,4px)) url(#bag-lens);
   backdrop-filter:blur(var(--bag-blur,4px)) url(#bag-lens);
 }
+
+/* Preserve native controls and the existing BAG brand, but put application
+ * history navigation in the safe WCO drag rectangle, never over OS buttons. */
+.caption-navigation,.caption-view-title {display:none}
+html[data-layout=workspace][data-caption-overlay=on] .bag-caption-drag .caption-navigation {
+  display:flex;flex:none;gap:3px;align-items:center;margin-left:7px;
+  app-region:no-drag;-webkit-app-region:no-drag;
+}
+html[data-layout=workspace][data-caption-overlay=on] .bag-caption-drag .caption-nav-button {
+  display:grid;place-items:center;width:29px;height:26px;padding:0;border-radius:5px;
+  background:transparent;color:inherit;app-region:no-drag;-webkit-app-region:no-drag;
+}
+html[data-layout=workspace][data-caption-overlay=on] .bag-caption-drag .caption-nav-button:hover:not(:disabled){background:var(--bag-hover)}
+html[data-layout=workspace][data-caption-overlay=on] .bag-caption-drag .caption-nav-button:disabled{opacity:.38;cursor:default}
+.caption-nav-button>svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.caption-forward>svg {transform:rotate(180deg)}
+html[data-layout=workspace][data-caption-overlay=on] .bag-caption-drag .caption-view-title {
+  display:block;position:absolute;left:50%;transform:translateX(-50%);max-width:calc(100% - 300px);
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:center;pointer-events:none;
+  letter-spacing:0;font-weight:600;font-size:12px;
+}
+@media(max-width:590px) {html[data-layout=workspace][data-caption-overlay=on] .bag-caption-drag .caption-view-title{display:none}}

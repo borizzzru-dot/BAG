@@ -173,6 +173,35 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   // The workspace's screen and camera tiles must render the distinct role tracks.
   for(const [role,coreRole] of [['remote','camera'],['screen','screen']])await a.until(`(()=>{const v=document.querySelector('.workspace-feed[data-feed-role="${role}"] video'),t=__bag.calls.remoteVideoStream('${coreRole}')?.getVideoTracks()[0];return v?.videoWidth>0&&v.muted&&v.srcObject?.getVideoTracks()[0]===t})()`,25000);
   await roleFocus(a,'screen');
+  // Focus hides the strip independently of track modes and Grid restores it.
+  await click(a,'.call .workspace-members');await a.until(`document.querySelector('.call-workspace-stage').dataset.count==='1'`);
+  assert.equal(await a.ev(`!document.querySelector('.workspace-feed[data-feed-role="screen"]').hidden&&document.querySelector('.workspace-feed[data-feed-role="remote"]').hidden`),true);
+  await click(a,'.call .workspace-members');await a.until(`!document.querySelector('.workspace-feed[data-feed-role="remote"]').hidden`);
+  await click(a,'.call .workspace-popout');
+  await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-call-stage'&&w.ready&&w.visible))`);
+  await a.until(`(()=>{const w=window.open('','bag-call-stage'),doc=w?.document;return ['remote','screen'].every(role=>{const v=doc?.querySelector('[data-stage-role="'+role+'"] video');return v?.videoWidth>0&&v.muted&&v.srcObject?.getVideoTracks()[0]===__bag.calls.remoteVideoStream(role==='remote'?'camera':'screen')?.getVideoTracks()[0]})})()`,25000);
+  assert.equal(await a.ev(`(()=>{const doc=window.open('','bag-call-stage').document;return doc.querySelectorAll('audio').length===0&&[...doc.querySelectorAll('video')].every(v=>!v.srcObject||v.muted&&v.srcObject.getTracks().every(t=>t.kind==='video'))&&[...document.querySelectorAll('.workspace-feed video,.workspace-callbar video')].every(v=>!v.srcObject)&&__dualFixture.media().samePc&&__dualFixture.audioSnapshot().unique})()`),true);
+  // Native separate call can pin and open/return a role, without duplicate playback.
+  await a.ev(`window.open('','bag-call-stage').document.querySelector('[data-stage-action="pin"]').click()`);
+  await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-call-stage'&&w.top))`);
+  await a.ev(`window.open('','bag-call-stage').document.querySelector('[data-stage-role="screen"] [data-stage-action="pop"]').click()`);
+  await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-cam-screen'&&w.ready&&w.visible))`);
+  await a.until(`!!window.open('','bag-call-stage').document.querySelector('[data-return-role="screen"]')`);
+  await a.ev(`window.open('','bag-call-stage').document.querySelector('[data-return-role="screen"]').click()`);
+  await a.until(`native.callWindowsState().then(ws=>!ws.some(w=>w.name==='bag-cam-screen'))`);
+  // Main minimized while the full call is already detached must not create yet
+  // another automatic PiP. Return to main via native stage X, then reopen.
+  await a.ev('native.minimizeCallWindow()');await a.until(`native.callWindowState().then(s=>s.hidden)`);
+  assert.equal(await a.ev(`native.callPipState().then(s=>!s.open)`),true);
+  await a.ev(`window.open('','bag-call-stage').close()`);
+  await a.until(`native.callWindowsState().then(ws=>!ws.some(w=>w.name==='bag-call-stage'))`);
+  await a.until(`!document.querySelector('.call').classList.contains('min')`);
+  await a.until(`document.querySelector('.workspace-feed[data-feed-role="screen"] video')?.videoWidth>0`);
+  await a.until(`native.callWindowState().then(s=>!s.hidden)`);
+  await click(a,'.call .workspace-popout');await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-call-stage'&&w.visible))`);
+  await a.ev(`window.open('','bag-call-stage').document.querySelector('[data-stage-action="dock"]').click()`);
+  await a.until(`native.callWindowsState().then(ws=>!ws.some(w=>w.name==='bag-call-stage'))`);
+  assert.equal(await a.ev(`__dualFixture.media().samePc&&__dualFixture.media().sameClient&&__dualFixture.audioSnapshot().unique`),true);
   // Pop both tiles via real UI controls; child windows are actual BrowserWindows.
   for(const role of ['remote','screen']){await click(a,`.workspace-feed[data-feed-role="${role}"] [data-window-action="pop"]`);await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-cam-${role}'&&w.visible))`);}
   await a.until(`['remote','screen'].every(role=>{const w=window.open('','bag-cam-'+role);return w?.document.querySelector('video')?.videoWidth>0})`,25000);
@@ -217,7 +246,8 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   // Actual E2EE still processing throughout the session.
   for(const x of [a,b])await x.until(`__bag.calls.xStats()?.enc>0&&__bag.calls.xStats()?.dec>0`);
   // Finish both sides and ensure no child windows, audio sink, tracks leak.
-  await a.ev('__bag.calls.hangUp()');
+  await click(a,'.call .workspace-popout');await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-call-stage'&&w.visible))`);
+  await a.ev(`window.open('','bag-call-stage').document.querySelector('[data-stage-action="end"]').click()`);
   for(const x of [a,b])await x.until(`(async()=>!__bag.calls.busy&&(await native.callWindowsState()).length===0&&!document.querySelector('.call'))()`);
   for(const x of [a,b])assert.equal(await x.ev(`!__bag.calls.pc&&!__bag.calls.screen&&[...document.querySelectorAll('audio')].every(el=>!el.srcObject)`),true);
   console.log('Dual-share, echo guard, native pop/dock/pin/minimize, hang-up cleanup passed.');

@@ -69,6 +69,7 @@ const MANUAL_WINDOWS=new Map([
  ['bag-cam-local',{title:'BAG — моя камера',width:320,height:220,minWidth:200,minHeight:140}],
  ['bag-cam-screen',{title:'BAG — экран собеседника',width:760,height:480,minWidth:240,minHeight:160}],
  ['bag-cam-localScreen',{title:'BAG — мой экран',width:760,height:480,minWidth:240,minHeight:160}],
+ ['bag-call-stage',{title:'BAG — звонок',width:1000,height:650,minWidth:440,minHeight:320}],
  ['bag-chat',{title:'BAG — чат',width:440,height:660,minWidth:340,minHeight:400}]
 ]);
 const {fitPresentationBounds}=require('./window-bounds');
@@ -89,7 +90,7 @@ function activeDialogParent(){
 }
 function closePresentationWindows(){for(const w of camWins.values())if(!w.isDestroyed())w.close();}
 function presentationState(){
- return [...camWins].filter(([,w])=>!w.isDestroyed()).map(([name,w])=>({name,ready:presentationReady.has(w),top:w.isAlwaysOnTop(),visible:w.isVisible(),minimized:w.isMinimized(),focused:w.isFocused(),bounds:w.getBounds(),protected:w.isContentProtected?.()===true}));
+ return [...camWins].filter(([,w])=>!w.isDestroyed()).map(([name,w])=>({name,ready:presentationReady.has(w),top:w.isAlwaysOnTop(),visible:w.isVisible(),minimized:w.isMinimized(),fullscreen:w.isFullScreen(),focused:w.isFocused(),bounds:w.getBounds(),protected:w.isContentProtected?.()===true}));
 }
 function reconcileDisplays(){
  for(const [name,w] of camWins)if(!w.isDestroyed()){
@@ -560,6 +561,13 @@ function setupIpc() {
     w.show();w.focus();return true;
   });
   sensitive('call-window:ready',(name,on)=>readyPresentation(name,on));
+  // Window controls from the trusted call owner; child presentation windows
+  // cannot request IPC themselves and never acquire media permissions.
+  sensitive('call-stage:fullscreen',want=>{
+    const w=camWins.get('bag-call-stage');
+    if(!focusCallActive||!w||w.isDestroyed()||!presentationReady.has(w))return false;
+    try{w.setFullScreen(want===true);return true;}catch{return false;}
+  });
   sensitive('pop:top',async(name,on)=>{
     if(!MANUAL_WINDOWS.has(name)||!focusCallActive)return presentationResult(null);
     const w=await findPresentation(name);if(!w)return presentationResult(null);

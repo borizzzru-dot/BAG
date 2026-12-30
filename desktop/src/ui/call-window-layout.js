@@ -2,7 +2,7 @@
 export const WINDOW_ROLES=['remote','screen','local','localScreen'];
 export const ROLE_LABELS={remote:'Камера собеседника',screen:'Экран собеседника',local:'Моя камера',localScreen:'Мой экран'};
 export const MODES=['show','min','off','pop'];
-export function newWindowLayout(){return {modes:{remote:'show',screen:'show',local:'show',localScreen:'show'},grid:false,workspaceGrid:true,focused:null,positions:{}}}
+export function newWindowLayout(){return {modes:{remote:'show',screen:'show',local:'show',localScreen:'show'},grid:false,workspaceGrid:true,workspaceMembers:true,focused:null,positions:{}}}
 export function changeMode(layout,role,mode){
   if(!WINDOW_ROLES.includes(role)||!MODES.includes(mode))return false;
   layout.modes[role]=mode;return true;
@@ -37,6 +37,12 @@ export function selectWorkspaceFeeds(layout,sources,immersive=false){
   const priority=['screen','remote','localScreen','local'];
   const focus=available.includes(layout.focused)?layout.focused:priority.find(role=>available.includes(role))||null;
   return {available,focus,grid:!immersive&&layout.workspaceGrid!==false&&available.length>1};
+}
+// A compact focus presentation can hide the other tiles temporarily without
+// altering their modes, muting tracks or affecting any other presentation.
+export function visibleWorkspaceFeeds(layout,selection,immersive=false,hasSharing=false){
+  return !selection.grid&&selection.focus&&(layout.workspaceMembers===false||immersive&&!hasSharing)
+    ? [selection.focus] : selection.available;
 }
 export function selectAutoRole(layout,sources,popped={}){
   // Prefer peer camera as before; watching a shared screen remains useful

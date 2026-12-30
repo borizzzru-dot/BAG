@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream,selectWorkspaceFeeds,selectAutoRole} from '../src/ui/call-window-layout.js';
+import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,selectAutoRole} from '../src/ui/call-window-layout.js';
 const {fitPresentationBounds}=createRequire(import.meta.url)('../window-bounds.js');
 test('per-call view state is separate by role and reset for the next call',()=>{
  const l=newWindowLayout();assert(changeMode(l,'remote','pop'));assert(changeMode(l,'screen','min'));assert(changeMode(l,'local','off'));
@@ -42,4 +42,23 @@ test('workspace supports four stable tracks, independent focus/pop and camera-to
  assert(changeMode(l,'remote','off'));assert.equal(selectAutoRole(l,src),'screen');
  assert.equal(selectAutoRole(l,{local:{},localScreen:{}}),null);
  assert.deepEqual(selectWorkspaceFeeds(newWindowLayout(),{screen:{},localScreen:{}}).available,['screen','localScreen']);
+});
+
+
+test('focus filmstrip is presentation-only and restores all enabled tracks without resetting tile modes',()=>{
+ const l=newWindowLayout(),sources={remote:{},screen:{},local:{},localScreen:{}};
+ l.focused='screen';l.workspaceGrid=false;l.workspaceMembers=false;
+ const selection=selectWorkspaceFeeds(l,sources);
+ assert.deepEqual(visibleWorkspaceFeeds(l,selection),['screen']);
+ assert.deepEqual(selection.available,['remote','screen','local','localScreen']);
+ l.workspaceMembers=true;
+ assert.deepEqual(visibleWorkspaceFeeds(l,selectWorkspaceFeeds(l,sources)),selection.available);
+ assert.deepEqual(visibleWorkspaceFeeds(l,selectWorkspaceFeeds(l,sources,true),true,false),['screen']);
+ assert.deepEqual(visibleWorkspaceFeeds(l,selectWorkspaceFeeds(l,sources,true),true,true),selection.available);
+ assert(changeMode(l,'screen','pop'));l.workspaceMembers=false;
+ assert.deepEqual(visibleWorkspaceFeeds(l,selectWorkspaceFeeds(l,sources)),['remote']);
+ l.workspaceGrid=true;
+ assert.deepEqual(visibleWorkspaceFeeds(l,selectWorkspaceFeeds(l,sources)),['remote','local','localScreen']);
+ assert.equal(l.modes.screen,'pop');
+ assert.equal(newWindowLayout().workspaceMembers,true);
 });

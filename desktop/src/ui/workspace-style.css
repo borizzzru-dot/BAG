@@ -259,3 +259,158 @@ html[data-layout=workspace] :is(.call,.gcall) :is(button,input,select):focus-vis
   html[data-layout=workspace] :is(.side .chat-i.on,.set nav button.on,.chat .composer .ibtn[title="Отправить"]) {background:Highlight;color:HighlightText!important;box-shadow:none}
   html[data-layout=workspace] :focus-visible {outline-color:Highlight}
 }
+
+/* Desktop shell observed on Windows: navigation and account controls stay
+ * reachable independently of the conversation. The original classic DOM
+ * remains usable; only the workspace reveals the new desktop-only controls. */
+.workspace-rail,.workspace-resizer,.workspace-only,.settings-search,.settings-group,.settings-no-results {display:none}
+html[data-layout=workspace] .app:not(.callchat):not(.bag-detached-app) {
+  grid-template-columns:56px clamp(208px,var(--bag-side-width,300px),min(460px,calc(100vw - 526px))) minmax(0,1fr);
+}
+html[data-layout=workspace] .app:not(.callchat)>.workspace-rail {
+  display:flex;flex-direction:column;align-items:center;gap:9px;
+  min-height:0;overflow-y:auto;overflow-x:hidden;padding:12px 5px;
+  border-right:1px solid var(--workspace-separator);
+  /* Dark rail uses a distinct surface without discarding BAG palette. */
+  background:color-mix(in srgb,var(--workspace-sidebar) 88%,#000);
+}
+html[data-layout=workspace][data-theme=light] .app:not(.callchat)>.workspace-rail {
+  background:color-mix(in srgb,var(--workspace-sidebar) 94%,var(--text));
+}
+html[data-layout=workspace] .workspace-rail>button {
+  position:relative;flex:none;display:grid;place-items:center;
+  width:40px;height:40px;border-radius:9px;background:transparent;color:var(--text);padding:0;
+}
+html[data-layout=workspace] .workspace-rail>button svg{
+  width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+html[data-layout=workspace] .workspace-rail>button:hover {background:var(--bag-hover)}
+html[data-layout=workspace] .workspace-rail>button[aria-current=page] {
+  background:var(--workspace-selected);box-shadow:inset 3px 0 0 var(--accent);
+}
+html[data-layout=workspace] .app:not(.callchat) .social-nav {display:none}
+html[data-layout=workspace] .app:not(.callchat) .side .search {order:-1;padding-top:10px}
+html[data-layout=workspace] .app:not(.callchat) .side-h {
+  order:9;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:auto auto;
+  border-top:1px solid var(--workspace-separator);border-bottom:0;
+  background:var(--workspace-toolbar);gap:3px;padding:7px;
+}
+html[data-layout=workspace] .app:not(.callchat) .side-h .me {grid-column:1/-1}
+html[data-layout=workspace] .app:not(.callchat) .side-h .ibtn {
+  display:grid;width:100%;height:34px;min-width:0;padding:0;
+}
+html[data-layout=workspace] .app:not(.callchat) .side-h .workspace-input-device svg {width:16px;height:16px}
+html[data-layout=workspace] .app:not(.callchat) .side-h .workspace-mic.muted {color:var(--danger)}
+html[data-layout=workspace] .app:not(.callchat) .side .list {flex:1 1 auto}
+html[data-layout=workspace] .app:not(.callchat) .side>.workspace-resizer {
+  display:block;position:absolute;z-index:9;right:0;top:0;bottom:0;width:5px;
+  cursor:ew-resize;touch-action:none;background:transparent;outline-offset:-2px;
+}
+html[data-layout=workspace] .workspace-resizer:hover,
+html[data-layout=workspace] .workspace-resizer.dragging,
+html[data-layout=workspace] .workspace-resizer:focus-visible {background:var(--accent)}
+html[data-layout=classic] .side-h .workspace-only,
+html[data-layout=workspace] .app.callchat .side-h .workspace-only {display:none}
+html[data-layout=workspace] .app.callchat>.workspace-rail,
+html[data-layout=workspace] .app.callchat .workspace-resizer {display:none}
+html[data-layout=workspace] .app:not(.callchat) .side .chat-i {min-height:var(--workspace-list-height,49px);padding-block:5px}
+html[data-layout=workspace] .app:not(.callchat) .side .chat-i .avatar {max-width:36px;max-height:36px}
+html[data-layout=workspace] .chat .chat-h {min-height:56px;padding-block:8px}
+
+@media(max-width:930px) {
+  html[data-layout=workspace] .app:not(.callchat):not(.bag-detached-app) {
+    grid-template-columns:48px clamp(208px,var(--bag-side-width,300px),min(460px,calc(100vw - 510px))) minmax(0,1fr);
+  }
+  html[data-layout=workspace] .app:not(.callchat)>.workspace-rail {padding:10px 3px}
+  html[data-layout=workspace] .workspace-rail>button {width:36px;height:36px}
+  html[data-layout=workspace] .app:not(.callchat) .side-h {gap:1px;padding:5px}
+}
+@media(max-width:650px) {
+  html[data-layout=workspace] .app:not(.callchat):not(.bag-detached-app) {grid-template-columns:minmax(0,1fr)}
+  html[data-layout=workspace] .app:not(.callchat)>.workspace-rail,
+  html[data-layout=workspace] .app:not(.callchat) .side>.workspace-resizer {display:none}
+  html[data-layout=workspace] .app:not(.callchat) .social-nav {display:grid}
+  html[data-layout=workspace] .app:not(.callchat) .side-h {padding:7px;gap:3px}
+}
+@media(max-height:340px) {
+  html[data-layout=workspace] .app:not(.callchat)>.workspace-rail {gap:4px;padding-block:5px}
+  html[data-layout=workspace] .app:not(.callchat) .side-h .me .avatar {max-width:32px;max-height:32px}
+  html[data-layout=workspace] .app:not(.callchat) .side-h .ibtn {height:30px}
+}
+
+/* Searchable settings window stays inside actual caption/work area and
+ * preserves the selected page when searching for another one. */
+html[data-layout=workspace] .dlg.bag-settings {
+  width:min(1160px,calc(100vw - 40px));max-width:100%;max-height:100%;
+}
+html[data-layout=workspace] .dlg.bag-settings>.dlg-h {
+  flex:none;padding:8px 18px;border-bottom:1px solid var(--workspace-separator);
+  min-height:48px;
+}
+html[data-layout=workspace] .dlg.bag-settings>.dlg-b {padding:0;overflow:hidden;min-height:0}
+html[data-layout=workspace] .dlg.bag-settings .set {
+  margin:0!important;height:min(680px,calc(100vh - var(--bag-caption-height,0px) - 100px));
+  min-height:0;grid-template-columns:clamp(152px,22vw,242px) minmax(0,1fr);
+}
+html[data-layout=workspace] .bag-settings nav {padding:10px 9px;gap:3px;min-width:0}
+html[data-layout=workspace] .bag-settings .settings-search {
+  display:block;flex:none;width:100%;min-width:0;padding:7px 8px;margin:0 0 5px;
+  background:var(--workspace-input);font-size:13px;
+}
+html[data-layout=workspace] .bag-settings .settings-group {
+  display:block;color:var(--muted);font-size:11px;font-weight:600;
+  padding:12px 8px 3px;flex:none;
+}
+html[data-layout=workspace] .bag-settings .settings-no-results {display:block;padding:8px;color:var(--muted);font-size:12px}
+html[data-layout=workspace] .bag-settings nav [hidden]{display:none!important}
+html[data-layout=workspace] .bag-settings nav button {min-height:34px;flex:none;padding:5px 9px;line-height:1.35}
+html[data-layout=workspace] .bag-settings .pane {padding:14px clamp(13px,3vw,36px) 22px;min-width:0}
+html[data-layout=workspace] .bag-settings .settings-page {max-width:760px;margin:0 auto}
+html[data-layout=workspace] .bag-settings .settings-page>h3:first-child {margin-top:2px}
+html[data-layout=workspace] .bag-settings .settings-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 12px}
+html[data-layout=workspace] .bag-settings .settings-pair>.field {min-width:0;margin:8px 0}
+html[data-layout=workspace] .bag-settings .settings-pair :is(select,input){width:100%;min-width:0}
+html[data-layout=workspace] .bag-settings .settings-profile-buttons {display:flex;flex-wrap:wrap;gap:6px}
+html[data-layout=workspace] .bag-settings .settings-profile-buttons button {flex:1 1 110px;min-height:36px}
+html[data-layout=workspace] .bag-settings .settings-profile-buttons button[aria-pressed=true]{background:var(--workspace-selected);outline:1px solid var(--accent);outline-offset:-1px}
+.bag-settings .settings-profile-buttons {display:flex;flex-wrap:wrap;gap:6px}
+.bag-settings .settings-camera-preview {display:none;width:min(100%,420px);max-height:225px;object-fit:contain;background:#111;border-radius:8px;margin:8px auto}
+.bag-settings .settings-camera-preview.active {display:block}
+@media(max-width:650px) {
+  html[data-layout=workspace] .dlg.bag-settings {width:calc(100vw - 16px)}
+  html[data-layout=workspace] .dlg.bag-settings .set {grid-template-columns:minmax(92px,122px) minmax(0,1fr);height:calc(100vh - var(--bag-caption-height,0px) - 75px)}
+  html[data-layout=workspace] .bag-settings nav {padding:6px 4px}
+  html[data-layout=workspace] .bag-settings nav button {padding:5px 4px;min-height:32px}
+  html[data-layout=workspace] .bag-settings .settings-group {padding:9px 4px 2px}
+  html[data-layout=workspace] .bag-settings .pane {padding:8px}
+  html[data-layout=workspace] .bag-settings .settings-pair {grid-template-columns:minmax(0,1fr)}
+}
+@media(forced-colors:active) {
+  html[data-layout=workspace] .app:not(.callchat)>.workspace-rail,
+  html[data-layout=workspace] .app:not(.callchat) .side-h {background:Canvas;color:CanvasText;border-color:CanvasText}
+  html[data-layout=workspace] .workspace-rail>button[aria-current=page] {background:Highlight;color:HighlightText;box-shadow:none}
+  html[data-layout=workspace] .workspace-resizer:hover,
+  html[data-layout=workspace] .workspace-resizer:focus-visible {background:Highlight}
+}
+
+html[data-layout=workspace] .chat .msgs {gap:var(--workspace-message-gap,6px)}
+html[data-layout=workspace] .chat .msg {padding:var(--workspace-message-pad,8px 12px 6px)}
+html[data-layout=workspace] .chat :is(.msg .txt,.composer textarea) {font-size:var(--workspace-text-size,14px)}
+html[data-layout=workspace] .menu.workspace-device-menu {max-width:min(360px,calc(100vw - 16px));overflow:auto}
+html[data-layout=workspace] .menu.workspace-device-menu button {white-space:normal;overflow-wrap:anywhere}
+html[data-layout=workspace] .workspace-device-menu .field {margin:8px;padding:3px 4px}
+html[data-layout=workspace] .workspace-device-menu input[type=range] {width:100%;min-width:0}
+
+/* Keep the classic settings' original visual order while Workspace groups
+ * its same real pages by purpose. */
+html[data-layout=classic] .bag-settings nav button[data-t=profile]{order:1}
+html[data-layout=classic] .bag-settings nav button[data-t=devices]{order:2}
+html[data-layout=classic] .bag-settings nav button[data-t=calls]{order:3}
+html[data-layout=classic] .bag-settings nav button[data-t=video]{order:4}
+html[data-layout=classic] .bag-settings nav button[data-t=audio]{order:5}
+html[data-layout=classic] .bag-settings nav button[data-t=notify]{order:6}
+html[data-layout=classic] .bag-settings nav button[data-t=privacy]{order:7}
+html[data-layout=classic] .bag-settings nav button[data-t=diag]{order:8}
+html[data-layout=classic] .bag-settings nav button[data-t=look]{order:9}
+html[data-layout=classic] .bag-settings nav button[data-t=about]{order:10}

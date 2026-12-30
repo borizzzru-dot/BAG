@@ -3,29 +3,23 @@ import { ico } from './icons.js';
 import { h, clear, avatar } from './util.js';
 import { ctx, toast } from './ctx.js';
 import { modal, confirmBox } from './dialogs.js';
+import { participantPicker } from './participant-picker.js';
 
 const MAX_MEMBERS = 50;
-
-function contactRows(list, chosen, onChange) {
-  return list.map((x) => {
-    const cb = h('input', { type: 'checkbox', checked: chosen.has(x.id), onchange: (e) => { if (e.target.checked) chosen.add(x.id); else chosen.delete(x.id); onChange?.(); } });
-    return h('label', { class: 'chat-i gsel' }, avatar(x.id, x.name, 38), h('div', { class: 'grow' }, h('div', { class: 'nm' }, x.name), h('div', { class: 'prev' }, '@' + x.id)), cb);
-  });
-}
 
 export function openCreateGroup() {
   const c = ctx.client;
   const list = c.state.contacts.filter((x) => x.id !== c.me);
   if (!list.length) { toast('Сначала добавьте контакты'); return; }
   const title = h('input', { class: 'inp', placeholder: 'Название группы', maxLength: 40 });
-  const chosen = new Set(), cnt = h('small', null, 'Участников: 0');
-  const body = h('div', null, h('label', { class: 'field' }, h('span', null, 'Название'), title), h('div', { class: 'gsel-list' }, contactRows(list, chosen, () => { cnt.textContent = 'Участников: ' + chosen.size; })), cnt,
+  const picker = participantPicker(list, {existing:1,limit:MAX_MEMBERS});
+  const body = h('div', null, h('label', { class: 'field' }, h('span', null, 'Название'), title), picker.el,
     h('p', { class: 'hint' }, 'Каждое сообщение шифруется отдельно для каждого участника. Группа появится у остальных после первого сообщения.'));
   modal('Новая группа', body, { cls: 'sm', buttons: [{ label: 'Отмена' }, { label: 'Создать', cls: 'primary', onclick: () => {
     if (!title.value.trim()) { toast('Введите название'); return false; }
-    if (!chosen.size) { toast('Выберите хотя бы одного участника'); return false; }
-    if (chosen.size + 1 > MAX_MEMBERS) { toast('Максимум ' + MAX_MEMBERS + ' участников'); return false; }
-    const gid = c.createGroup(title.value, [...chosen]);
+    if (!picker.ids.length) { toast('Выберите хотя бы одного участника'); return false; }
+    if (picker.ids.length + 1 > MAX_MEMBERS) { toast('Максимум ' + MAX_MEMBERS + ' участников'); return false; }
+    const gid = c.createGroup(title.value, picker.ids);
     if (!gid) { toast('Не удалось создать группу'); return false; }
     ctx.openChatById?.(gid);
   } }] });
@@ -67,10 +61,14 @@ export function openGroupInfo(gid) {
 }
 
 function pickMembers(gid, cand, done) {
-  const chosen = new Set();
-  const body = h('div', null, h('div', { class: 'gsel-list' }, contactRows(cand, chosen)));
+  const picker = participantPicker(cand, {existing:ctx.client.state.chats[gid]?.members.length ?? MAX_MEMBERS,limit:MAX_MEMBERS});
+  const body = picker.el;
   modal('Добавить в группу', body, { cls: 'sm', buttons: [{ label: 'Отмена' }, { label: 'Добавить', cls: 'primary', onclick: () => {
-    if (!chosen.size) { toast('Выберите контакты'); return false; }
-    ctx.client.addGroupMembers(gid, [...chosen]); done();
+    const group=ctx.client.state.chats[gid];
+    if (!group) { toast('Группа больше недоступна'); return false; }
+    const ids=picker.ids.filter(id=>!group.members.includes(id));
+    if (!ids.length) { toast('Выберите новые контакты'); return false; }
+    if(group.members.length+ids.length>MAX_MEMBERS){toast('Состав группы изменился, выберите меньше участников');return false;}
+    if(!ctx.client.addGroupMembers(gid,ids)){toast('Не удалось добавить участников');return false;} done();
   } }] });
 }

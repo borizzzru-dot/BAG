@@ -898,3 +898,20 @@ test('Обновления: реальное меню О программе, з�
  await a.until(`__updateFixture.calls.includes('launch:0.6.2')`);
  assert.deepEqual(await a.ev('__updateFixture.calls.slice(-2)'),['save','launch:0.6.2']);
 });
+
+test('real group dialog: search, persistent chips, cancellation and creation from existing contacts', {timeout:65000},async()=>{
+  const a=await newApp(110,'Группы','grp_picker_owner');
+  await a.ev(`(async()=>{const {register}=await import('app://bag/core/client.js'),c=__bag.client;for(const [name,id] of [['Анна','grp_picker_anna'],['Борис','grp_picker_boris']]){await register({url:'ws://127.0.0.1:${PORT}',name,id});const r=await c.lookup(id);c.ensureContact(id,r.name);}})()`);
+  const open=async()=>{await a.ev(`document.querySelector('.side-h .ibtn[title="Создать группу"]').click()`);await a.until(`!!document.querySelector('.participant-picker .group-search')`);};
+  const find=async q=>{await a.ev(`(()=>{const x=document.querySelector('.group-search');x.value=${JSON.stringify(q)};x.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
+  const choose=async id=>{await a.ev(`document.querySelector('.participant-picker input[data-member-id="${id}"]').click()`);};
+  await open();await find('Анн');assert.equal(await a.ev(`document.querySelectorAll('.participant-picker .gsel').length`),1);await choose('grp_picker_anna');
+  await find('@grp_picker_boris');await choose('grp_picker_boris');assert.equal(await a.ev(`document.querySelectorAll('.group-chip').length`),2);assert.match(await a.ev(`document.querySelector('.group-count').textContent`),/^3 из 50/);
+  await find('не существует');assert.equal(await a.ev(`!!document.querySelector('.group-no-results')`),true);assert.equal(await a.ev(`document.querySelectorAll('.group-chip').length`),2);
+  await a.ev(`[...document.querySelectorAll('.ov .dlg-f button')].find(b=>b.textContent==='Отмена').click()`);
+  assert.equal(await a.ev(`Object.keys(__bag.client.state.chats).filter(x=>x.startsWith('g-')).length`),0);
+  await open();await find('Анна');await choose('grp_picker_anna');await a.ev(`document.querySelector('.ov input[placeholder="Название группы"]').value='Тестовая группа'`);
+  await a.ev(`[...document.querySelectorAll('.ov .dlg-f button')].find(b=>b.textContent==='Создать').click()`);
+  await a.until(`Object.values(__bag.client.state.chats).some(x=>x.title==='Тестовая группа'&&x.members.includes('grp_picker_anna'))`);
+  assert.equal(await a.ev(`Object.values(__bag.client.state.chats).find(x=>x.title==='Тестовая группа').members.length`),2);
+});
