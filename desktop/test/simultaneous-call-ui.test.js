@@ -178,6 +178,21 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   await a.until("(()=>{const v=document.querySelector('[data-feed-role=screen] video');return v.videoHeight>v.videoWidth&&getComputedStyle(v).objectFit==='contain'})()",25000);
 
   if(process.env.BAG_TEST_SCREENSHOT_DIR){mkdirSync(process.env.BAG_TEST_SCREENSHOT_DIR,{recursive:true});await a.ev("document.querySelector('.call').dispatchEvent(new PointerEvent('pointermove',{bubbles:true}))");const shot=await a.cdp('Page.captureScreenshot',{format:'png'});writeFileSync(join(process.env.BAG_TEST_SCREENSHOT_DIR,'call-focus-v081.png'),Buffer.from(shot.result.data,'base64'));}
+  // The stream context menu is operational with a separate audio sink.
+  const voiceVol=await a.ev("document.querySelector('audio[data-k=voice]').volume");
+  const screenVol=await a.ev("document.querySelector('audio[data-k=sys]').volume");
+  const context=()=>a.ev("document.querySelector('[data-feed-role=screen]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:320,clientY:180}))");
+  await context();await a.ev("[...document.querySelectorAll('.cm button')].find(x=>x.textContent.includes('Отключить звук экрана')).click()");
+  assert.equal(await a.ev("document.querySelector('audio[data-k=sys]').volume"),0);
+  assert.equal(await a.ev("document.querySelector('audio[data-k=voice]').volume"),voiceVol);
+  await context();await a.ev("[...document.querySelectorAll('.cm button')].find(x=>x.textContent.includes('Отключить звук экрана')).click()");
+  assert.equal(await a.ev("document.querySelector('audio[data-k=sys]').volume"),screenVol);
+  await a.until("document.querySelector('[data-feed-role=screen] .stream-metrics').textContent.includes('×')");
+  await context();await a.ev("(()=>{const c=[...document.querySelectorAll('.cm .sl')].find(x=>x.textContent.includes('Приближение'));const r=c.querySelector('input');r.value='150';r.dispatchEvent(new Event('input',{bubbles:true}))})()");
+  assert.equal(await a.ev("document.querySelector('[data-feed-role=screen] video').style.transform"),'scale(1.5)');
+  await a.ev("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+  await context();await a.ev("[...document.querySelectorAll('.cm button')].find(x=>x.textContent.includes('Сбросить приближение')).click()");
+  assert.equal(await a.ev("document.querySelector('[data-feed-role=screen] video').style.transform"),'none');
   // Focus hides the strip independently of track modes and Grid restores it.
   await click(a,'.call .workspace-members');await a.until(`document.querySelector('.call-workspace-stage').dataset.count==='1'`);
   assert.equal(await a.ev(`!document.querySelector('.workspace-feed[data-feed-role="screen"]').hidden&&document.querySelector('.workspace-feed[data-feed-role="remote"]').hidden`),true);

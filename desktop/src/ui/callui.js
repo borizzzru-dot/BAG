@@ -8,12 +8,12 @@ import { callVideoTransform } from './video-orientation.js';
 import {playOnSink} from '../core/audio-route.js';
 import {openEndpointOutput} from '../core/endpoint-route.js';
 import { captionInset } from './caption-style.js';
-import {newWindowLayout,changeMode,WINDOW_ROLES,ROLE_LABELS,windowRole,normalizeFloat,placeFloat,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,compactSelfRole,selectAutoRole} from './call-window-layout.js';
+import {newWindowLayout,changeMode,WINDOW_ROLES,ROLE_LABELS,windowRole,normalizeFloat,placeFloat,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,compactSelfRole,presentationGain,measuredVideoLabel,selectAutoRole} from './call-window-layout.js';
 
 let overlay = null, incoming = null, timer = null, popEl = null;
 let focusEngaged=false,focusPending=false,focusActiveSent=false,focusChatRestore=false,focusEpoch=0,selfHidden=false,selfTrack=null,selfStream=null;
 const WHOLE_STAGE_NAME='bag-call-stage';
-let stagePop=null;
+let stagePop=null,speechPollPending=false,voiceActivity={remote:false,local:false};
 let nativeWindow = {enabled:false,hidden:false,exclude:false,mainProtected:false}, autoPop = null, autoTrack = null, autoStream = null;
 let prepareTicket=null,nativeCapture=false,autoDenied=false,captureRequest=Promise.resolve(),captureEpoch=0;
 const popupProtection = new Map();
@@ -47,8 +47,8 @@ export function initCallUI() {
   // каждая входящая звуковая дорожка (голос, звук компьютера собеседника) играет в своём элементе — Chromium иначе воспроизводит только первую
   const auds = new Map();
   let isolated=null;
-  const routeVol=t=>((calls.remoteAudioRole(t)==='sys'?ctx.prefs.volSys:ctx.prefs.vol)??100)/100;
-  const volOf = (a) => ((a.dataset.k === 'sys' ? ctx.prefs.volSys : ctx.prefs.vol) ?? 100) / 100;
+  const routeVol=t=>presentationGain(calls.remoteAudioRole(t),calls.remoteAudioRole(t)==='sys'?ctx.prefs.volSys:ctx.prefs.vol,windowLayout,voiceActivity.remote||voiceActivity.local);
+  const volOf = a=>presentationGain(a.dataset.k,a.dataset.k==='sys'?ctx.prefs.volSys:ctx.prefs.vol,windowLayout,voiceActivity.remote||voiceActivity.local);
   els.setVolume = () => { auds.forEach((a) => { a.volume = volOf(a); });isolated?.sync(calls.remote.getAudioTracks(),routeVol); };
   window.addEventListener('bag-prefs', () => { els.setVolume(); if (overlay) refreshVideos(); },{signal:inputSignal});
   window.addEventListener('bag-layout-change',()=>{if(overlay){closeFocusChrome();if(overlay.classList.contains('min'))minimize(true);else refreshVideos();}},{signal:inputSignal});
@@ -314,8 +314,44 @@ function viewMenuItems(){
     check('Показывать мне мою камеру','workspaceSelf',()=>{windowLayout.workspaceSelf=windowLayout.workspaceSelf===false;refreshVideos();}),
     check('Показать участников без видео','workspaceNonVideo',()=>{windowLayout.workspaceNonVideo=windowLayout.workspaceNonVideo===false;refreshVideos();})];
 }
+function screenMenuItems(){
+  return [{head:'Трансляция'},
+    {label:'Отключить звук экрана',check:windowLayout.screenMuted,fn:()=>{windowLayout.screenMuted=!windowLayout.screenMuted;els.setVolume();}},
+    {label:'Громкость экрана',slider:{min:0,max:100,step:5,get:()=>ctx.prefs.volSys??100,set:v=>setPref('volSys',v),fmt:v=>v+'%'}},
+    {label:'Приглушать экран, когда кто-то говорит',check:windowLayout.ducking,fn:()=>{windowLayout.ducking=!windowLayout.ducking;els.setVolume();}},
+    {label:'Сила приглушения',slider:{min:0,max:100,step:5,get:()=>windowLayout.duckStrength,set:v=>{windowLayout.duckStrength=v;els.setVolume();},fmt:v=>v+'%'}},
+    {label:'Приближение',slider:{min:100,max:300,step:25,get:()=>windowLayout.screenZoom||100,set:v=>{windowLayout.screenZoom=v;refreshVideos();},fmt:v=>v+'%'}},
+    {label:'Сбросить приближение',fn:()=>{windowLayout.screenZoom=100;refreshVideos();}}];
+}
+function setScreenZoom(e,role){
+  if(role!=='screen')return;e.preventDefault();windowLayout.screenZoom=Math.min(300,Math.max(100,(windowLayout.screenZoom||100)+(e.deltaY<0?25:-25)));refreshVideos();
+}
+function applyWorkspaceTransform(item,role){
+  item.video.style.transform=role==='local'&&ctx.prefs.mirror!==false?'scaleX(-1)':role==='screen'&&windowLayout.screenZoom>100?'scale('+windowLayout.screenZoom/100+')':'none';
+  item.box.classList.toggle('speaking',role==='remote'?voiceActivity.remote:role==='local'&&voiceActivity.local);
+  if(item.metrics){item.metrics.textContent=measuredVideoLabel(item.video,item.measure||=( {} ),performance.now());item.metrics.hidden=!item.metrics.textContent;}
+}
+async function pollVoiceActivity(){
+ const calls=ctx.calls,s=calls.s,pc=calls.pc;if(speechPollPending||!pc||s?.phase!=='active')return;
+ speechPollPending=true;
+ try{
+   const remoteIds=new Set(calls.remote.getAudioTracks().filter(t=>calls.remoteAudioRole(t)==='voice'&&!t.muted).map(t=>t.id));
+   const reports=await Promise.all(pc.getReceivers().filter(r=>remoteIds.has(r.track?.id)).map(r=>r.getStats()));
+   const report=await pc.getStats();
+   if(calls.s!==s||calls.pc!==pc)return;
+   let remote=false,local=false;
+   for(const stats of reports)stats.forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='audio'&&Number.isFinite(r.audioLevel)&&r.audioLevel>.025)remote=true;});
+   // Only measure existing microphone media-source; never count mixed or
+   // screen audio as speech and never request another capture.
+   report.forEach(r=>{if(r.type==='media-source'&&r.kind==='audio'&&r.trackIdentifier===calls.mic?.id&&s.micOn&&Number.isFinite(r.audioLevel)&&r.audioLevel>.025)local=true;});
+   voiceActivity={remote,local};els.setVolume();
+   for(const [role,item] of Object.entries(els.workspaceFeeds||{}))item.box.classList.toggle('speaking',role==='remote'?remote:role==='local'&&local);
+   for(const [role,item] of Object.entries(stagePop?._stage?.feeds||{}))item.box.classList.toggle('speaking',role==='remote'?remote:role==='local'&&local);
+ }catch{if(calls.s===s){voiceActivity={remote:false,local:false};els.setVolume();}}
+ finally{speechPollPending=false;}
+}
 function callViewItems(role){
-  return [{head:ROLE_LABELS[role]},{label:'Крупный план',fn:()=>setWorkspaceFocus(role)},{label:'Убрать фокус',fn:()=>{windowLayout.focused=null;windowLayout.workspaceGrid=true;refreshVideos();}},...tileWindowItems(role),{sep:true},...fitItems(),...(role==='remote'||role==='screen'?volItems():[])];
+  return [{head:ROLE_LABELS[role]},{label:'Крупный план',fn:()=>setWorkspaceFocus(role)},{label:'Убрать фокус',fn:()=>{windowLayout.focused=null;windowLayout.workspaceGrid=true;refreshVideos();}},...tileWindowItems(role),{sep:true},...fitItems(),...(role==='screen'?screenMenuItems():role==='remote'?volItems():[])];
 }
 function installIdleControls(root,doc=root.ownerDocument){
   let timer;
@@ -339,13 +375,16 @@ function buildWorkspaceStage(){
     const tools=tileTools(()=>role);
     tools.prepend(h('button',{type:'button',class:'workspace-feed-focus','data-feed-focus':role,title:'Крупный план — '+label,'aria-label':'Крупный план — '+label,onclick:e=>{e.stopPropagation();setWorkspaceFocus(role);}},'◉'));
     const blank=h('div',{class:'workspace-avatar'},avatar(role==='local'?ctx.client.me:ctx.calls.s.peer,role==='local'?'Я':ctx.client.nameOf(ctx.calls.s.peer),76));
-    const box=h('article',{class:'workspace-feed','data-feed-role':role,hidden:true},v,blank,title,status,tools);
+    const metrics=role==='screen'||role==='localScreen'?h('span',{class:'stream-metrics',hidden:true}):null;
+    const live=metrics?h('span',{class:'stream-live'},'В ЭФИРЕ'):null;
+    const box=h('article',{class:'workspace-feed','data-feed-role':role,hidden:true},v,blank,title,status,tools,metrics,live);
+    v.addEventListener('wheel',e=>setScreenZoom(e,role),{passive:false});
     blank.addEventListener('click',()=>setWorkspaceFocus(role));
     v.addEventListener('click',e=>{if(e.detail>1)return;if(focusEngaged&&selectWorkspaceFeeds(windowLayout,els.srcs,true).focus===role){toggleVideoFocus(false);return;}setWorkspaceFocus(role);});
     v.addEventListener('dblclick',()=>{if(focusEngaged)return;setWorkspaceFocus(role);toggleVideoFocus(true);});
     v.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();setWorkspaceFocus(role);}else if(e.key==='f'){e.preventDefault();toggleVideoFocus();}});
     box.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();cmenu(document,e.clientX,e.clientY,callViewItems(role));});
-    stage.append(box);els.workspaceFeeds[role]={box,video:v,blank,status,tools,cache:{}};
+    stage.append(box);els.workspaceFeeds[role]={box,video:v,blank,status,tools,metrics,cache:{}};
   }
   return stage;
 }
@@ -371,7 +410,7 @@ function renderWorkspaceVideos(){
     const tr=src?.getVideoTracks().find(t=>t.readyState==='live');
     const desired=visible&&safe&&!overlay.classList.contains('min')?videoOnlyStream(src,item.cache):null;
     if(item.video.srcObject!==desired){item.video.srcObject=desired;if(desired)item.video.play().catch(()=>{});}
-    item.video.style.transform=role==='local'&&ctx.prefs.mirror!==false?'scaleX(-1)':'none';
+    applyWorkspaceTransform(item,role);
     item.video.style.objectFit=role==='screen'||role==='localScreen'?'contain':ctx.prefs.fit==='cover'?'cover':'contain';
     item.video.style.filter=vfxCss();item.status.textContent=!safe?'Предпросмотр защищён во время показа':tr?.muted?'Ожидаем видеопоток…':'';item.status.hidden=!item.status.textContent;
     item.tools.style.display=focusEngaged?'none':'flex';item.tools.setAttribute('aria-label',ROLE_LABELS[role]);
@@ -642,7 +681,7 @@ button:disabled{opacity:.42;cursor:not-allowed}button[aria-pressed=true]{backgro
 .stage-gallery[data-grid=no]:not([data-count="1"]){grid-template-columns:repeat(3,minmax(0,min(30vw,30vh)));justify-content:center}
 .stage-feed.compact-self{position:absolute;right:10px;bottom:10px;width:clamp(80px,18%,170px);aspect-ratio:16/9;z-index:2}
 .stage-gallery{position:relative}
-.stage-tools{opacity:0}.stage-feed:hover .stage-tools,.stage-feed:focus-within .stage-tools{opacity:1}
+.stage-feed.speaking{outline:2px solid #43ba7b;outline-offset:-2px}.stream-metrics,.stream-live{position:absolute;z-index:1;border-radius:4px;padding:3px 6px;background:#242528cc;color:white;font-size:11px;pointer-events:none}.stream-metrics{top:7px;right:8px}.stream-live{top:7px;left:8px;background:#b63042}.stage-tools{opacity:0;z-index:2}.stage-feed:hover .stage-tools,.stage-feed:focus-within .stage-tools{opacity:1}
 .stage-controls button[data-stage-action="end"]{background:#d63b4e;margin-inline:4px 8px}
 body.idle-controls:not(:has(:focus-visible)) .stage-head,body.idle-controls:not(:has(:focus-visible)) .stage-controls{opacity:0;pointer-events:none}
 body.idle-controls:not(:has(:focus-visible)) .stage-label{opacity:0}
@@ -740,7 +779,9 @@ function openWholeStage(){
       for(const [action,label,symbol] of [['focus','Крупный план','◉'],['pop','Открыть отдельное окно','↗'],['off','Скрыть видео','×']]){
         const b=stageButton(doc,symbol,action,action==='focus'?focus:()=>setView(role,action));b.title=label+' — '+ROLE_LABELS[role];b.setAttribute('aria-label',b.title);tools.append(b);
       }
-      box.append(video,blank,caption,wait,tools);gallery.append(box);feeds[role]={box,video,blank,wait,cache:{}};
+      const metrics=role==='screen'||role==='localScreen'?make('span','stream-metrics'):null;
+      box.append(video,blank,caption,wait,tools);if(metrics){metrics.hidden=true;box.append(metrics,make('span','stream-live','В ЭФИРЕ'));}video.addEventListener('wheel',e=>setScreenZoom(e,role),{passive:false});
+      gallery.append(box);feeds[role]={box,video,blank,wait,metrics,cache:{}};
     }
     const returns=make('div','stage-return'),ctl=make('footer','stage-controls');
     const mic=stageButton(doc,'Микрофон','mic',()=>ctx.calls.toggleMic()),cam=stageButton(doc,'Камера','camera',()=>ctx.calls.toggleCam().catch(()=>toast('Камера недоступна')));
@@ -788,7 +829,7 @@ function renderWholeStage(){
     item.box.hidden=!visible;item.box.classList.toggle('stage-primary',focused);item.box.classList.toggle('compact-self',self===role);item.blank.hidden=!!src;item.box.style.order=String(focused?0:WINDOW_ROLES.indexOf(role)+1);
     const next=visible?videoOnlyStream(src,item.cache):null;
     if(next!==item.video.srcObject){item.video.srcObject=next;if(next)item.video.play().catch(()=>{});}
-    item.video.style.transform=role==='local'&&ctx.prefs.mirror!==false?'scaleX(-1)':'none';
+    applyWorkspaceTransform(item,role);
     item.video.style.objectFit=role==='screen'||role==='localScreen'?'contain':ctx.prefs.fit==='cover'?'cover':'contain';
     const t=next?.getVideoTracks()[0];item.wait.textContent=t?.muted?'Ожидаем видеопоток…':'';item.wait.hidden=!item.wait.textContent;
   }
@@ -1146,7 +1187,7 @@ function toggleStats() {
   };
   tick(); statT = setInterval(tick, 1000);
 }
-function cleanupExtras() { if(stagePop)returnWholeStage(stagePop,false);ctx.closeDetachedCallChat?.();callUiAbort?.abort();callUiAbort=null;floatObserver?.disconnect();floatObserver=null;windowLayout=newWindowLayout();popupProtection.clear();exitFocusForTransition();selfHidden=false;selfTrack=null;selfStream=null;prepareTicket=null;autoDenied=false;void maintainCaptureState().catch(()=>{});clearWorkspaceVideos();closeMore(); closeMenu(); els.recDone = false; closeAllPops(); chatWasOn = false; if (chatOn) setChat(false); viewBox = null; chatUnread = 0; if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
+function cleanupExtras() { voiceActivity={remote:false,local:false};if(stagePop)returnWholeStage(stagePop,false);ctx.closeDetachedCallChat?.();callUiAbort?.abort();callUiAbort=null;floatObserver?.disconnect();floatObserver=null;windowLayout=newWindowLayout();popupProtection.clear();exitFocusForTransition();selfHidden=false;selfTrack=null;selfStream=null;prepareTicket=null;autoDenied=false;void maintainCaptureState().catch(()=>{});clearWorkspaceVideos();closeMore(); closeMenu(); els.recDone = false; closeAllPops(); chatWasOn = false; if (chatOn) setChat(false); viewBox = null; chatUnread = 0; if (rec) { try { rec.mr.stop(); } catch {} } clearInterval(statT); statBox = null; volBox = null; els.safe = null; }
 
 function updateMiniCall(){
   const bar=document.querySelector('.callbar.workspace-callbar');if(!bar)return;
@@ -1183,6 +1224,7 @@ function minimize(on) {
 
 function update(s) {
   if (!s || !overlay) return;
+  void pollVoiceActivity();
   void maintainCaptureState().catch(()=>{});
   const c = ctx.client;
   els.title.textContent = c.nameOf(s.peer);

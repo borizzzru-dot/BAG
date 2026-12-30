@@ -129,3 +129,10 @@ html[data-layout=workspace] .call .call-workspace-stage[data-grid=no] .feed-prim
   html[data-layout=workspace] .workspace-call-status .live-dot{color:#4fb87a}
   html[data-layout=workspace] .workspace-call-status .status-text{flex:1;overflow:hidden;text-overflow:ellipsis}
 }
+
+html[data-layout=workspace] .call .workspace-feed.speaking{outline:2px solid #43ba7b;outline-offset:-2px}
+html[data-layout=workspace] .call .stream-metrics,
+html[data-layout=workspace] .call .stream-live{position:absolute;z-index:1;border-radius:4px;padding:3px 6px;background:#242528d9;color:white;font-size:11px;pointer-events:none}
+html[data-layout=workspace] .call .stream-metrics{top:7px;right:8px}
+html[data-layout=workspace] .call .stream-live{top:7px;left:8px;background:#b63042}
+html[data-layout=workspace] .call .stream-metrics[hidden]{display:none}

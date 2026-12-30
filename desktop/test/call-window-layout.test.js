@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,compactSelfRole,selectAutoRole} from '../src/ui/call-window-layout.js';
+import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,compactSelfRole,presentationGain,measuredVideoLabel,selectAutoRole} from '../src/ui/call-window-layout.js';
 const {fitPresentationBounds}=createRequire(import.meta.url)('../window-bounds.js');
 test('per-call view state is separate by role and reset for the next call',()=>{
  const l=newWindowLayout();assert(changeMode(l,'remote','pop'));assert(changeMode(l,'screen','min'));assert(changeMode(l,'local','off'));
@@ -70,4 +70,19 @@ test('collapsed participant strip keeps optional self view without modifying tra
  l.workspaceSelf=false;assert.equal(compactSelfRole(l,selectWorkspaceFeeds(l,sources)),null);
  l.workspaceSelf=true;assert.equal(compactSelfRole(l,selectWorkspaceFeeds(l,sources),true),null);
  l.focused='local';assert.equal(compactSelfRole(l,selectWorkspaceFeeds(l,sources)),null);
+});
+
+test('screen-only ducking and mute preserve the user voice and screen volume settings',()=>{
+ const l=newWindowLayout();assert.equal(presentationGain('sys',80,l,true),.8);
+ l.ducking=true;l.duckStrength=50;assert.equal(presentationGain('sys',80,l,true),.4);
+ assert.equal(presentationGain('voice',70,l,true),.7);assert.equal(presentationGain('sys',80,l,false),.8);
+ l.screenMuted=true;assert.equal(presentationGain('sys',80,l,false),0);assert.equal(presentationGain('voice',70,l,true),.7);
+});
+test('video readout is decoded geometry and measured playback FPS only',()=>{
+ const cache={},v={srcObject:{},videoWidth:180,videoHeight:400,getVideoPlaybackQuality:()=>({totalVideoFrames:20})};
+ assert.equal(measuredVideoLabel(v,cache,1000),'180 × 400');
+ v.getVideoPlaybackQuality=()=>({totalVideoFrames:44});
+ assert.equal(measuredVideoLabel(v,cache,2000),'180 × 400 · 24 FPS');
+ v.videoWidth=320;v.videoHeight=180;v.srcObject={};assert.equal(measuredVideoLabel(v,cache,2500),'320 × 180');
+ v.srcObject=null;assert.equal(measuredVideoLabel(v,cache,2600),'');
 });
