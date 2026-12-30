@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import app.bag.messenger.net.ConnState
 
 /** Normal durable acceptance uses the existing per-message clock icon.

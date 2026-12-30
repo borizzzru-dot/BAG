@@ -1,5 +1,7 @@
 package app.bag.messenger.crypto
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Context
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt

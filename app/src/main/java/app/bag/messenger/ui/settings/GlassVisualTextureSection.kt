@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.settings
 
+import app.bag.messenger.i18n.tr
+
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll

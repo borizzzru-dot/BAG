@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent

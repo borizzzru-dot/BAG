@@ -1,5 +1,7 @@
 package app.bag.messenger.data
 
+import app.bag.messenger.i18n.tr
+
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.floor

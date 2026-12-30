@@ -1,5 +1,7 @@
 package app.bag.messenger.call
 
+import app.bag.messenger.i18n.tr
+
 import org.webrtc.RTCStatsReport
 
 /**

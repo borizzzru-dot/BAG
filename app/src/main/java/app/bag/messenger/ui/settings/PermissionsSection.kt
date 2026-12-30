@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.settings
 
+import app.bag.messenger.i18n.tr
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager

@@ -11,6 +11,7 @@ import android.os.Build
 import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Arrangement
@@ -445,7 +446,7 @@ private fun LanguageSection() {
     BagLocale.entries.forEach { language ->
         val selected = BagLanguage.current == language
         Row(
-            Modifier.fillMaxWidth().clickable(role = Role.RadioButton) {
+            Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton) {
                 if (!BagLanguage.select(ctx, language)) actions.toast(tr("Не удалось сохранить язык"))
             }.padding(16.dp), verticalAlignment = Alignment.CenterVertically
         ) {

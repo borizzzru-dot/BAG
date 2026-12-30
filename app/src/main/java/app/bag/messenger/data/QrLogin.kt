@@ -1,5 +1,7 @@
 package app.bag.messenger.data
 
+import app.bag.messenger.i18n.tr
+
 import app.bag.messenger.crypto.Crypto
 
 /** Что закодировано в QR-коде входа, который показывает новое устройство (например, BAG для Windows). */

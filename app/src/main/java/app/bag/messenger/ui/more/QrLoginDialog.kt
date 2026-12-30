@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.more
 
+import app.bag.messenger.i18n.tr
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row

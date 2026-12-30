@@ -3,6 +3,9 @@
 package app.bag.messenger.ui.onboarding
 
 import app.bag.messenger.i18n.tr
+import app.bag.messenger.i18n.BagLanguage
+import app.bag.messenger.i18n.BagLocale
+import androidx.compose.ui.platform.LocalContext
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +51,7 @@ private val ID_RE = Regex("^[a-z0-9_]{4,20}$")
 @Composable
 fun OnboardingScreen(onFinished: () -> Unit) {
     val repo = LocalRepo.current
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var step by remember { mutableIntStateOf(0) }
     var name by remember { mutableStateOf("") }
@@ -70,7 +74,12 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                     0 -> {
                         Spacer(Modifier.height(48.dp))
                         BagLogo(size = 200.dp)
-                        Spacer(Modifier.height(32.dp))
+                        Spacer(Modifier.height(8.dp))
+                        TextButton({
+                            val target = if (BagLanguage.current == BagLocale.RUSSIAN) BagLocale.ENGLISH else BagLocale.RUSSIAN
+                            if (!BagLanguage.select(ctx, target)) android.widget.Toast.makeText(ctx, tr("Не удалось сохранить язык"), android.widget.Toast.LENGTH_SHORT).show()
+                        }) { Text(if (BagLanguage.current == BagLocale.RUSSIAN) "English" else "Русский") }
+                        Spacer(Modifier.height(8.dp))
                         Text(tr("Общение без лишнего"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
                         Text(
                             tr("Чаты и звонки напрямую между устройствами."),

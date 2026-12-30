@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        phase: [garden, glass, features, media, social, klipy]
+        phase: [garden, glass, features, media, social, klipy, language]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -80,7 +80,12 @@ jobs:
           profile: pixel_7
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back emulated -camera-front emulated
-          script: bash scripts/run_android_smoke.sh apk/app-debug.apk ${{ matrix.phase }}
+          script: |
+            if [[ "${{ matrix.phase }}" == "language" ]]; then
+              python3 scripts/smoke_android_language.py apk/app-debug.apk
+            else
+              bash scripts/run_android_smoke.sh apk/app-debug.apk ${{ matrix.phase }}
+            fi
       - name: Keep screenshots from the synthetic test
         if: always()
         uses: actions/upload-artifact@v4

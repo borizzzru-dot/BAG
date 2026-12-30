@@ -1,5 +1,7 @@
 package app.bag.messenger.data
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Context
 import app.bag.messenger.BuildConfig
 import app.bag.messenger.net.ConnState
@@ -1536,8 +1538,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val origin = m.fwdFrom ?: when {
             m.forwarded -> null
             m.fromMe -> _state.value.profile?.name
-            m.from.isNotBlank() -> nameOf(m.from)
-            else -> nameOf(m.chatId)
+            m.from.isNotBlank() -> stableNameOf(m.from)
+            else -> stableNameOf(m.chatId)
         }
         sendMessage(target, m.text, if (origin.isNullOrBlank()) FWD_MARK else "$FWD_MARK от $origin", att)
     }
@@ -1574,7 +1576,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     mid, peer, true, p.optString("text"), p.optLong("ts", System.currentTimeMillis()),
                     if (peer == me) MsgStatus.DELIVERED else MsgStatus.SENT, p.optString("reply").ifBlank { null }, att,
                 )
-                if (peer != me && !peer.startsWith("g-")) ensureContact(peer, nameOf(peer))
+                if (peer != me && !peer.startsWith("g-")) ensureContact(peer, stableNameOf(peer))
                 val gMembers = p.optJSONArray("gm")?.let { a -> (0 until a.length()).map { i -> a.getString(i).lowercase() } }.orEmpty()
                 if (peer.startsWith("g-") && gMembers.isNotEmpty() && me !in gMembers) {   // я вышел из группы на другом устройстве
                     mutate { s -> s.copy(departedGroups = s.departedGroups + peer, chats = s.chats.map { if (it.id == peer) it.copy(archived = true, members = gMembers) else it }) }
@@ -1771,10 +1773,17 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         s.copy(contacts = s.contacts.map { if (it.id == id) it.copy(favorite = !it.favorite) else it })
     }
 
-    fun nameOf(id: String): String {
+    // Names supplied by people stay unchanged. Synthetic display names can be
+    // localized, but historic E2E payloads and persisted contact names keep
+    // their original, locale-independent fallback.
+    fun nameOf(id: String): String = nameOf(id, localized = true)
+    private fun stableNameOf(id: String): String = nameOf(id, localized = false)
+
+    private fun nameOf(id: String, localized: Boolean): String {
         val s = _state.value
-        if (id == s.profile?.id) return tr("Избранное")
-        if (id.startsWith("g-")) return s.chats.find { it.id == id }?.title?.ifBlank { null } ?: tr("Группа")
+        if (id == s.profile?.id) return if (localized) tr("Избранное") else "Избранное"
+        if (id.startsWith("g-")) return s.chats.find { it.id == id }?.title?.ifBlank { null }
+            ?: if (localized) tr("Группа") else "Группа"
         return s.contacts.find { it.id == id }?.name ?: id
     }
 
@@ -1831,7 +1840,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     }
 
     fun sendContact(peer: String, contactId: String) {
-        val c = JSONObject().put("id", contactId).put("name", nameOf(contactId))
+        val c = JSONObject().put("id", contactId).put("name", stableNameOf(contactId))
         sendMessage(peer, "", null, Attachment("contact", extra = c.toString()))
     }
 
@@ -1982,7 +1991,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val add = ids.map { it.lowercase() }.filter { it !in chat.members }
         if (add.isEmpty() || add.any { !validAccountId(it) } || chat.members.size + add.size > 100) return
         val members = chat.members + add
-        sendGroupNotice(gid, chat.title, members, members, "${myName()} добавил(а): " + add.joinToString { nameOf(it) })
+        sendGroupNotice(gid, chat.title, members, members, "${myName()} добавил(а): " + add.joinToString { stableNameOf(it) })
     }
 
     fun removeGroupMember(gid: String, id: String) {
@@ -1990,7 +1999,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (myId !in chat.members || (chat.groupOwner.isNotBlank() && chat.groupOwner != myId)) return
         if (id !in chat.members || id == myId) return
         // исключённый тоже получает уведомление: увидев, что его нет в составе, он удалит чат
-        sendGroupNotice(gid, chat.title, chat.members - id, chat.members, "${myName()} исключил(а): ${nameOf(id)}")
+        sendGroupNotice(gid, chat.title, chat.members - id, chat.members, "${myName()} исключил(а): ${stableNameOf(id)}")
     }
 
     fun renameGroup(gid: String, title: String) {
@@ -2497,7 +2506,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     fun shareStory(target: String, st: Story) {
         val id = UUID.randomUUID().toString()
         val att = st.img?.let { runCatching { attachments.saveIncoming(id, "photo", "status.jpg", "image/jpeg", it) }.getOrNull() }
-        val origin = if (st.authorId == myId) _state.value.profile?.name.orEmpty() else nameOf(st.authorId)
+        val origin = if (st.authorId == myId) _state.value.profile?.name.orEmpty() else stableNameOf(st.authorId)
         sendMessage(target, st.text.ifBlank { if (att == null) "Статус" else "" }, if (origin.isBlank()) FWD_MARK else "$FWD_MARK от $origin", att, id)
     }
 

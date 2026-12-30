@@ -1,5 +1,7 @@
 package app.bag.messenger.data
 
+import app.bag.messenger.i18n.tr
+
 import org.json.JSONArray
 import org.json.JSONObject
 

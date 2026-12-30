@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.call
 
+import app.bag.messenger.i18n.tr
+
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectTapGestures

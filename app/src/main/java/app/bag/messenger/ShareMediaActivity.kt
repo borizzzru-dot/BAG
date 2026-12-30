@@ -1,5 +1,7 @@
 package app.bag.messenger
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri

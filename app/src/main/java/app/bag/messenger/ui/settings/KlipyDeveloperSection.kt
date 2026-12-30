@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.settings
 
+import app.bag.messenger.i18n.tr
+
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager

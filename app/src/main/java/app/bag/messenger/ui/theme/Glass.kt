@@ -1,5 +1,7 @@
 package app.bag.messenger.ui.theme
 
+import app.bag.messenger.i18n.tr
+
 import android.view.View
 
 import androidx.compose.foundation.background

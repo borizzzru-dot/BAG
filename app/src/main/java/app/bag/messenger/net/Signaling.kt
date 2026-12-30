@@ -1,5 +1,7 @@
 package app.bag.messenger.net
 
+import app.bag.messenger.i18n.tr
+
 import app.bag.messenger.data.normalizeServerUrl
 import app.bag.messenger.data.sameServer
 import kotlinx.coroutines.CoroutineScope

@@ -1,5 +1,7 @@
 package app.bag.messenger
 
+import app.bag.messenger.i18n.tr
+
 import android.app.Application
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver

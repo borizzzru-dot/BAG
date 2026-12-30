@@ -1,5 +1,7 @@
 package app.bag.messenger.data
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Context
 import android.media.AudioFormat
 import android.media.MediaCodec

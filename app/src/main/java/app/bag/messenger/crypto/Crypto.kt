@@ -1,5 +1,7 @@
 package app.bag.messenger.crypto
 
+import app.bag.messenger.i18n.tr
+
 import java.security.KeyFactory
 import java.security.AlgorithmParameters
 import java.security.interfaces.ECPublicKey
