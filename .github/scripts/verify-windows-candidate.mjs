@@ -1,4 +1,4 @@
-// Disposable Windows runner only. Upgrade exact released 0.7.0 to the actual built candidate before publishing.
+// Disposable Windows runner only. Upgrade exact released 0.8.0 to the actual built candidate before publishing.
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdirSync,statSync,createReadStream,writeFileSync,existsSync,readFileSync,copyFileSync,createWriteStream} from 'node:fs';
@@ -13,18 +13,18 @@ import {Readable} from 'node:stream';
 assert.equal(process.platform,'win32'); assert.equal(process.env.GITHUB_ACTIONS,'true'); assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
 const targetVersion=JSON.parse(readFileSync(new URL('../../desktop/package.json',import.meta.url),'utf8')).version;
 assert.match(targetVersion,/^\d+\.\d+\.\d+$/,'Invalid candidate version');
-assert.notEqual(targetVersion,'0.7.0','Candidate must differ from upgrade baseline');
+assert.notEqual(targetVersion,'0.8.0','Candidate must differ from upgrade baseline');
 const root=join(process.env.RUNNER_TEMP,'bag-candidate-'+targetVersion+'-fixture');
 mkdirSync(root,{recursive:true});const install=join(root,'installed'), profile=join(root,'upgrade-profile'), portableProfile=join(root,'portable-profile');
 mkdirSync(profile,{recursive:true});mkdirSync(portableProfile,{recursive:true});
 const assetPath=(version,kind)=>join(root,`BAG-${kind}-${version}.exe`);
 async function sha(file){const h=createHash('sha256');for await(const b of createReadStream(file))h.update(b);return h.digest('hex');}
-const old='0.7.0', oldSha='90402fb174eb7fe42d5267ce7e7b92768d491bbcbfa68d0221a24aea947a77a3', oldSize=126892795, oldName='BAG-Setup-0.7.0.exe';
+const old='0.8.0', oldSha='aa58db540e7282dac9815e411ccfbf07b4f87a315c51131d66d007b010cce13d', oldSize=126906404, oldName='BAG-Setup-0.8.0.exe';
 const headers={'User-Agent':'BAG-candidate-verification'};
-const oldRelease=await fetch('https://api.github.com/repos/borizzzru-dot/BAG/releases/tags/win-v0.7.0',{headers,signal:AbortSignal.timeout(30000)});assert(oldRelease.ok);
+const oldRelease=await fetch('https://api.github.com/repos/borizzzru-dot/BAG/releases/tags/win-v0.8.0',{headers,signal:AbortSignal.timeout(30000)});assert(oldRelease.ok);
 const metadata=await oldRelease.json();assert.equal(metadata.draft,false);assert.equal(metadata.prerelease,false);
 const oldAsset=metadata.assets.find(x=>x.name===oldName);assert.equal(oldAsset.digest,'sha256:'+oldSha);assert.equal(oldAsset.size,oldSize);
-const oldURL='https://github.com/borizzzru-dot/BAG/releases/download/win-v0.7.0/'+oldName;assert.equal(oldAsset.browser_download_url,oldURL);
+const oldURL='https://github.com/borizzzru-dot/BAG/releases/download/win-v0.8.0/'+oldName;assert.equal(oldAsset.browser_download_url,oldURL);
 const response=await fetch(oldURL,{signal:AbortSignal.timeout(300000)});assert(response.ok);await pipeline(Readable.fromWeb(response.body),createWriteStream(assetPath(old,'Setup'),{flags:'wx'}));
 assert.equal(statSync(assetPath(old,'Setup')).size,oldSize);assert.equal(await sha(assetPath(old,'Setup')),oldSha);
 for(const kind of ['Setup','Portable']){
@@ -113,6 +113,6 @@ try{
  }
  app=await launch(assetPath(targetVersion,'Portable'),portableProfile,1.25);
  await app.until('!!document.querySelector(".onb")');await uiChecks(app,targetVersion,1.25,true,'portable-125');await app.stop();app=null;
- console.log('PASS: built Setup upgrade from published 0.7.0 and Portable startup, encrypted profile/history/attachment/outbox and captions verified.');
+ console.log('PASS: built Setup upgrade from published 0.8.0 and Portable startup, encrypted profile/history/attachment/outbox and captions verified.');
 }finally{await app?.stop();}
 

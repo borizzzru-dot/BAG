@@ -7,7 +7,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import net from 'node:net';
@@ -50,8 +50,8 @@ async function setupDisplay(a,rgb,hz){
   env.native={...oldNative,screenAudioCapability:async()=>({mode:'process'}),chooseScreen:async()=>({audioAllowed:true,excluded:F.safe,endpoint:false})};
   env.mediaDevices={getUserMedia:oldMedia.getUserMedia.bind(oldMedia),enumerateDevices:oldMedia.enumerateDevices.bind(oldMedia),getDisplayMedia:async c=>{
    const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;
-   const g=canvas.getContext('2d');let frame=0;const paint=()=>{g.fillStyle='rgb('+F.rgb.join(',')+')';g.fillRect(0,0,320,180);g.fillStyle='white';g.fillRect(frame++%290,150,10,10);};paint();
-   const timer=setInterval(paint,50),st=canvas.captureStream(20),source={timer,st};F.sources.push(source);
+   const g=canvas.getContext('2d');let frame=0;const paint=()=>{g.fillStyle='rgb('+F.rgb.join(',')+')';g.fillRect(0,0,canvas.width,canvas.height);g.fillStyle='white';g.fillRect(frame++%Math.max(1,canvas.width-10),canvas.height-30,10,10);};paint();
+   const timer=setInterval(paint,50),st=canvas.captureStream(20),source={timer,st,canvas};F.sources.push(source);
    if(c.audio){const ac=source.ac=new AudioContext();const osc=source.osc=ac.createOscillator(),gain=ac.createGain(),dst=ac.createMediaStreamDestination();osc.frequency.value=F.hz;gain.gain.value=.5;osc.connect(gain).connect(dst);source.an=ac.createAnalyser();gain.connect(source.an);osc.start();ac.resume();const t=dst.stream.getAudioTracks()[0],old=t.getSettings.bind(t);t.getSettings=()=>({...old(),restrictOwnAudio:F.safe});st.addTrack(t);}
    return st;
   }};
@@ -173,14 +173,28 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   // The workspace's screen and camera tiles must render the distinct role tracks.
   for(const [role,coreRole] of [['remote','camera'],['screen','screen']])await a.until(`(()=>{const v=document.querySelector('.workspace-feed[data-feed-role="${role}"] video'),t=__bag.calls.remoteVideoStream('${coreRole}')?.getVideoTracks()[0];return v?.videoWidth>0&&v.muted&&v.srcObject?.getVideoTracks()[0]===t})()`,25000);
   await roleFocus(a,'screen');
+  // Sender changes from portrait mobile capture to landscape without a second call.
+  await b.ev("(()=>{const c=__dualFixture.sources.at(-1).canvas;c.width=180;c.height=400})()");
+  await a.until("(()=>{const v=document.querySelector('[data-feed-role=screen] video');return v.videoHeight>v.videoWidth&&getComputedStyle(v).objectFit==='contain'})()",25000);
+
+  if(process.env.BAG_TEST_SCREENSHOT_DIR){mkdirSync(process.env.BAG_TEST_SCREENSHOT_DIR,{recursive:true});await a.ev("document.querySelector('.call').dispatchEvent(new PointerEvent('pointermove',{bubbles:true}))");const shot=await a.cdp('Page.captureScreenshot',{format:'png'});writeFileSync(join(process.env.BAG_TEST_SCREENSHOT_DIR,'call-focus-v081.png'),Buffer.from(shot.result.data,'base64'));}
   // Focus hides the strip independently of track modes and Grid restores it.
   await click(a,'.call .workspace-members');await a.until(`document.querySelector('.call-workspace-stage').dataset.count==='1'`);
   assert.equal(await a.ev(`!document.querySelector('.workspace-feed[data-feed-role="screen"]').hidden&&document.querySelector('.workspace-feed[data-feed-role="remote"]').hidden`),true);
+  assert.equal(await a.ev("!!document.querySelector('.workspace-feed[data-feed-role=local].compact-self:not([hidden])')"),true);
   await click(a,'.call .workspace-members');await a.until(`!document.querySelector('.workspace-feed[data-feed-role="remote"]').hidden`);
+  await click(a,'.call .more');await a.until("!!document.querySelector('[role=menuitemcheckbox]')");
+  await a.ev("[...document.querySelectorAll('[role=menuitemcheckbox]')].find(x=>x.textContent.includes('мою камеру')).click()");
+  await a.until("document.querySelector('[data-feed-role=local]').hidden");
+  await click(a,'.call .more');await a.ev("[...document.querySelectorAll('[role=menuitemcheckbox]')].find(x=>x.textContent.includes('мою камеру')).click()");
+  await a.until("!document.querySelector('[data-feed-role=local]').hidden");
   await click(a,'.call .workspace-popout');
   await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-call-stage'&&w.ready&&w.visible))`);
   await a.until(`(()=>{const w=window.open('','bag-call-stage'),doc=w?.document;return ['remote','screen'].every(role=>{const v=doc?.querySelector('[data-stage-role="'+role+'"] video');return v?.videoWidth>0&&v.muted&&v.srcObject?.getVideoTracks()[0]===__bag.calls.remoteVideoStream(role==='remote'?'camera':'screen')?.getVideoTracks()[0]})})()`,25000);
   assert.equal(await a.ev(`(()=>{const doc=window.open('','bag-call-stage').document;return doc.querySelectorAll('audio').length===0&&[...doc.querySelectorAll('video')].every(v=>!v.srcObject||v.muted&&v.srcObject.getTracks().every(t=>t.kind==='video'))&&[...document.querySelectorAll('.workspace-feed video,.workspace-callbar video')].every(v=>!v.srcObject)&&__dualFixture.media().samePc&&__dualFixture.audioSnapshot().unique})()`),true);
+  assert.equal(await a.ev("(()=>{const w=window.open('','bag-call-stage');const v=w.document.querySelector('[data-stage-role=screen] video');return v.videoHeight>v.videoWidth&&w.getComputedStyle(v).objectFit==='contain'})()"),true);
+  await b.ev("(()=>{const c=__dualFixture.sources.at(-1).canvas;c.width=320;c.height=180})()");
+  await a.until("(()=>{const w=window.open('','bag-call-stage');const v=w.document.querySelector('[data-stage-role=screen] video');return v.videoWidth>v.videoHeight&&w.getComputedStyle(v).objectFit==='contain'})()",25000);
   // Native separate call can pin and open/return a role, without duplicate playback.
   await a.ev(`window.open('','bag-call-stage').document.querySelector('[data-stage-action="pin"]').click()`);
   await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-call-stage'&&w.top))`);

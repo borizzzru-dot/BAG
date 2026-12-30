@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,selectAutoRole} from '../src/ui/call-window-layout.js';
+import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream,selectWorkspaceFeeds,visibleWorkspaceFeeds,compactSelfRole,selectAutoRole} from '../src/ui/call-window-layout.js';
 const {fitPresentationBounds}=createRequire(import.meta.url)('../window-bounds.js');
 test('per-call view state is separate by role and reset for the next call',()=>{
  const l=newWindowLayout();assert(changeMode(l,'remote','pop'));assert(changeMode(l,'screen','min'));assert(changeMode(l,'local','off'));
@@ -61,4 +61,13 @@ test('focus filmstrip is presentation-only and restores all enabled tracks witho
  assert.deepEqual(visibleWorkspaceFeeds(l,selectWorkspaceFeeds(l,sources)),['remote','local','localScreen']);
  assert.equal(l.modes.screen,'pop');
  assert.equal(newWindowLayout().workspaceMembers,true);
+});
+
+test('collapsed participant strip keeps optional self view without modifying tracks',()=>{
+ const l=newWindowLayout(),sources={remote:{},screen:{},local:{}};
+ l.focused='screen';l.workspaceGrid=false;l.workspaceMembers=false;
+ assert.equal(compactSelfRole(l,selectWorkspaceFeeds(l,sources)),'local');
+ l.workspaceSelf=false;assert.equal(compactSelfRole(l,selectWorkspaceFeeds(l,sources)),null);
+ l.workspaceSelf=true;assert.equal(compactSelfRole(l,selectWorkspaceFeeds(l,sources),true),null);
+ l.focused='local';assert.equal(compactSelfRole(l,selectWorkspaceFeeds(l,sources)),null);
 });

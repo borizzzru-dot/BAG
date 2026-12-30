@@ -2,7 +2,7 @@
 export const WINDOW_ROLES=['remote','screen','local','localScreen'];
 export const ROLE_LABELS={remote:'Камера собеседника',screen:'Экран собеседника',local:'Моя камера',localScreen:'Мой экран'};
 export const MODES=['show','min','off','pop'];
-export function newWindowLayout(){return {modes:{remote:'show',screen:'show',local:'show',localScreen:'show'},grid:false,workspaceGrid:true,workspaceMembers:true,focused:null,positions:{}}}
+export function newWindowLayout(){return {modes:{remote:'show',screen:'show',local:'show',localScreen:'show'},grid:false,workspaceGrid:true,workspaceMembers:true,workspaceSelf:true,workspaceNonVideo:true,focused:null,positions:{}}}
 export function changeMode(layout,role,mode){
   if(!WINDOW_ROLES.includes(role)||!MODES.includes(mode))return false;
   layout.modes[role]=mode;return true;
@@ -32,7 +32,7 @@ export function videoOnlyStream(stream,cache){
 
 // Deterministic roles are a view policy, never a peer or capture lifecycle.
 export function selectWorkspaceFeeds(layout,sources,immersive=false){
-  const available=WINDOW_ROLES.filter(role=>!!sources?.[role]&&layout.modes[role]==='show');
+  const available=WINDOW_ROLES.filter(role=>!!sources?.[role]&&layout.modes[role]==='show'&&(role!=='local'||layout.workspaceSelf!==false));
   // Screen shares take focus by default; manual focus survives mute and refresh.
   const priority=['screen','remote','localScreen','local'];
   const focus=available.includes(layout.focused)?layout.focused:priority.find(role=>available.includes(role))||null;
@@ -48,4 +48,10 @@ export function selectAutoRole(layout,sources,popped={}){
   // Prefer peer camera as before; watching a shared screen remains useful
   // if the camera is disabled, detached or hidden.
   return ['remote','screen'].find(role=>sources?.[role]&&layout.modes[role]==='show'&&!popped[role])||null;
+}
+
+// Keep an optional small self-view when the participant strip is collapsed.
+export function compactSelfRole(layout, selection, immersive=false) {
+  return !immersive&&!selection.grid&&layout.workspaceMembers===false&&
+    selection.focus!=='local'&&selection.available.includes('local')?'local':null;
 }

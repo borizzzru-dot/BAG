@@ -75,3 +75,45 @@ html[data-layout="workspace"] .call .call-top-actions .ibtn:disabled{opacity:.45
 /* Compact call remains a normal in-app panel; resizing never touches media.
  * Width is bounded by the viewport so it cannot hide navigation on scaled PCs. */
 html[data-layout="workspace"] .workspace-callbar{resize:horizontal;overflow:auto;min-width:min(215px,calc(100vw - 28px));max-width:min(540px,calc(100vw - 28px))}
+
+/* Call focus surface: use actual content area and keep device controls separate. */
+.call .workspace-camera-devices,.call .workspace-volume,.call .stage-detached,.call .workspace-avatar{display:none}
+html[data-layout=workspace] .call:not(.min){background:#000}
+html[data-layout=workspace] .call .stage{background:#000}
+html[data-layout=workspace] .call .top{background:linear-gradient(#17171a,#000);border:0}
+html[data-layout=workspace] .call .ctl{background:transparent!important;border:0;box-shadow:none;border-radius:0;gap:5px!important}
+html[data-layout=workspace] .call .ctl .cbtn{background:#242428;border-radius:9px}
+html[data-layout=workspace] .call .ctl .cbtn.on{background:#254637}
+html[data-layout=workspace] .call .ctl .cbtn.off{background:#333236}
+html[data-layout=workspace] .call .ctl .hang{background:#d63b4e;margin-left:5px}
+html[data-layout=workspace] .call .ctl .workspace-camera-devices,
+html[data-layout=workspace] .call .ctl .workspace-volume{display:grid}
+html[data-layout=workspace] .call .ctl :is(.workspace-devices,.workspace-camera-devices){width:26px;flex-basis:26px;margin-left:-5px;border-radius:0 8px 8px 0;font-size:18px}
+html[data-layout=workspace] .call .ctl .workspace-devices svg{width:16px;height:16px}
+html[data-layout=workspace] .call .workspace-feed{background:#18191c;border-radius:8px;box-shadow:none}
+html[data-layout=workspace] .call .workspace-feed:has(.workspace-avatar:not([hidden])){background:#314253}
+html[data-layout=workspace] .call .workspace-avatar:not([hidden]){position:absolute;inset:0;display:grid;place-items:center;cursor:pointer}
+html[data-layout=workspace] .call .workspace-feed .tile-tools{opacity:0;transition:opacity .15s}
+html[data-layout=workspace] .call .workspace-feed:hover .tile-tools,
+html[data-layout=workspace] .call .workspace-feed:focus-within .tile-tools{opacity:1}
+html[data-layout=workspace] .call .workspace-feed-title{background:#202124cc;font-weight:500;bottom:6px;left:6px}
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no]:not([data-count="1"]){grid-template-columns:repeat(3,minmax(0, min(24vw, 27vh)));justify-content:center;grid-template-rows:minmax(0,1fr) minmax(60px,23%)}
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no] .feed-primary{width:min(100%,calc(100vh * 1.15));justify-self:center}
+html[data-layout=workspace] .call .call-workspace-stage[data-count="1"] .feed-primary{width:100%}
+html[data-layout=workspace] .call .workspace-feed.compact-self{position:absolute;right:6px;bottom:6px;width:clamp(86px,18%,170px);aspect-ratio:16/9;z-index:3}
+html[data-layout=workspace] .call.idle-controls:not(:has(:focus-visible)) .ctl,
+html[data-layout=workspace] .call.idle-controls:not(:has(:focus-visible)) .top{opacity:0;pointer-events:none}
+html[data-layout=workspace] .call.idle-controls:not(:has(:focus-visible)) .workspace-feed-title{opacity:0}
+html[data-layout=workspace] .call .ctl,html[data-layout=workspace] .call .top{transition:opacity .16s ease}
+html[data-layout=workspace] .call.stage-detached-main{display:flex;background:#000;left:0}
+html[data-layout=workspace] .call.stage-detached-main .stage-detached:not([hidden]){display:flex;position:absolute;inset:0;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#000;z-index:5}
+html[data-layout=workspace] .call.stage-detached-main .stage-detached button{padding:9px 15px;border-radius:8px;background:#30333a;color:#fff}
+html[data-layout=workspace] .call.stage-detached-main .ctl,html[data-layout=workspace] .call.stage-detached-main .top{display:none}
+html[data-layout=workspace] .call.stage-detached-main ~ .workspace-callbar{display:none}
+@media(min-width:960px){
+  html[data-layout=workspace] .call:not(.with-chat):not(.focus-video):not(.min),html[data-layout=workspace] .call.stage-detached-main:not(.with-chat){left:calc(56px + clamp(208px,var(--bag-side-width,300px),min(460px,calc(100vw - 526px))))}
+}
+@media(max-width:750px){
+  html[data-layout=workspace] .call .call-workspace-stage[data-grid=yes][data-count="2"]{grid-template-columns:1fr;grid-template-rows:1fr 1fr}
+}
+@media(prefers-reduced-motion:reduce){html[data-layout=workspace] .call .ctl,html[data-layout=workspace] .call .top,html[data-layout=workspace] .call .workspace-feed .tile-tools{transition:none}}
