@@ -80,12 +80,7 @@ jobs:
           profile: pixel_7
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back emulated -camera-front emulated
-          script: |
-            if [[ "${{ matrix.phase }}" == "language" ]]; then
-              python3 scripts/smoke_android_language.py apk/app-debug.apk
-            else
-              bash scripts/run_android_smoke.sh apk/app-debug.apk ${{ matrix.phase }}
-            fi
+          script: bash scripts/run_android_smoke.sh apk/app-debug.apk ${{ matrix.phase }}
       - name: Keep screenshots from the synthetic test
         if: always()
         uses: actions/upload-artifact@v4
