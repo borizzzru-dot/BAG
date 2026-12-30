@@ -129,6 +129,13 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   await assertChildrenVideoOnly(a,['bag-cam-remote','bag-cam-screen']);
   await a.ev(`window.open('','bag-cam-screen').document.querySelector('button[aria-label="Поверх окон"]').click()`);
   await a.until(`native.callWindowsState().then(ws=>ws.some(w=>w.name==='bag-cam-screen'&&w.top))`);
+  // A brief RTP mute notification is not an ended/removed track. Inject only
+  // this observable track state (no fake signaling or fake native window),
+  // verify the existing pinned window and stream identity, then clear it.
+  await a.ev(`(()=>{const t=__bag.calls.remoteVideoStream('screen').getVideoTracks()[0];__dualFixture.muting=t;__dualFixture.pinned=window.open('','bag-cam-screen');Object.defineProperty(t,'muted',{value:true,configurable:true});t.dispatchEvent(new Event('mute'));})()`);
+  await sleep(650);
+  assert.equal(await a.ev(`(async()=>{const f=__dualFixture,w=f.pinned,ws=await native.callWindowsState();return !w.closed&&ws.some(x=>x.name==='bag-cam-screen'&&x.top)&&__bag.calls.remoteVideoStream('screen')?.getVideoTracks()[0]===f.muting&&w.document.querySelector('video')?.srcObject?.getVideoTracks()[0]?.id===f.muting.id})()`),true,'Temporary remote RTP mute must not destroy the pinned screen');
+  await a.ev(`(()=>{const t=__dualFixture.muting;delete t.muted;t.dispatchEvent(new Event('unmute'))})()`);
   assert.equal(await a.ev('__dualFixture.media().samePc&&__dualFixture.media().sameClient&&__dualFixture.audioSnapshot().unique'),true);
   for(const role of ['remote','screen']){await click(a,`.call [data-return-role="${role}"]`);await a.until(`native.callWindowsState().then(ws=>!ws.some(w=>w.name==='bag-cam-${role}'))`);}
   // Camera turned OFF remotely while its screen continues: automatic PiP must
