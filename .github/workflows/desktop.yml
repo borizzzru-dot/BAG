@@ -58,7 +58,13 @@ jobs:
             & .\node_modules\.bin\electron.cmd test/dpapi-windows.cjs verify $dir
             if ($LASTEXITCODE -ne 0) { throw "DPAPI restart verification failed" }
           } finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+      - name: Diagnose genuine Electron downloads in OS Downloads path
+        shell: pwsh
+        run: |
+          & .\node_modules\.bin\electron.cmd test/qa-downloads-path.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Genuine Electron download diagnostic failed" }
       - name: Verify actual released Setup, in-app download from old executable and Portable
+        if: always()
         run: node ../.github/scripts/verify-windows-stable-qa.mjs
       - name: Candidate verification screenshots
         if: always()

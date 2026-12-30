@@ -88,7 +88,7 @@ async function uiChecks(a,version,dpr,isPortable,label){
  console.log(label,'real renderer ready at Chromium scale',layout.dpr);
 }
 
-let app=null;
+let app=null,updateFailure=null;
 try{
  const exe=await installVersion(old);
  app=await launch(exe,profile,1);await uiChecks(app,old,1,false,'old-onboarding-100');
@@ -103,6 +103,7 @@ try{
    const back=await store.loadStateEx(native);return back.st?.messages.fixture_peer[0].text==='candidate-upgrade-sentinel'&&await store.getBlob('fixture_msg')===btoa('fixture bytes');
  })()`);assert.equal(seeded,true);
  await app.graceful();app=null;
+ try {
  // Restart exact old installation as the owner would. Verify the actual UI check and
  // download, including every byte of the official release; do not bypass installer consent.
  app=await launch(exe,profile,1);
@@ -115,14 +116,15 @@ try{
  for(let i=0;i<150;i++){if(await app.ev('document.querySelector(\'section[aria-label="Обновления BAG"]\')?.innerText.includes("Доступна версия 0.8.1")'))break;await sleep(500);}
  assert(await app.ev('document.querySelector(\'section[aria-label="Обновления BAG"]\')?.innerText.includes("Доступна версия 0.8.1")'),'old public UI must find exact stable release');
  await app.ev('[...document.querySelectorAll(\'section[aria-label="Обновления BAG"] button\')].find(x=>x.textContent==="Скачать обновление").click()');
- let downloaded=false;for(let i=0;i<600;i++){if(await app.ev('[...document.querySelectorAll(\'section[aria-label="Обновления BAG"] button\')].some(x=>x.textContent==="Установить обновление"&&!x.disabled)')){downloaded=true;break;}await sleep(500);}
+ let downloaded=false;for(let i=0;i<600;i++){const pane=await app.ev('document.querySelector(\'section[aria-label="Обновления BAG"]\')?.innerText');if(pane?.includes('Не удалось скачать')||pane?.includes('Не удалось подтвердить')||pane?.includes('Не удалось сохранить отметку'))throw Error(pane);if(await app.ev('[...document.querySelectorAll(\'section[aria-label="Обновления BAG"] button\')].some(x=>x.textContent==="Установить обновление"&&!x.disabled)')){downloaded=true;break;}await sleep(500);}
  assert(downloaded,await app.ev('document.querySelector(\'section[aria-label="Обновления BAG"]\')?.innerText'));
  await app.screenshot('old-in-app-update-ready');console.log('Exact published 0.8.0 in-app UI confirmed 0.8.1 and downloaded ready for installation');
- const dl=spawnSync('powershell.exe',['-NoProfile','-Command','[Environment]::GetFolderPath("UserProfile")'],{encoding:'utf8'}).stdout.trim();
- const dirs=readdirSync(join(dl,'Downloads')).filter(x=>x.startsWith('BAG-update-'));
- let found=false;for(const d of dirs){const f=join(dl,'Downloads',d,'BAG-Setup-0.8.1.exe');if(existsSync(f)&&await sha(f)===expected.Setup[1]){assert.equal(statSync(f).size,expected.Setup[0]);assert.match(readFileSync(f+':Zone.Identifier','utf8'),/ZoneId=3/);found=true;}}
+ const dl=readFileSync(join(process.env.RUNNER_TEMP,'bag-downloads-path.txt'),'utf8').trim();
+ const dirs=readdirSync(dl).filter(x=>x.startsWith('BAG-update-'));
+ let found=false;for(const d of dirs){const f=join(dl,d,'BAG-Setup-0.8.1.exe');if(existsSync(f)&&await sha(f)===expected.Setup[1]){assert.equal(statSync(f).size,expected.Setup[0]);assert.match(readFileSync(f+':Zone.Identifier','utf8'),/ZoneId=3/);found=true;}}
  assert(found,'UI download must be exact published asset with ZoneId=3');
- await app.graceful();app=null;assert(existsSync(join(profile,'secret.bin')));assert(existsSync(join(profile,'IndexedDB')));
+ }catch(error){updateFailure=error;console.error('PACKAGED 0.8.0 UI UPDATE FAIL:',error.message);if(app)await app.screenshot('old-in-app-update-failure').catch(()=>{});}
+ if(app)await app.graceful();app=null;assert(existsSync(join(profile,'secret.bin')));assert(existsSync(join(profile,'IndexedDB')));
  const samePath=await installVersion(targetVersion);assert.equal(samePath,exe);assert(existsSync(join(profile,'IndexedDB')));
  for(const [dpr,label] of [[1.25,'upgraded-125'],[1,'restarted-100']]){
    app=await launch(exe,profile,dpr);await app.until('!!document.querySelector(".app") && window.__bag?.client?.state?.profile?.id==="fixture_owner"');await uiChecks(app,targetVersion,dpr,false,label);
@@ -136,6 +138,7 @@ try{
  }
  app=await launch(assetPath(targetVersion,'Portable'),portableProfile,1.25);
  await app.until('!!document.querySelector(".onb")');await uiChecks(app,targetVersion,1.25,true,'portable-125');await app.stop();app=null;
- console.log('PASS: exact released Setup upgrade from published 0.8.0 with in-app verification and released Portable startup, encrypted profile/history/attachment/outbox and captions verified.');
+ console.log('PASS: exact released Setup upgrade from published 0.8.0 and released Portable startup, encrypted profile/history/attachment/outbox and captions verified.');
+ if(updateFailure)throw updateFailure;
 }finally{await app?.stop();}
 
