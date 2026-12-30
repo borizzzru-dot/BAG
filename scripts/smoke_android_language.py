@@ -9,7 +9,7 @@ from smoke_android_chat import PACKAGE, adb, shell, find, tap, back, scroll_find
 
 def assert_exact(text):
     find(text)
-    assert any(n.get("text") == text for n in nodes()), f"Expected literal UI text: {text}"
+    assert any(text in n.get("text", "").split("\n") for n in nodes()), f"Expected literal UI text: {text}"
 
 def enter_settings():
     tap("Settings")

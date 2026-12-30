@@ -589,7 +589,7 @@ private fun ArtworkTile(art: BagArt, favorite: Boolean, onChoose: () -> Unit, on
     }
     val motion = animated
     Column(modifier.clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        .semantics { contentDescription = if (localFile == null) tr(art.label) else art.label }
+        .semantics { contentDescription = if (CustomArtKind.fromKey(art.key) == null) tr(art.label) else art.label }
         .combinedClickable(onClick = onChoose, onLongClick = onFavorite).padding(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
             if (motion != null && Build.VERSION.SDK_INT >= 28) {
@@ -598,12 +598,12 @@ private fun ArtworkTile(art: BagArt, favorite: Boolean, onChoose: () -> Unit, on
                         if (view.drawable !== motion) { view.setImageDrawable(motion); (motion as? AnimatedImageDrawable)?.apply { repeatCount = 1; start() } }
                     })
                 DisposableEffect(motion) { onDispose { (motion as? AnimatedImageDrawable)?.stop() } }
-            } else bitmap?.let { Image(it, if (localFile == null) tr(art.label) else art.label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            } else bitmap?.let { Image(it, if (CustomArtKind.fromKey(art.key) == null) tr(art.label) else art.label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
             if (favorite) Surface(Modifier.align(Alignment.TopEnd).size(14.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                 Box(contentAlignment = Alignment.Center) { Text("★", color = MaterialTheme.colorScheme.primary, fontSize = 10.sp) }
             }
         }
-        Text(if (localFile == null) tr(art.label) else art.label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+        Text(if (CustomArtKind.fromKey(art.key) == null) tr(art.label) else art.label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
     }
 }
 
