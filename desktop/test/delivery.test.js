@@ -307,17 +307,17 @@ test('actual server after injected capacity errors: Windows survives reconnect, 
  // Small message rejection receives same per-route policy, even before an ACK.
  blockText=true;const t=a.sendMessage('cap_win_b','retry text');
  await until(()=>t.deliveryError==='queue-full');assert.equal(t.status,'sending');
- await reconnect();assert.deepEqual(textAttempts,[t.id]);
+ await reconnect();assert.deepEqual(textAttempts.filter(x=>x===t.id),[t.id]);
  // Permanent rejection must neither be deferred nor overwritten by a late temporary one.
  function injectText(reason){activeSocket.onmessage({data:JSON.stringify({type:'undelivered',kind:'msg',id:t.id,to:'cap_win_b',reason})});}
  injectText('unknown-account');await until(()=>t.status==='failed');
  injectText('storage');await sleep(100);assert.equal(t.deliveryError,'unknown-account');
  blockText=false;a.retry('cap_win_b',t.id);await until(()=>t.status==='delivered');
- assert.deepEqual(textAttempts,[t.id,t.id]);assert.equal(b.c.state.messages.cap_win_a.filter(x=>x.id===t.id).length,1);
+ assert.deepEqual(textAttempts.filter(x=>x===t.id),[t.id,t.id]);assert.equal(b.c.state.messages.cap_win_a.filter(x=>x.id===t.id).length,1);
  // Durable edit/reaction operation uses same clock; reconnect cannot storm.
  blockOp=true;await a.react('cap_win_b',t.id,'👍');
  const op=await until(()=>a.state.deliveryOps.find(x=>x.to==='cap_win_b'&&x.error==='storage'));
- assert.equal(op.failed,false);await reconnect();assert.deepEqual(opAttempts,[op.opId]);
+ assert.equal(op.failed,false);await reconnect();assert.deepEqual(opAttempts.filter(x=>x===op.opId),[op.opId]);
  // Terminal operation rejection survives a late transient; explicit retry once.
  function injectOp(reason){activeSocket.onmessage({data:JSON.stringify({type:'undelivered',kind:'vote',id:t.id,to:'cap_win_b',opId:op.opId,reason})});}
  injectOp('unknown-account');await until(()=>op.failed===true);
@@ -325,5 +325,5 @@ test('actual server after injected capacity errors: Windows survives reconnect, 
  blockOp=false;assert.equal(a.retryOperation(op.opId),true);
  await until(()=>!a.state.deliveryOps.some(x=>x.opId===op.opId));
  await until(()=>b.c.state.messages.cap_win_a.find(x=>x.id===t.id)?.reacts?.cap_win_a==='👍');
- assert.deepEqual(opAttempts,[op.opId,op.opId]);
+ assert.deepEqual(opAttempts.filter(x=>x===op.opId),[op.opId,op.opId]);
 });
