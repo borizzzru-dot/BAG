@@ -1,0 +1,65 @@
+name: Text and attachments on two linked devices
+on:
+  push:
+    branches: [diagnostics/outbox-two-devices-20261231]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: server
+        run: |
+          npm ci --ignore-scripts
+          node <<'FIXTURE'
+          const fs=require('node:fs');
+          const template=fs.readFileSync('test-deferred-files.js','utf8');
+          const body=template.slice(0,template.indexOf('async function main()'))
+          .replace("rx=RX)","rx=RX,lid=null)")
+          .replace("ws.j({type:'hello',id,token:'synthetic-deferred-token-'+id,",`
+            const token='synthetic-deferred-token-'+id+(lid?'-secondary':'');
+            if(lid){ws.j({type:'link-join',lid,token});await ws.next(is('link-ok',{id}));}
+            ws.j({type:'hello',id,token,`);
+          const check=`
+          async function main(){
+           const port=await start(), to='test_recipient', from='test_sender', lid='9'.repeat(64);
+           const offline=await client(port,to);
+           offline.j({type:'link-open',lid,blob:'synthetic'});
+           await offline.next(is('link-opened'));await offline.leave();
+           for(let i=0;i<3;i++){
+             const filler=await client(port,'seed_'+i);
+             for(let j=0;j<100;j++)filler.j({type:'msg',to,id:'seed_'+i+'_'+j,enc:'synthetic-encrypted-fixture'});
+             for(let j=0;j<100;j++)await filler.next(is('accepted',{id:'seed_'+i+'_'+j}));
+             await filler.leave();
+           }
+           const phone=await client(port,to,true,RX,lid), sender=await client(port,from);
+           for(const [id,size] of [['text',0],['small',64*1024],['deferred',5*1024*1024]]){
+             const file=size?makeFile(from,to,id,size):null;
+             const packet=file?file.packet:{type:'msg',id,to,enc:'synthetic-opaque-text'};
+             if(id==='small')delete packet.deferredEnc;
+             sender.j(packet);
+             await sender.next(is('undelivered',{id,reason:'queue-full'}));
+             const first=await phone.next(is('msg',{id}));
+             if(size){
+               const enc=id==='small'?first.enc:(await get(phone,from,id,'fetch')).enc;
+               assert.deepEqual(Buffer.from(file.open(enc).att.data,'base64'),file.bytes);
+             }
+             sender.j(packet);
+             await sender.next(is('undelivered',{id,reason:'queue-full'}));
+             await phone.none(is('msg',{id}));await sender.none(is('accepted',{id}));
+             ack(phone,first);phone.j({type:'ack',to:from,id});
+             const receipt=await sender.next(is('ack',{id,from:to}));ack(sender,receipt);
+             console.log('Verified',id,size,'bytes; full queue on old device; active phone receives one; sender gets negative then actual receipt');
+           }
+          }
+          `;
+          fs.writeFileSync('test-local-receipts.js',body+check+template.slice(template.lastIndexOf('main().catch')));
+          FIXTURE
+          BAG_QUEUE_BACKEND=sqlite node test-local-receipts.js
