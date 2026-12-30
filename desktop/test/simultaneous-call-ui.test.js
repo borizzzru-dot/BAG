@@ -69,19 +69,28 @@ async function setupDisplay(a,rgb,hz){
    }
    return frames;
   };
-  F.startProbe=()=>{const video=calls.remoteVideoStream('screen')?.getVideoTracks()[0],camera=calls.remoteVideoStream('camera')?.getVideoTracks()[0],audio=calls.remote.getAudioTracks().find(t=>calls.remoteAudioRole(t)==='sys'&&!t.muted);if(!video||!camera||!audio)throw Error('Missing actual inbound camera/screen/desktop-audio tracks');
-   // Chromium is allowed to suspend decoders for detached/hidden videos. The
-   // only captured source here is the synthetic canvas, never the monitor.
-   // A tiny disposable private test layer enables genuine decoded video.
-   // Remove it before measuring the production UI's fail-closed privacy.
+  // Keep the exact already-decoding camera continuously subscribed in this
+  // private, synthetic-only fixture. The Linux product UI deliberately
+  // removes its previews before screen capture, so creating a new sink
+  // only after renegotiation risks Chromium's idle decoder/keyframe gap.
+  F.startCameraProbe=()=>{
+   const camera=calls.remoteVideoStream('camera')?.getVideoTracks()[0];
+   if(!camera)throw Error('Missing actual inbound camera track');
    const box=document.createElement('div');box.dataset.qaSyntheticVideo='1';
    box.style.cssText='position:fixed;left:0;bottom:0;z-index:2147483647;display:flex;width:320px;height:90px;pointer-events:none;background:black';
    const shown=track=>{const el=document.createElement('video');el.muted=true;el.defaultMuted=true;el.playsInline=true;el.autoplay=true;el.style.cssText='width:160px;height:90px;object-fit:contain';el.srcObject=new MediaStream([track]);box.append(el);return el;};
-   const v=shown(video),camProbe=shown(camera);document.body.append(box);v.play().catch(()=>{});camProbe.play().catch(()=>{});
+   const camProbe=shown(camera);document.body.append(box);camProbe.play().catch(()=>{});
+   F.cameraProbe={camera,camProbe,box,shown};
+  };
+  F.cameraInfo=()=>({trackId:F.cameraProbe?.camera.id,width:F.cameraProbe?.camProbe.videoWidth,frames:F.cameraProbe?.camProbe.getVideoPlaybackQuality().totalVideoFrames});
+  F.startProbe=()=>{const video=calls.remoteVideoStream('screen')?.getVideoTracks()[0],camera=calls.remoteVideoStream('camera')?.getVideoTracks()[0],audio=calls.remote.getAudioTracks().find(t=>calls.remoteAudioRole(t)==='sys'&&!t.muted);if(!video||!camera||!audio)throw Error('Missing actual inbound camera/screen/desktop-audio tracks');
+   if(F.cameraProbe?.camera!==camera)throw Error('Camera receiver changed during simultaneous sharing');
+   const {box,shown,camProbe}=F.cameraProbe;
+   const v=shown(video);v.play().catch(()=>{});
    const ac=new AudioContext(),an=ac.createAnalyser();an.fftSize=4096;ac.createMediaStreamSource(new MediaStream([audio])).connect(an);ac.resume();
    const cv=document.createElement('canvas');cv.width=cv.height=8;const g=cv.getContext('2d',{willReadFrequently:true});F.probe={v,camProbe,box,ac,an,cv,g};F.probes.push(F.probe);};
   F.readProbe=()=>{const {v,ac,an,g}=F.probe;let rgb=null;if(v.videoWidth&&v.readyState>=2&&v.srcObject){g.drawImage(v,0,0,8,8);rgb=[...g.getImageData(4,4,1,1).data.slice(0,3)]}const x=new Float32Array(an.frequencyBinCount);an.getFloatFrequencyData(x);let peak=1;for(let i=2;i<x.length;i++)if(x[i]>x[peak])peak=i;const td=new Float32Array(an.fftSize);an.getFloatTimeDomainData(td);return {rgb,audioState:ac.state,cameraWidth:F.probe.camProbe.videoWidth,screenWidth:v.videoWidth,cameraFrames:F.probe.camProbe.getVideoPlaybackQuality().totalVideoFrames,screenFrames:v.getVideoPlaybackQuality().totalVideoFrames,hz:peak*ac.sampleRate/an.fftSize,db:x[peak],rms:Math.sqrt(td.reduce((n,z)=>n+z*z,0)/td.length)};};
-  F.detachProbeVideo=()=>{for(const p of F.probes){p.v.pause();p.camProbe.pause();p.v.srcObject=null;p.camProbe.srcObject=null;p.box.remove();}};
+  F.detachProbeVideo=()=>{for(const p of F.probes){p.v.pause();p.v.srcObject=null;}const c=F.cameraProbe;if(c){c.camProbe.pause();c.camProbe.srcObject=null;c.box.remove();}};
   F.audioRtp=async()=>{
    const take=async endpoint=>{if(!endpoint)return null;try{const result=[];const report=await endpoint.getStats();report.forEach(v=>{if(v.type==='inbound-rtp'||v.type==='outbound-rtp'||v.type==='media-source')result.push({type:v.type,ssrc:v.ssrc,mid:v.mid,kind:v.kind,trackIdentifier:v.trackIdentifier,packetsSent:v.packetsSent,bytesSent:v.bytesSent,packetsReceived:v.packetsReceived,bytesReceived:v.bytesReceived,totalSamplesReceived:v.totalSamplesReceived,audioLevel:v.audioLevel,totalAudioEnergy:v.totalAudioEnergy,totalSamplesDuration:v.totalSamplesDuration});});return result}catch(e){return {error:String(e)}}};
    const remote=calls.remote.getAudioTracks().find(t=>calls.remoteAudioRole(t)==='sys');
@@ -89,7 +98,13 @@ async function setupDisplay(a,rgb,hz){
    const source=F.sources.map(s=>{let rms=null;if(s.an){const z=new Float32Array(s.an.fftSize);s.an.getFloatTimeDomainData(z);rms=Math.sqrt(z.reduce((n,v)=>n+v*v,0)/z.length)}return {state:s.ac?.state||null,rms,tracks:s.st.getAudioTracks().map(t=>({id:t.id,enabled:t.enabled,state:t.readyState,muted:t.muted,settings:t.getSettings()}))}});
    return {source,outbound:await take(calls.sysSender),inbound:await take(sink)};
   };
-  F.diag=async()=>({measure:await F.measure(),audioRtp:await F.audioRtp(),probe:F.probe?F.readProbe():null,tracks:calls.pc.getTransceivers().map(t=>({mid:t.mid,direction:t.direction,current:t.currentDirection,receiver:{id:t.receiver?.track?.id,kind:t.receiver?.track?.kind,muted:t.receiver?.track?.muted,live:t.receiver?.track?.readyState,role:t.receiver?.track?.kind==='video'?calls.remoteVideoRole(t.receiver.track):calls.remoteAudioRole(t.receiver.track)},sender:{kind:t.sender?.track?.kind,id:t.sender?.track?.id,live:t.sender?.track?.readyState}})),xStats:calls.xStats()});
+  F.videoRtp=async()=>{
+   const fields=['type','ssrc','mid','kind','trackIdentifier','packetsSent','packetsReceived','packetsLost','bytesSent','bytesReceived','framesReceived','framesDecoded','framesEncoded','framesDropped','framesSent','keyFramesDecoded','keyFramesEncoded','pliCount','firCount','nackCount','frameWidth','frameHeight','framesPerSecond','totalDecodeTime','jitterBufferEmittedCount','totalEncodeTime','decoderImplementation','encoderImplementation','qualityLimitationReason','codecId','mimeType'];
+   const stats=async endpoint=>{if(!endpoint)return null;try{const report=await endpoint.getStats(),out=[];report.forEach(v=>{if(['inbound-rtp','outbound-rtp','codec','media-source'].includes(v.type))out.push(Object.fromEntries(fields.filter(k=>v[k]!==undefined).map(k=>[k,v[k]])));});return out}catch(e){return {error:String(e)}}};
+   const get=role=>{const track=calls.remoteVideoStream(role)?.getVideoTracks()[0];return calls.pc?.getReceivers().find(r=>r.track===track)};
+   return {cameraIn:await stats(get('camera')),screenIn:await stats(get('screen')),cameraOut:await stats(calls.cameraTx?.sender),screenOut:await stats(calls.shareTx?.sender)};
+  };
+  F.diag=async()=>({measure:await F.measure(),videoRtp:await F.videoRtp(),audioRtp:await F.audioRtp(),cameraBefore:F.beforeShare,cameraNow:F.cameraInfo(),probe:F.probe?F.readProbe():null,tracks:calls.pc.getTransceivers().map(t=>({mid:t.mid,direction:t.direction,current:t.currentDirection,receiver:{id:t.receiver?.track?.id,kind:t.receiver?.track?.kind,muted:t.receiver?.track?.muted,live:t.receiver?.track?.readyState,role:t.receiver?.track?.kind==='video'?calls.remoteVideoRole(t.receiver.track):calls.remoteAudioRole(t.receiver.track)},sender:{kind:t.sender?.track?.kind,id:t.sender?.track?.id,live:t.sender?.track?.readyState}})),xStats:calls.xStats()});
   F.cleanup=()=>{F.detachProbeVideo();for(const p of F.probes){p.ac.close().catch(()=>{})}for(const s of F.sources){clearInterval(s.timer);s.st.getTracks().forEach(t=>t.stop());try{s.osc?.stop();}catch{}s.ac?.close().catch(()=>{});}env.native=oldNative;env.mediaDevices=oldMedia;};
  })()`);
 }
@@ -97,15 +112,15 @@ async function requireMedia(a,expectedScreen,expectedHz){
  const pred=`(()=>{const m=__dualFixture.media();return m.samePc&&m.sameClient&&m.camera&&m.mic&&m.localShare&&m.peerShare&&m.shareAudio&&m.encrypted&&m.remote.filter(t=>t.live&&!t.muted&&t.kind==='video').map(t=>t.role).sort().join('|')==='camera|screen'&&m.remote.filter(t=>t.live&&!t.muted&&t.kind==='audio').map(t=>t.role).sort().join('|')==='sys|voice'})()`;
  await a.until(pred,40000);
  await a.ev('__dualFixture.startProbe()');
- await a.until(`(async()=>{const s=await __dualFixture.measure();const p=__dualFixture.readProbe();return s.camera>0&&s.screen>0&&p.cameraWidth>0&&p.screenWidth>0})()`,30000);
+ await a.until(`(async()=>{const s=await __dualFixture.measure();const p=__dualFixture.readProbe();const b=__dualFixture.beforeShare;return s.camera>b.measure.camera&&s.screen>0&&p.cameraFrames>b.camera.frames&&p.cameraWidth>0&&p.screenWidth>0})()`,30000);
  const before=await a.ev('__dualFixture.measure()');
  await a.until(`(async()=>{const n=await __dualFixture.measure();return n.camera>${before.camera}&&n.screen>${before.screen}})()`,25000);
  await a.until(`(()=>{const p=__dualFixture.readProbe();return p.rgb&&p.rgb.every((v,i)=>Math.abs(v-${Q(expectedScreen)}[i])<55)&&Math.abs(p.hz-${expectedHz})<30&&p.db>-55&&p.rms>.03})()`,25000);
- const evidence=await a.ev(`(async()=>({media:__dualFixture.media(),frames:await __dualFixture.measure(),audioRtp:await __dualFixture.audioRtp(),probe:__dualFixture.readProbe()}))()`);
+ const evidence=await a.ev(`(async()=>({media:__dualFixture.media(),frames:await __dualFixture.measure(),videoRtp:await __dualFixture.videoRtp(),cameraBefore:__dualFixture.beforeShare,audioRtp:await __dualFixture.audioRtp(),probe:__dualFixture.readProbe()}))()`);
  assert.equal(evidence.media.audio.unique,true,'No inbound track duplicated in the call audio owner');
  assert.equal(evidence.media.audio.out.length,2,'Exactly voice + computer audio');
  assert.deepEqual(evidence.media.audio.out.map(x=>x.role).sort(),['sys','voice']);
- console.log('Simultaneous-share evidence',JSON.stringify({frames:evidence.frames,probe:evidence.probe,audioRtp:evidence.audioRtp,roles:evidence.media.remote.map(t=>t.role),audio:evidence.media.audio}));
+ console.log('Simultaneous-share evidence',JSON.stringify({frames:evidence.frames,videoRtp:evidence.videoRtp,cameraBefore:evidence.cameraBefore,probe:evidence.probe,audioRtp:evidence.audioRtp,roles:evidence.media.remote.map(t=>t.role),audio:evidence.media.audio}));
  await a.ev('__dualFixture.detachProbeVideo()');
 }
 async function roleFocus(a,role){await click(a,`.workspace-feed[data-feed-role="${role}"] [data-feed-focus]`);}
@@ -127,6 +142,13 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   for(const x of [a,b])await x.until(`__bag.calls.s?.phase==='active'&&__bag.calls.s.dualVideo&&__bag.calls.s.enc&&__bag.calls.s.peerCamOn&&!!__bag.calls.cameraTx.sender.track&&__bag.calls.remoteVideoStream('camera')?.getVideoTracks()?.some(t=>!t.muted)`,40000);
   for(const x of [a,b])await x.until(`document.documentElement.dataset.layout==='workspace'&&!!document.querySelector('.call .call-workspace-stage')`);
   await setupDisplay(a,[210,45,32],523);await setupDisplay(b,[30,70,218],997);
+  // Establish actual decoded camera video on both peers before beginning
+  // concurrent display capture, then leave that same test-only sink active.
+  for(const x of [a,b]){
+   await x.ev('__dualFixture.startCameraProbe()');
+   await x.until(`(async()=>{const s=await __dualFixture.measure();const p=__dualFixture.cameraInfo();return s.camera>0&&p.width>0&&p.frames>0})()`,30000);
+   await x.ev(`(async()=>__dualFixture.beforeShare={measure:await __dualFixture.measure(),camera:__dualFixture.cameraInfo(),videoRtp:await __dualFixture.videoRtp()})()`);
+  }
   // Simultaneous offers stress perfect negotiation / screen MID mapping. Capture
   // data is deliberately different so a camera or local-preview mixup is visible.
   const started=await Promise.all([a.ev(`__bag.calls.startShare({id:'window:fixture-a',audio:true})`),b.ev(`__bag.calls.startShare({id:'window:fixture-b',audio:true})`)]);
@@ -181,6 +203,17 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   await a.ev('__dualFixture.safe=false');assert.equal(await a.ev(`__bag.calls.startShare({id:'window:unsafe-audio',audio:true})`),true);
   await a.until(`__bag.calls.s.sharing&&!__bag.calls.s.shareAudio&&!__bag.calls.sysSender?.track`);
   assert.equal(await b.ev('__bag.calls.s.sharing&&__bag.calls.s.shareAudio'),true);
+  // The test-only camera subscribers were removed before privacy checks.
+  // Ending BOTH screens must resume the real application camera tiles on
+  // the SAME call, with decoded frames growing again after the no-sink gap.
+  await Promise.all([a.ev('__bag.calls.stopShare()'),b.ev('__bag.calls.stopShare()')]);
+  for(const x of [a,b]){
+   await x.until(`!__bag.calls.s.sharing&&!__bag.calls.s.peerSharing`,25000);
+   await x.until(`(()=>{const v=document.querySelector('.workspace-feed[data-feed-role="remote"] video'),t=__bag.calls.remoteVideoStream('camera')?.getVideoTracks()[0];return v?.videoWidth>0&&v.muted&&v.srcObject?.getVideoTracks()[0]===t})()`,30000);
+   const resumed=await x.ev(`(async()=>({frames:(await __dualFixture.measure()).camera,playback:document.querySelector('.workspace-feed[data-feed-role="remote"] video').getVideoPlaybackQuality().totalVideoFrames}))()`);
+   await x.until(`(async()=>{const v=document.querySelector('.workspace-feed[data-feed-role="remote"] video'),n=await __dualFixture.measure();return n.camera>${resumed.frames}&&v?.getVideoPlaybackQuality().totalVideoFrames>${resumed.playback}&&__dualFixture.media().samePc&&__dualFixture.media().sameClient})()`,25000);
+   console.log('Production camera resumed after capture',JSON.stringify(await x.ev('__dualFixture.videoRtp()')));
+  }
   // Actual E2EE still processing throughout the session.
   for(const x of [a,b])await x.until(`__bag.calls.xStats()?.enc>0&&__bag.calls.xStats()?.dec>0`);
   // Finish both sides and ensure no child windows, audio sink, tracks leak.
