@@ -209,7 +209,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val source = _state.value.messages
         if (source !== scannedOutboxMap) {
             scannedOutbox = source.values.asSequence().flatMap { it.asSequence() }
-                .filter { it.fromMe && it.status == MsgStatus.SENDING }.toList()
+                .filter(::isOutgoingPending).toList()
             scannedOutboxMap = source
         }
         return scannedOutbox
@@ -2089,8 +2089,10 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         // Group notices use the persistent encrypted operation queue, not regular message replay.
         if (signaling.state.value != ConnState.ONLINE || _state.value.pendingOps.any { it.type == "msg" && it.targetId == m.id }) return
         val identity = m.chatId to m.id
-        if (!activeResends.add(identity)) return
         val large = isLargeAttachment(m)
+        // Backoff entries must not occupy a send slot and starve fresh messages.
+        if (!acceptanceWatchdog.mayBegin(identity, android.os.SystemClock.elapsedRealtime(), small = !large)) return
+        if (!activeResends.add(identity)) return
         val acquired = if (large) largeResendMutex.tryLock() else smallResendSlots.tryAcquire()
         if (!acquired) { activeResends.remove(identity); return }
         scope.launch {
@@ -2297,8 +2299,12 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }
             val reason=upload(peer,key,m.id,"msg",body.toString(),false)
             if(reason!=null) {
-                if(reason !in setOf("network","busy","expired-or-unavailable")) fail(reason)
-                else if (group != null) acceptanceWatchdog.forgetDeadline(m.chatId to m.id)
+                if (retryableChunkRejection(reason)) {
+                    // Resume at the server's acknowledged index. No hot loop
+                    // over hashes/uploads on transient storage or busy responses.
+                    if (isOutgoingPending(_state.value.messages[m.chatId].orEmpty().find { it.id == m.id } ?: return))
+                        acceptanceWatchdog.defer(m.chatId to m.id, android.os.SystemClock.elapsedRealtime())
+                } else fail(reason)
                 return
             }
         }

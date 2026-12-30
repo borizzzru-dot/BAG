@@ -69,6 +69,9 @@ class AcceptanceWatchdogTest {
         w.note(id, 101L)
         assertFalse(w.pending(id))
         assertFalse(w.beginIfAllowed(id, 2099L, small = true))
+        assertFalse(w.mayBegin(id, 2099L, small = true))
+        assertFalse(w.mayBegin(id, 2099L, small = false))
+        assertTrue(w.mayBegin("fresh" to "stable-id", 2099L, small = true))
         // Reconnecting does not reset explicit backpressure.
         w.clear()
         assertFalse(w.beginIfAllowed(id, 2099L, small = true))
@@ -121,5 +124,27 @@ class AcceptanceWatchdogTest {
         org.junit.Assert.assertEquals(RejectionAction.IGNORE, outgoingRejectionAction(message.status, "unknown-account"))
         org.junit.Assert.assertEquals(RejectionAction.IGNORE, outgoingRejectionAction(MsgStatus.FAILED, "storage"))
         org.junit.Assert.assertEquals(RejectionAction.IGNORE, outgoingRejectionAction(null, "storage"))
+    }
+    @Test fun chunkBackpressureResumesButCorruptOrIncompatibleFilesRemainFailures() {
+        for (reason in listOf("network", "busy", "expired-or-unavailable", "storage", "file-storage-full"))
+            assertTrue(reason, retryableChunkRejection(reason))
+        for (reason in listOf("bad-file", "file-order", "file-conflict", "file-incomplete", "recipient-update-required"))
+            assertFalse(reason, retryableChunkRejection(reason))
+    }
+    @Test fun partialAcceptanceAndStableIdPersistAcrossOfflineRestart() {
+        val members = listOf("mine", "alice", "bob")
+        val original = Message("stable-id", "g-x", true, "text", 1L, MsgStatus.SENDING)
+        val partial = applyGroupAcceptance(original, "alice", members, "mine", delivered = true)
+        val oldFailed = original.copy(id = "old-failure", status = MsgStatus.FAILED)
+        val snapshot = AppState(messages = mapOf("g-x" to listOf(partial, oldFailed)),
+            settings = Settings(serverUrl = "wss://example.test"))
+        val restored = appStateFromJson(org.json.JSONObject(snapshot.toJson().toString()), "wss://default")
+        org.junit.Assert.assertEquals(listOf(partial), restored.messages["g-x"]!!.filter(::isOutgoingPending))
+        org.junit.Assert.assertEquals(setOf("alice"), restored.messages["g-x"]!!.first().acceptedBy)
+        org.junit.Assert.assertEquals(setOf("alice"), restored.messages["g-x"]!!.first().deliveredBy)
+        val afterRetry = applyGroupAcceptance(restored.messages["g-x"]!!.first(), "bob", members, "mine", delivered = false)
+        org.junit.Assert.assertEquals(original.id, afterRetry.id)
+        org.junit.Assert.assertEquals(MsgStatus.SENT, afterRetry.status)
+        assertFalse(isOutgoingPending(afterRetry))
     }
 }

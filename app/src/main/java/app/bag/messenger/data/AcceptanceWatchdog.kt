@@ -11,6 +11,12 @@ internal fun retryableMessageRejection(reason: String): Boolean = reason in setO
     "storage", "queue-full", "file-storage-full", "offline", "push-failed",
 )
 
+internal fun retryableChunkRejection(reason: String): Boolean =
+    retryableMessageRejection(reason) || reason in setOf("network", "busy", "expired-or-unavailable")
+
+internal fun isOutgoingPending(message: Message): Boolean =
+    message.fromMe && message.status == MsgStatus.SENDING
+
 internal enum class RejectionAction { IGNORE, DEFER, FAIL }
 
 internal fun outgoingRejectionAction(status: MsgStatus?, reason: String): RejectionAction = when {
@@ -64,11 +70,15 @@ internal class AcceptanceWatchdog(
         deadlines.putIfAbsent(message, Attempt(nowMs + limitMs, nowMs + retryMs))
     }
     @Synchronized fun pending(message: Pair<String, String>): Boolean = deadlines.containsKey(message)
-    @Synchronized fun beginIfAllowed(message: Pair<String, String>, nowMs: Long, small: Boolean): Boolean {
+    /** Cheap non-mutating check before reserving a bounded send slot. */
+    @Synchronized fun mayBegin(message: Pair<String, String>, nowMs: Long, small: Boolean): Boolean {
         if (nowMs < (rejected[message]?.retryAt ?: Long.MIN_VALUE)) return false
         val attempt = deadlines[message] ?: return true
-        if (!small || attempt.retried || nowMs < attempt.retryAt || nowMs >= attempt.deadline) return false
-        attempt.retried = true
+        return small && !attempt.retried && nowMs >= attempt.retryAt && nowMs < attempt.deadline
+    }
+    @Synchronized fun beginIfAllowed(message: Pair<String, String>, nowMs: Long, small: Boolean): Boolean {
+        if (!mayBegin(message, nowMs, small)) return false
+        deadlines[message]?.retried = true
         return true
     }
     @Synchronized fun forget(message: Pair<String, String>) {
