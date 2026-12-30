@@ -128,6 +128,34 @@ async function main() {
   const b5 = await client(port, 'audit_bob');
   const kept = await b5.next(is('msg', { id: 'keep_me' })); sendAck(b5, kept);
   await b5.none(is('msg', { id: 'too_big' }));
+  // Reproduce the partial multi-device rejection: 5 KB fits one device, but
+  // not twice in the fixture's 8 KB global queue. A negative server response
+  // does not prevent a genuine later receipt from a device already delivered.
+  const multi = await client(port, 'capacity_multi');
+  const join = await client(port, null);
+  const lid = 'a'.repeat(64);
+  const secondToken = token('capacity_multi_second');
+  multi.j({type:'link-open', lid, blob:'synthetic-link'});
+  await multi.next(is('link-opened', {lid}));
+  join.j({type:'link-join', lid, token:secondToken});
+  await join.next(is('link-ok', {id:'capacity_multi'}));
+  await multi.next(is('devices-changed'));
+  const second = await client(port, 'capacity_multi', true, {token:secondToken});
+  a2.j({type:'msg', to:'capacity_multi', id:'partial_multi', enc:'x'.repeat(5000)});
+  await a2.next(is('undelivered', {id:'partial_multi', reason:'queue-full'}));
+  const partial = await multi.next(is('msg', {id:'partial_multi'}));
+  await second.none(is('msg', {id:'partial_multi'}));
+  // A retry with the same stable identity cannot enqueue a duplicate for the
+  // already pending recipient, even though acceptance is still incomplete.
+  a2.j({type:'msg', to:'capacity_multi', id:'partial_multi', enc:'y'.repeat(5000)});
+  await a2.next(is('undelivered', {id:'partial_multi', reason:'queue-full'}));
+  await multi.none(is('msg', {id:'partial_multi'}));
+  multi.j({type:'ack', to:'audit_alice', id:'partial_multi'});
+  const actualReceipt = await a2.next(is('ack', {id:'partial_multi', from:'capacity_multi'}));
+  sendAck(a2, actualReceipt);
+  sendAck(multi, partial);
+  await multi.leave(); await second.leave(); await join.leave();
+  console.log('OK: partial two-device capacity rejection, stable-ID dedup, later genuine receipt');
   // Explicit audience ACL plus empty comment snapshot and deletion reconciliation.
   const c = await client(port, 'audit_carol');
   a2.j({ type: 'privacy', storyAudience: 'contacts', storyAudienceUpdate: true, storyContacts: ['audit_bob'], hideOnline: true });
