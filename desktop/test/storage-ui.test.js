@@ -50,5 +50,5 @@ test('legacy IndexedDB migration, interruption recovery, opaque ciphertext and b
       return {history:true,attachments:true,opaque:true,recovery:true};
     })()`);
     assert.deepEqual(result,{history:true,attachments:true,opaque:true,recovery:true});
-  }finally{a?.kill();rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:150});}
+  }finally{try{if(a)await a.closeGracefully();}finally{a?.kill();rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:150});}}
 });
