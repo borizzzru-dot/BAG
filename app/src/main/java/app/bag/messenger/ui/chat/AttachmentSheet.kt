@@ -63,7 +63,12 @@ internal fun ExpandableAttachmentSheet(
     ) {
         val density = LocalDensity.current
         val imeOpen = WindowInsets.ime.getBottom(density) > 0
-        BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+        // Full-screen Dialogs can report a smaller status-bar inset than the
+        // notification shade's touch region near a display cutout. Keep the
+        // attachment handle clear of both drawing and system gesture insets.
+        BoxWithConstraints(Modifier.fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
+            .imePadding()) {
             val available = maxHeight
             val fullForIme = imeOpen || available < 360.dp
             val availablePx = with(density) { available.toPx().coerceAtLeast(1f) }
@@ -92,10 +97,13 @@ internal fun ExpandableAttachmentSheet(
                 shadowElevation = 8.dp,
             ) {
                 Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+                    // Leave a small top margin before the actual 48dp handle.
+                    // Its visible center must be below Android's shade gesture.
+                    Spacer(Modifier.height(8.dp))
                     val expand = anchor < ATTACHMENT_SHEET_FULL
                     val handleAction = if (expand) tr("Развернуть панель до 100%") else tr("Свернуть панель до 60%")
                     Box(
-                        Modifier.fillMaxWidth().height(36.dp)
+                        Modifier.fillMaxWidth().height(48.dp)
                             .pointerInput(availablePx, threshold) {
                                 var delta = 0f
                                 var start = ATTACHMENT_SHEET_INITIAL
