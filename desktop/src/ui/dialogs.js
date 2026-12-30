@@ -7,6 +7,7 @@ import { distinctOutputRoutes } from '../core/endpoint-route.js';
 import { FILTERS, searchChat } from './search.js';
 import { ctx, savePrefs, applyTheme, toast, errText, open } from './ctx.js';
 import { glassSettings } from './glass-settings.js';
+import { LAYOUTS, normalizeLayout } from './workspace-style.js';
 import { designPalette } from './glass-design.js';
 import { updatePanel } from './update-ui.js';
 
@@ -223,7 +224,22 @@ export async function openSettings(tab = 'profile') {
         acc.append(h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(cur) ? cur : '#2f80ed', title: 'Свой цвет', oninput: (e) => { ctx.prefs.accent = e.target.value; savePrefs(); applyTheme(); }, onchange: () => drawAcc() }));
       };
       drawAcc();
-      p.append(h('h3', null, 'Тема'), cards, h('h3', null, 'Цвет акцента'), acc,
+      const layoutHint = h('p', {class:'hint bag-layout-hint','aria-live':'polite'});
+      const layoutSelect = h('select', {class:'inp bag-layout-select','aria-label':'Стиль интерфейса'},
+        LAYOUTS.map(item=>h('option',{value:item.id},item.label)));
+      const syncLayout = () => {
+        const current = LAYOUTS.find(item=>item.id===normalizeLayout(ctx.prefs.layout));
+        layoutSelect.value=current.id;
+        layoutHint.textContent=current.description+(current.id==='workspace'?' Палитры и акцент сохраняются; настройки стекла полностью применяются в классическом стиле.':'');
+      };
+      layoutSelect.addEventListener('change',()=>{
+        ctx.prefs.layout=normalizeLayout(layoutSelect.value);
+        savePrefs(); applyTheme(); syncLayout();
+      });
+      syncLayout();
+      p.append(h('h3',null,'Стиль интерфейса'),
+        h('label',{class:'field'},h('span',null,'Макет окон'),layoutSelect),layoutHint,
+        h('h3', null, 'Тема'), cards, h('h3', null, 'Цвет акцента'), acc,
         h('p', { class: 'hint' }, 'Цвет влияет на свои сообщения, кнопки и выделение; контрастность подбирается автоматически. Окно звонка всегда тёмное.'),
         glassSettings());
     },
