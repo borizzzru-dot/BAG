@@ -496,7 +496,14 @@ export class CallManager extends Emitter {
           this.stopSystemShareAudio('Захват звука экрана завершён');
         };
         if (this.sysSender) await this.sysSender.replaceTrack(processed.out);
-        else this.sysSender = pc.addTrack(processed.out, new MediaStream([processed.out]));
+        else if(s.dualVideo){
+          // addTrack may reuse a remote recvonly audio m-section after an offer
+          // collision/rollback. Keep our desktop audio independent of both the
+          // peer's desktop audio and the original bidirectional microphone.
+          // Like the screen video, a dedicated sendonly transceiver survives
+          // renegotiation and is reused by replaceTrack on subsequent shares.
+          this.sysSender=pc.addTransceiver(processed.out,{direction:'sendonly',streams:[new MediaStream([processed.out])]}).sender;
+        }else this.sysSender = pc.addTrack(processed.out, new MediaStream([processed.out]));
         this.#xHook();
         const sp = this.sysSender.getParameters(); if (!sp.encodings?.length) sp.encodings = [{}];
         sp.encodings[0].maxBitrate = Number(p.shareAudioBps) || 192000; await this.sysSender.setParameters(sp).catch(() => {});

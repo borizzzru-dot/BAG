@@ -169,6 +169,32 @@ test('dual-video sender preserves camera and microphone, reuses distinct screen 
   cm.s.peerCamOn=false;assert.equal(cm.recordingVideoTrack(cm.remoteVideoStream('camera')),remoteScreen);
 });
 
+test('dual-video system audio never reuses the peer receive audio m-section, even after a remote share; stop/start keeps dedicated sender',async()=>{
+  const v1=track('video'),v2=track('video'),a1=track('audio',{restrictOwnAudio:true}),a2=track('audio',{restrictOwnAudio:true});
+  const {cm,micSender,videoSender}=setup([stream(v1,a1),stream(v2,a2)]);
+  cm.s.dualVideo=true;cm.s.peerSharing=true;
+  const micTx={sender:micSender,receiver:{track:{kind:'audio'}},mid:'0',direction:'sendrecv'};
+  const camTx={sender:videoSender,receiver:{track:{kind:'video'}},mid:'1',direction:'sendrecv'};
+  const peerSys={sender:sender(),receiver:{track:{kind:'audio'}},mid:'2',direction:'recvonly'};
+  const trans=[micTx,camTx,peerSys],out=[];
+  cm.cameraTx=camTx;cm.pc.getTransceivers=()=>trans;
+  cm.pc.addTrack=()=>{throw Error('implicit addTrack would reuse a remote audio transceiver');};
+  cm.pc.addTransceiver=(t,opts)=>{
+    assert.equal(opts.direction,'sendonly');assert.deepEqual(opts.streams[0].getTracks(),[t]);
+    const tx={sender:sender(t),receiver:{track:{kind:t.kind}},mid:String(trans.length),direction:opts.direction};trans.push(tx);out.push(tx);return tx;
+  };
+  const mic=micSender.track;
+  assert.equal(await cm.startShare({id:'screen:0',audio:true}),true);
+  assert.equal(cm.s.shareAudio,true);assert.deepEqual(out.map(t=>t.sender.track.kind),['video','audio']);
+  const sysSender=cm.sysSender;
+  assert.equal(sysSender,out[1].sender);assert.equal(sysSender.track,cm.sysAudio.out);assert.equal(peerSys.sender.track,null);
+  assert.equal(micSender.track,mic);
+  await cm.stopShare();assert.equal(sysSender.track,null);assert.equal(peerSys.sender.track,null);assert.equal(micSender.track,mic);
+  assert.equal(await cm.startShare({id:'screen:0',audio:true}),true);
+  assert.equal(cm.sysSender,sysSender);assert.equal(sysSender.track,cm.sysAudio.out);assert.equal(out.length,2);
+  await cm.stopShare();
+});
+
 test('audio-only dual call shares screen without opening or enabling a camera',async()=>{
   const vt=track('video'),{cm,added}=setup([stream(vt)]);
   cm.s.dualVideo=true;cm.s.camOn=false;cm.cam=null;cm.cameraTx=null;

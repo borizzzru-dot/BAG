@@ -187,7 +187,9 @@ html[data-layout=workspace] .app.callchat .chat .composer .ibtn {width:30px;heig
 html[data-layout=workspace] .app.callchat .chat .msgs {padding-inline:10px}
 /* Flat menus and settings use the same palette; no foreign logo or imitation
  * of Discord's proprietary UI. The existing modal/keyboard logic is untouched. */
-html[data-layout=workspace] :is(.dlg,.card,.menu,.incoming,.toast) {
+/* Match the specificity of Classic :root:not([data-fx=off]) .dlg/.card
+ * so its color-mix alpha does not leak into the opaque Workspace. */
+html[data-layout=workspace][data-glass-mode] :is(.dlg,.card,.menu,.incoming,.toast) {
   background:var(--workspace-main);color:var(--text);
   border:1px solid var(--workspace-separator);border-radius:12px;
   box-shadow:0 10px 36px #0003;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
@@ -201,7 +203,7 @@ html[data-layout=workspace] .ov {
 }
 html[data-layout=workspace] :is(.dlg,.card) {opacity:1;animation:none}
 html[data-layout=workspace] .onb {background:var(--workspace-sidebar)}
-html[data-layout=workspace] .onb>.card {background:var(--workspace-main)}
+html[data-layout=workspace][data-glass-mode] .onb>.card {background:var(--workspace-main)}
 html[data-layout=workspace] :is(.btn:not(.danger),.inp) {border-radius:8px;box-shadow:none}
 html[data-layout=workspace] .btn.primary {box-shadow:none}
 html[data-layout=workspace] .ibtn {border-radius:8px;box-shadow:none}
@@ -251,7 +253,7 @@ html[data-layout=workspace] :is(.call,.gcall) :is(button,input,select):focus-vis
   html[data-layout=workspace] :is(.msg.flash,.chat-i,.tcard,.btn,.ibtn,.dlg,.card,.toast,.menu) {animation:none!important;transition:none!important}
 }
 @media (forced-colors:active) {
-  html[data-layout=workspace] :is(.app .side,.app .chat,.chat .msgs,.chat .chat-h,.chat .composer,.chat .sbar,.chat .pinbar,.chat .reply-bar,.chat .msg,.chat .msg.me,.dlg,.card,.menu,.incoming,.toast,.set nav,.side .chat-i,.social-nav button,.search .inp) {
+  html[data-layout=workspace][data-glass-mode] :is(.app .side,.app .chat,.chat .msgs,.chat .chat-h,.chat .composer,.chat .sbar,.chat .pinbar,.chat .reply-bar,.chat .msg,.chat .msg.me,.dlg,.card,.menu,.incoming,.toast,.set nav,.side .chat-i,.social-nav button,.search .inp) {
     background:Canvas;color:CanvasText;border-color:CanvasText;box-shadow:none;
   }
   html[data-layout=workspace] :is(.side .chat-i.on,.set nav button.on,.chat .composer .ibtn[title="Отправить"]) {background:Highlight;color:HighlightText!important;box-shadow:none}
