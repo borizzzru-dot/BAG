@@ -1,0 +1,82 @@
+name: Offline device outbox reproduction
+on:
+  push:
+    branches: [diagnostics/outbox-two-devices-20261231]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Replay a temporary rejection and a partial multi-device delivery
+        working-directory: server
+        run: |
+          node <<'FIXTURE'
+          const fs = require('node:fs');
+          let fixture = fs.readFileSync('test-pending-wake.js','utf8');
+          const start = fixture.indexOf(' const a=client(');
+          const end = fixture.lastIndexOf('})().catch');
+          if (start < 0 || end <= start) throw Error('Fixture changed');
+          const shared=fixture.slice(0,start).replace('push,online=true','push,link,online=true').replace("w.sendIn({type:'hello',id,token:'synthetic-long-token-'+id,pub",`
+            const token=link?'second-token-for-example-device':'synthetic-long-token-'+id;
+            if(link) {
+              w.sendIn({type:'link-join',lid:link,token});
+              assert(w.received.some(x=>x.type==='link-ok'));
+            }
+            w.sendIn({type:'hello',id,token,pub`);
+          const probe=`
+           const to='test_recipient', lid='7'.repeat(64);
+           const pc=client(to);
+           pc.sendIn({type:'link-open',lid,blob:'synthetic'});
+           assert(pc.received.some(x=>x.type==='link-opened'));
+           pc.close();
+           for(let j=0;j<3;j++) {
+             const seeder=client('seeder_'+j);
+             for(let i=0;i<100;i++){
+               const id='seed_'+j+'_'+i;
+               seeder.sendIn({type:'msg',to,id,enc:'synthetic-envelope'});
+               assert(seeder.received.some(x=>x.type==='accepted' && x.id===id));
+             }
+             seeder.close();
+           }
+           assert.equal(disk().length,300);
+           const phone=client(to,{link:lid}), sender=client('test_sender');
+           const id='one_stable_message', msg={type:'msg',id,to,enc:'synthetic-envelope'};
+           sender.sendIn(msg);
+           const delivered=phone.received.find(x=>x.type==='msg' && x.id===id);
+           assert(delivered?.deliveryId);
+           assert(sender.received.some(x=>x.type==='undelivered'&&x.reason==='queue-full'&&x.id===id));
+           assert(!sender.received.some(x=>x.type==='accepted'&&x.id===id));
+           sender.sendIn(msg);
+           assert.equal(disk().filter(it=>it.out.id===id).length,1);
+           assert.equal(phone.received.filter(x=>x.type==='msg'&&x.id===id).length,1);
+           now+=3500;
+           phone.sendIn({type:'delivery-ack',deliveryId:delivered.deliveryId});
+           phone.sendIn({type:'ack',to:'test_sender',id});
+           const outcomes=sender.received.filter(x=>x.id===id).map(x=>x.type);
+           assert.equal(outcomes[0],'undelivered');
+           assert.equal(outcomes.at(-1),'ack');
+           console.log(useSqlite?'SQLite':'JSON','case 1: 300 pending on offline device; phone gets one message; sender sees',outcomes.join(' -> '));
+           const second=client('other_user');
+           const transient={...msg,id:'transient',to:'other_user'};
+           failQueueWrite=true;
+           sender.sendIn(transient);
+           assert(sender.received.some(x=>x.type==='undelivered'&&x.reason==='storage'&&x.id===transient.id));
+           assert(!second.received.some(x=>x.type==='msg'&&x.id===transient.id));
+           now+=2500;
+           sender.sendIn(transient);
+           assert(sender.received.some(x=>x.type==='accepted'&&x.id===transient.id));
+           assert.equal(second.received.filter(x=>x.type==='msg'&&x.id===transient.id).length,1);
+           console.log('case 2: temporary write failure -> same-ID retry -> one accepted envelope');
+          `;
+          fs.writeFileSync('test-local-delivery.js',shared+probe+fixture.slice(end));
+          FIXTURE
+          BAG_TEST_SQLITE_WAKE=1 node test-local-delivery.js
+          BAG_TEST_SQLITE_WAKE=0 node test-local-delivery.js
