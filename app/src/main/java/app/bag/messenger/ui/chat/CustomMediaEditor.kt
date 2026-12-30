@@ -78,10 +78,10 @@ internal fun CustomMediaEditor(kind: CustomArtKind, store: CustomMediaStore, onC
         if (uri != null && !busy) scope.launch {
             busy = true; error = null
             try {
-                val bitmap = withContext(Dispatchers.IO) { loadArtworkPhoto(ctx, uri) } ?: kotlin.error("Не удалось прочитать фото")
+                val bitmap = withContext(Dispatchers.IO) { loadArtworkPhoto(ctx, uri) } ?: kotlin.error(tr("Не удалось прочитать фото"))
                 photo = bitmap; zoom = 1f; panX = 0f; panY = 0f
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = "Не удалось прочитать фото. Попробуйте JPEG или PNG." }
+            catch (_: Exception) { error = tr("Не удалось прочитать фото. Попробуйте JPEG или PNG.") }
             finally { busy = false }
         }
     }
@@ -89,11 +89,11 @@ internal fun CustomMediaEditor(kind: CustomArtKind, store: CustomMediaStore, onC
         if (uris.isNotEmpty() && !busy) scope.launch {
             busy = true; error = null
             try {
-                if (uris.size < 2) kotlin.error("Выберите не менее двух фото")
+                if (uris.size < 2) kotlin.error(tr("Выберите не менее двух фото"))
                 frames = withContext(Dispatchers.IO) { loadArtworkFrames(ctx, uris) }
                 delayCs = 35
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = "Выберите от 2 до 8 читаемых фотографий." }
+            catch (_: Exception) { error = tr("Выберите от 2 до 8 читаемых фотографий.") }
             finally { busy = false }
         }
     }
@@ -104,7 +104,7 @@ internal fun CustomMediaEditor(kind: CustomArtKind, store: CustomMediaStore, onC
                 frames = withContext(Dispatchers.IO) { loadArtworkVideo(ctx, uri) }
                 delayCs = 12
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = "Не удалось прочитать видеокадры. Попробуйте короткое MP4 или несколько фото." }
+            catch (_: Exception) { error = tr("Не удалось прочитать видеокадры. Попробуйте короткое MP4 или несколько фото.") }
             finally { busy = false }
         }
     }
@@ -118,10 +118,10 @@ internal fun CustomMediaEditor(kind: CustomArtKind, store: CustomMediaStore, onC
                 val item = withContext(Dispatchers.IO) {
                     val bytes = if (kind == CustomArtKind.GIF) encodeArtworkGif(frames, delayCs) else encodeStaticArt(kind, photo, spec)
                     store.save(kind, name, bytes)
-                } ?: kotlin.error("Коллекция заполнена")
+                } ?: kotlin.error(tr("Коллекция заполнена"))
                 onSaved(item, send)
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = "Не удалось сохранить. Проверьте свободное место и удалите ненужные элементы коллекции, если она заполнена." }
+            catch (_: Exception) { error = tr("Не удалось сохранить. Проверьте свободное место и удалите ненужные элементы коллекции, если она заполнена.") }
             finally { busy = false }
         }
     }
@@ -130,8 +130,8 @@ internal fun CustomMediaEditor(kind: CustomArtKind, store: CustomMediaStore, onC
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().imePadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClose, enabled = !busy) { Icon(Icons.Default.Close, "Закрыть редактор") }
-                    Text("Создать ${kind.title}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    IconButton(onClose, enabled = !busy) { Icon(Icons.Default.Close, tr("Закрыть редактор")) }
+                    Text(tr("Создать ⟦1⟧", tr(kind.title)), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 }
                 HorizontalDivider()
                 Column(
@@ -139,30 +139,30 @@ internal fun CustomMediaEditor(kind: CustomArtKind, store: CustomMediaStore, onC
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    OutlinedTextField(name, { name = it.take(48) }, label = { Text("Название в коллекции") },
+                    OutlinedTextField(name, { name = it.take(48) }, label = { Text(tr("Название в коллекции")) },
                         singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
                     if (kind == CustomArtKind.GIF) {
-                        Text("Из 2–8 фотографий или первых 2,5 секунд видео. Без звука, только выбранные вами файлы.",
+                        Text(tr("Из 2–8 фотографий или первых 2,5 секунд видео. Без звука, только выбранные вами файлы."),
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton({ pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                enabled = !busy, modifier = Modifier.weight(1f)) { Text("Выбрать фото") }
+                                enabled = !busy, modifier = Modifier.weight(1f)) { Text(tr("Выбрать фото")) }
                             OutlinedButton({ pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                                enabled = !busy, modifier = Modifier.weight(1f)) { Text("Выбрать видео") }
+                                enabled = !busy, modifier = Modifier.weight(1f)) { Text(tr("Выбрать видео")) }
                         }
                         GifDraftPreview(frames, delayCs)
                         if (frames.isNotEmpty()) {
-                            Text("Кадров: ${frames.size} · Длительность: ${(frames.size * delayCs) / 100f} с")
-                            Text("Скорость: ${delayCs * 10} мс/кадр", style = MaterialTheme.typography.labelMedium)
+                            Text(tr("Кадров: ⟦1⟧ · Длительность: ⟦2⟧ с", frames.size, (frames.size * delayCs) / 100f))
+                            Text(tr("Скорость: ⟦1⟧ мс/кадр", delayCs * 10), style = MaterialTheme.typography.labelMedium)
                             Slider(value = delayCs.toFloat(), onValueChange = { delayCs = it.toInt() }, valueRange = 8f..100f, enabled = !busy)
                         }
                     } else {
-                        if (kind == CustomArtKind.EMOJI) Text("Авторский эмодзи отправляется отдельной маленькой картинкой. Обычные эмодзи по-прежнему добавляются в текст.",
+                        if (kind == CustomArtKind.EMOJI) Text(tr("Авторский эмодзи отправляется отдельной маленькой картинкой. Обычные эмодзи по-прежнему добавляются в текст."),
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton({ pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                enabled = !busy, modifier = Modifier.weight(1f)) { Text("Выбрать фото") }
-                            if (photo != null) TextButton({ photo = null; zoom = 1f; panX = 0f; panY = 0f }, enabled = !busy) { Text("Убрать фото") }
+                                enabled = !busy, modifier = Modifier.weight(1f)) { Text(tr("Выбрать фото")) }
+                            if (photo != null) TextButton({ photo = null; zoom = 1f; panX = 0f; panY = 0f }, enabled = !busy) { Text(tr("Убрать фото")) }
                         }
                         StaticDraftPreview(photo, spec, drawing && !busy, brush,
                             onPan = { dx, dy -> if (photo != null && !busy) {
@@ -178,23 +178,23 @@ internal fun CustomMediaEditor(kind: CustomArtKind, store: CustomMediaStore, onC
                                 }
                             })
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Круглая форма")
+                            Text(tr("Круглая форма"))
                             Switch(checked = round, onCheckedChange = { round = it }, enabled = !busy)
                         }
                         if (photo != null) {
-                            Text("Масштаб фото · перетащите фото в рамке", style = MaterialTheme.typography.labelMedium)
+                            Text(tr("Масштаб фото · перетащите фото в рамке"), style = MaterialTheme.typography.labelMedium)
                             Slider(zoom, { zoom = it }, valueRange = 1f..3f, enabled = !busy)
                         }
-                        OutlinedTextField(caption, { caption = it.take(40) }, label = { Text("Текст или эмодзи поверх") },
+                        OutlinedTextField(caption, { caption = it.take(40) }, label = { Text(tr("Текст или эмодзи поверх")) },
                             singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
-                        Text("Фон", style = MaterialTheme.typography.labelMedium, modifier = Modifier.align(Alignment.Start))
-                        ArtColorRow(bg, artColors, !busy) { bg = it }
+                        Text(tr("Фон"), style = MaterialTheme.typography.labelMedium, modifier = Modifier.align(Alignment.Start))
+                        ArtColorRow(bg, artColors.map { it.first to tr(it.second) }, !busy) { bg = it }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = drawing, onClick = { drawing = !drawing }, label = { Text("Рисовать") }, enabled = !busy)
-                            TextButton({ strokes = strokes.dropLast(1) }, enabled = !busy && strokes.isNotEmpty()) { Text("Отменить штрих") }
+                            FilterChip(selected = drawing, onClick = { drawing = !drawing }, label = { Text(tr("Рисовать")) }, enabled = !busy)
+                            TextButton({ strokes = strokes.dropLast(1) }, enabled = !busy && strokes.isNotEmpty()) { Text(tr("Отменить штрих")) }
                         }
-                        if (drawing) ArtColorRow(brush, artColors.drop(1), !busy) { brush = it }
-                        if (!ready) Text("Добавьте фото, текст или попробуйте нарисовать изображение.",
+                        if (drawing) ArtColorRow(brush, artColors.drop(1).map { it.first to tr(it.second) }, !busy) { brush = it }
+                        if (!ready) Text(tr("Добавьте фото, текст или попробуйте нарисовать изображение."),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (busy) CircularProgressIndicator(Modifier.size(30.dp))
@@ -202,8 +202,8 @@ internal fun CustomMediaEditor(kind: CustomArtKind, store: CustomMediaStore, onC
                 }
                 HorizontalDivider()
                 Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ save(false) }, enabled = ready && !busy, modifier = Modifier.weight(1f)) { Text("Сохранить") }
-                    Button({ save(true) }, enabled = ready && !busy, modifier = Modifier.weight(1.4f)) { Text("Сохранить и отправить") }
+                    OutlinedButton({ save(false) }, enabled = ready && !busy, modifier = Modifier.weight(1f)) { Text(tr("Сохранить")) }
+                    Button({ save(true) }, enabled = ready && !busy, modifier = Modifier.weight(1.4f)) { Text(tr("Сохранить и отправить")) }
                 }
             }
         }
@@ -237,7 +237,7 @@ private fun StaticDraftPreview(
     val latestMove by rememberUpdatedState(onStrokeMove)
     Canvas(
         Modifier.size(216.dp).clip(RoundedCornerShape(16.dp)).clipToBounds()
-            .semantics { contentDescription = "Предпросмотр изображения" }
+            .semantics { contentDescription = tr("Предпросмотр изображения") }
             .pointerInput(drawing, brush, photo) {
                 fun normalized(x: Float, y: Float) = ArtPoint((x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
                     (y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f))
@@ -277,7 +277,7 @@ private fun GifDraftPreview(frames: List<Bitmap>, delayCs: Int) {
         val frame = frames.getOrNull(index)
         if (frame != null) {
             val bitmap = remember(frame) { frame.asImageBitmap() }
-            Image(bitmap, "Предпросмотр GIF", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        } else Text("Предпросмотр GIF")
+            Image(bitmap, tr("Предпросмотр GIF"), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        } else Text(tr("Предпросмотр GIF"))
     }
 }

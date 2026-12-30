@@ -201,7 +201,7 @@ internal fun MutedInlineVideo(file: File, aspect: Float, modifier: Modifier = Mo
                 }
             }
         },
-        update = { it.contentDescription = if (rendering) "Автопредпросмотр видео без звука" else null },
+        update = { it.contentDescription = if (rendering) tr("Автопредпросмотр видео без звука") else null },
         modifier = modifier,
     )
 }

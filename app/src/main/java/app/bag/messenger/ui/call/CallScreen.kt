@@ -118,9 +118,9 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
     val ringingIn = s.incoming && s.phase == Phase.RINGING
     val status = when {
         s.phase == Phase.ACTIVE -> durationText(elapsed)
-        ringingIn -> if (s.video) "Входящий видеозвонок" else "Входящий звонок"
-        s.phase == Phase.RINGING -> "Вызов…"
-        else -> "Соединение…"
+        ringingIn -> if (s.video) tr("Входящий видеозвонок") else tr("Входящий звонок")
+        s.phase == Phase.RINGING -> tr("Вызов…")
+        else -> tr("Соединение…")
     }
 
     val pip by app.bag.messenger.PipState.active.collectAsStateWithLifecycle()
@@ -182,28 +182,28 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
                     Modifier.padding(top = 20.dp, start = 32.dp, end = 32.dp).background(Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp)).padding(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("Нет в ваших контактах", color = Color(0xFFFFD27A), fontWeight = FontWeight.SemiBold)
+                    Text(tr("Нет в ваших контактах"), color = Color(0xFFFFD27A), fontWeight = FontWeight.SemiBold)
                     Text("ID: @${s.peerId}", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        if (cc.messages == 0 && cc.callsBefore == 0) "Раньше не писал(а) и не звонил(а) вам"
-                        else "Раньше: сообщений ${cc.messages}, звонков ${cc.callsBefore}" + if (cc.firstContact > 0) ", первый контакт " + app.bag.messenger.ui.chat.whenText(cc.firstContact) else "",
+                        if (cc.messages == 0 && cc.callsBefore == 0) tr("Раньше не писал(а) и не звонил(а) вам")
+                        else tr("Раньше: сообщений ⟦1⟧, звонков ⟦2⟧", cc.messages, cc.callsBefore) + if (cc.firstContact > 0) tr(", первый контакт ") + app.bag.messenger.ui.chat.whenText(cc.firstContact) else "",
                         color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )
-                    androidx.compose.material3.TextButton({ repo.addContact(s.peerId, name) }) { Text("Добавить в контакты", color = Color.White) }
+                    androidx.compose.material3.TextButton({ repo.addContact(s.peerId, name) }) { Text(tr("Добавить в контакты"), color = Color.White) }
                 }
             }
             if (s.phase == Phase.ACTIVE && s.route.isNotEmpty()) {
-                Text(if (s.route == "relay") "Через TURN-сервер" else "Прямое соединение (P2P)", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                Text(if (s.route == "relay") tr("Через TURN-сервер") else tr("Прямое соединение (P2P)"), color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
             if (s.phase == Phase.ACTIVE && s.enc.isNotEmpty()) {
                 Text(
-                    if (s.enc == "on") "Дополнительное шифрование кадров подтверждено (AES-GCM)" else "Проверяем дополнительное шифрование кадров (AES-GCM)",
+                    if (s.enc == "on") tr("Дополнительное шифрование кадров подтверждено (AES-GCM)") else tr("Проверяем дополнительное шифрование кадров (AES-GCM)"),
                     color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, start = 24.dp, end = 24.dp),
                 )
             }
             if (s.phase != Phase.ACTIVE && s.ice.isNotEmpty()) {
-                Text("Соединение: ${s.ice}", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                Text(tr("Соединение: ⟦1⟧", s.ice), color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
         }
         // In immersive mode the remote track must remain the main fullscreen video.
@@ -247,7 +247,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
         }
         if (shareDialog) ShareDialog(onStart = { shareDialog = false; actions.shareScreen() }, onDismiss = { shareDialog = false })
         if (s.sharing && display.showChrome) Text(
-            if (s.shareAudio) "● Вы показываете экран со звуком" else "● Вы показываете экран",
+            if (s.shareAudio) tr("● Вы показываете экран со звуком") else tr("● Вы показываете экран"),
             Modifier.align(Alignment.TopStart).statusBarsPadding().displayCutoutPadding()
                 .padding(start = 16.dp, top = headerHeight + 4.dp, end = if (display.showSelf) (if (landscape) 168.dp else 123.dp) else 16.dp).widthIn(max = 210.dp)
                 .background(Color(0xFFE5484D), RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 4.dp),
@@ -288,19 +288,19 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
             .onSizeChanged { headerHeightPx = it.height }
             .then(if (videoShown || (swap && localShown)) Modifier.background(Color.Black.copy(alpha = 0.32f)) else Modifier)
             .padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onMinimize) { Icon(Icons.Default.KeyboardArrowDown, "Свернуть", tint = Color.White) }
+            IconButton(onMinimize) { Icon(Icons.Default.KeyboardArrowDown, tr("Свернуть"), tint = Color.White) }
             if (s.video && !ringingIn) Box {
-                IconButton({ gear = true }) { Icon(Icons.Default.Settings, "Параметры видео", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                IconButton({ gear = true }) { Icon(Icons.Default.Settings, tr("Параметры видео"), tint = Color.White, modifier = Modifier.size(20.dp)) }
                 androidx.compose.material3.DropdownMenu(gear, { gear = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     @Composable fun check(label: String, on: Boolean, click: () -> Unit) = androidx.compose.material3.DropdownMenuItem(
                         { Text(label) }, { click() },
                         trailingIcon = { androidx.compose.material3.Switch(on, { click() }) },
                     )
-                    check("Зеркало фронтальной камеры (только мне)", cfg.vidMirrorSelf) { repo.updateSettingsNow { it.copy(vidMirrorSelf = !it.vidMirrorSelf) } }
-                    check("Зеркало собеседника (только мне)", cfg.vidMirrorRemote) { repo.updateSettingsNow { it.copy(vidMirrorRemote = !it.vidMirrorRemote) } }
-                    check("Показывать своё окно", cfg.vidShowSelf) { repo.updateSettings { it.copy(vidShowSelf = !it.vidShowSelf) } }
+                    check(tr("Зеркало фронтальной камеры (только мне)"), cfg.vidMirrorSelf) { repo.updateSettingsNow { it.copy(vidMirrorSelf = !it.vidMirrorSelf) } }
+                    check(tr("Зеркало собеседника (только мне)"), cfg.vidMirrorRemote) { repo.updateSettingsNow { it.copy(vidMirrorRemote = !it.vidMirrorRemote) } }
+                    check(tr("Показывать своё окно"), cfg.vidShowSelf) { repo.updateSettings { it.copy(vidShowSelf = !it.vidShowSelf) } }
                     if (s.phase == Phase.ACTIVE) androidx.compose.material3.DropdownMenuItem(
-                        { Text(if (s.sharing) "Остановить показ экрана" else "Показать экран") },
+                        { Text(if (s.sharing) tr("Остановить показ экрана") else tr("Показать экран")) },
                         { gear = false; if (s.sharing) calls.stopScreenShare() else shareDialog = true },
                         leadingIcon = { Icon(if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare, null) },
                     )
@@ -329,34 +329,34 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
         Column(Modifier.navigationBarsPadding().padding(bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (ringingIn) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 56.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    RoundButton(Icons.Default.CallEnd, "Отклонить", Red) { calls.decline() }
-                    RoundButton(if (s.video) Icons.Default.Videocam else Icons.Default.Call, "Принять", Green) { actions.acceptCall() }
+                    RoundButton(Icons.Default.CallEnd, tr("Отклонить"), Red) { calls.decline() }
+                    RoundButton(if (s.video) Icons.Default.Videocam else Icons.Default.Call, tr("Принять"), Green) { actions.acceptCall() }
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    Toggle(if (s.micOn) Icons.Default.Mic else Icons.Default.MicOff, if (s.btOn) "Микрофон гарнитуры" else "Микрофон", s.micOn, badge = if (s.btOn && s.micOn) Icons.Default.Bluetooth else null) { calls.toggleMic() }
+                    Toggle(if (s.micOn) Icons.Default.Mic else Icons.Default.MicOff, if (s.btOn) tr("Микрофон гарнитуры") else tr("Микрофон"), s.micOn, badge = if (s.btOn && s.micOn) Icons.Default.Bluetooth else null) { calls.toggleMic() }
                     if (s.video) {
                         val camLit = s.camOn && local != null
-                        Toggle(if (camLit) Icons.Default.Videocam else Icons.Default.VideocamOff, "Камера", camLit) {
+                        Toggle(if (camLit) Icons.Default.Videocam else Icons.Default.VideocamOff, tr("Камера"), camLit) {
                             if (local == null) actions.enableCamera() else calls.toggleCamera()
                         }
-                        if (local != null) Toggle(Icons.Default.Cameraswitch, "Переключить камеру", false) { calls.switchCamera() }
+                        if (local != null) Toggle(Icons.Default.Cameraswitch, tr("Переключить камеру"), false) { calls.switchCamera() }
                     } else if (s.phase == Phase.ACTIVE) {
                         // аудиозвонок: камеру можно включить в любой момент — звонок станет видеозвонком
-                        Toggle(Icons.Default.VideocamOff, "Включить камеру", false) { actions.enableCamera() }
+                        Toggle(Icons.Default.VideocamOff, tr("Включить камеру"), false) { actions.enableCamera() }
                     }
                     if (s.btAvailable) {
-                        Toggle(if (s.btOn) Icons.Default.BluetoothAudio else Icons.Default.BluetoothDisabled, if (s.btOn) "Гарнитура Bluetooth" else "Включить гарнитуру", s.btOn) { calls.toggleBluetooth() }
+                        Toggle(if (s.btOn) Icons.Default.BluetoothAudio else Icons.Default.BluetoothDisabled, if (s.btOn) tr("Гарнитура Bluetooth") else tr("Включить гарнитуру"), s.btOn) { calls.toggleBluetooth() }
                     }
                     // показ экрана перенесён в меню-шестерёнку вверху слева (только в видеозвонке); в аудиозвонке кнопка остаётся здесь
-                    if (s.phase == Phase.ACTIVE && !s.video) Toggle(if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare, if (s.sharing) "Остановить показ экрана" else "Показать экран", s.sharing) {
+                    if (s.phase == Phase.ACTIVE && !s.video) Toggle(if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare, if (s.sharing) tr("Остановить показ экрана") else tr("Показать экран"), s.sharing) {
                         if (s.sharing) calls.stopScreenShare() else shareDialog = true
                     }
-                    Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, "Громкая связь", s.speakerOn) { calls.toggleSpeaker() }
-                    RoundButton(Icons.Default.CallEnd, "Завершить", Red) { calls.hangUp() }
+                    Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, tr("Громкая связь"), s.speakerOn) { calls.toggleSpeaker() }
+                    RoundButton(Icons.Default.CallEnd, tr("Завершить"), Red) { calls.hangUp() }
                 }
                 if (s.phase == Phase.ACTIVE) androidx.compose.material3.TextButton(onOpenChat) {
-                    Text("Открыть чат", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(tr("Открыть чат"), color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -413,16 +413,16 @@ private fun ShareDialog(onStart: () -> Unit, onDismiss: () -> Unit) {
     val cfg = st.settings
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Показать экран") },
+        title = { Text(tr("Показать экран")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Качество", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Качество"), style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("720" to "720p", "1080" to "1080p", "native" to "Исходное").forEach { (k, l) ->
+                    listOf("720" to "720p", "1080" to "1080p", "native" to tr("Исходное")).forEach { (k, l) ->
                         androidx.compose.material3.FilterChip(cfg.shareRes == k, { repo.updateSettings { it.copy(shareRes = k) } }, { Text(l) })
                     }
                 }
-                Text("Кадров в секунду", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Кадров в секунду"), style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(15, 30, 60).forEach { f ->
                         androidx.compose.material3.FilterChip(cfg.shareFps == f, { repo.updateSettings { it.copy(shareFps = f) } }, { Text("$f") })
@@ -430,15 +430,15 @@ private fun ShareDialog(onStart: () -> Unit, onDismiss: () -> Unit) {
                 }
                 if (android.os.Build.VERSION.SDK_INT >= 29) Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Звук устройства")
-                        Text("Музыка, видео и игры. Некоторые приложения запрещают запись звука.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("Звук устройства"))
+                        Text(tr("Музыка, видео и игры. Некоторые приложения запрещают запись звука."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     androidx.compose.material3.Switch(cfg.shareAudio, { v -> repo.updateSettings { it.copy(shareAudio = v) } })
                 }
-                Text("Собеседник увидит всё, что на экране, включая уведомления. Более высокое качество требует хорошей связи.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tr("Собеседник увидит всё, что на экране, включая уведомления. Более высокое качество требует хорошей связи."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        confirmButton = { androidx.compose.material3.TextButton(onStart) { Text("Начать") } },
-        dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text("Отмена") } },
+        confirmButton = { androidx.compose.material3.TextButton(onStart) { Text(tr("Начать")) } },
+        dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text(tr("Отмена")) } },
     )
 }

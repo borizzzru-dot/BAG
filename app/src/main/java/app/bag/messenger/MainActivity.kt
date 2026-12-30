@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
         val a = application as BagApp
         if (r.resultCode == RESULT_OK && d != null && target != null && target == currentProjectionTarget(a)) {
             if (target.first == "group") a.groupCalls.startScreenShare(r.resultCode, d) else a.calls.startScreenShare(r.resultCode, d)
-        } else toast("Показ экрана отменён или звонок завершён")
+        } else toast(tr("Показ экрана отменён или звонок завершён"))
     }
 
     private val openChat = mutableStateOf<String?>(null)
@@ -188,7 +188,7 @@ class MainActivity : ComponentActivity() {
             val p = pending
             pending = null
             if (granted(Manifest.permission.RECORD_AUDIO) && (!cameraRequired || granted(Manifest.permission.CAMERA))) p?.invoke()
-            else if (p != null) toast(if (cameraRequired) "Для включения камеры нужен доступ к камере и микрофону" else "Для звонка нужен доступ к микрофону")
+            else if (p != null) toast(if (cameraRequired) tr("Для включения камеры нужен доступ к камере и микрофону") else tr("Для звонка нужен доступ к микрофону"))
         }
         val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
                             projectionTarget = target
                             runCatching { projectionLauncher.launch(mpm.createScreenCaptureIntent()) }.onFailure {
                                 projectionTarget = null
-                                toast("Не удалось открыть системный выбор экрана")
+                                toast(tr("Не удалось открыть системный выбор экрана"))
                             }
                         }
                     }

@@ -81,7 +81,7 @@ object Transcriber {
                             loadedTexts[key] = value
                             migrated[key] = encrypted(vault, key, value)
                         }
-                    }.onFailure { errors.tryEmit("Не удалось защитить или прочитать сохранённую расшифровку") }
+                    }.onFailure { errors.tryEmit(tr("Не удалось защитить или прочитать сохранённую расшифровку")) }
                 }
                 synchronized(guard) {
                     if (generation == epoch) {
@@ -119,13 +119,13 @@ object Transcriber {
                             runCatching {
                                 val value = encrypted(KeyVault(app), k, text)
                                 app.getSharedPreferences("transcripts", Context.MODE_PRIVATE).edit().putString(k, value).apply()
-                            }.onFailure { errors.tryEmit("Не удалось сохранить расшифровку безопасно; текст доступен до выхода") }
+                            }.onFailure { errors.tryEmit(tr("Не удалось сохранить расшифровку безопасно; текст доступен до выхода")) }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    errors.tryEmit("Не удалось расшифровать: " + (e.message ?: e.javaClass.simpleName))
+                    errors.tryEmit(tr("Не удалось расшифровать: ") + (e.message ?: e.javaClass.simpleName))
                 } finally {
                     synchronized(guard) {
                         if (generation == epoch && jobs[k] == coroutineContext[Job]) {
@@ -168,7 +168,7 @@ object Transcriber {
     }
 
     private suspend fun run(app: Context, path: String): String = withContext(Dispatchers.IO) {
-        if (!File(path).isFile) error("файл голосового не найден")
+        if (!File(path).isFile) error(tr("файл голосового не найден"))
         val dir = ensureModel(app)
         LibVosk.setLogLevel(LogLevel.WARNINGS)
         val model = Model(dir.path)
@@ -178,9 +178,9 @@ object Transcriber {
                 val sb = StringBuilder()
                 val samples = decode16k(path) { buf, size ->
                     if (rec.acceptWaveForm(buf, size)) sb.append(JSONObject(rec.result).optString("text")).append(' ')
-                    if (sb.length > 150_000) error("слишком много распознанного текста")
+                    if (sb.length > 150_000) error(tr("слишком много распознанного текста"))
                 }
-                if (samples == 0L) error("в записи нет звука")
+                if (samples == 0L) error(tr("в записи нет звука"))
                 sb.append(JSONObject(rec.finalResult).optString("text"))
                 val t = sb.toString().trim().replace(Regex("\\s+"), " ")
                 if (t.isEmpty()) "(речь не распознана)" else t.replaceFirstChar { it.uppercase() }
@@ -198,23 +198,23 @@ object Transcriber {
             return dir
         }
         if (app.filesDir.usableSpace < MAX_ARCHIVE + MAX_EXPANDED + 16L * 1024 * 1024) {
-            error("недостаточно свободного места для языковой модели")
+            error(tr("недостаточно свободного места для языковой модели"))
         }
         val tmp = File(app.filesDir, "$MODEL_DIR.tmp")
         val archive = File(app.filesDir, "$MODEL_DIR.download")
         tmp.deleteRecursively()
         archive.delete()
-        check(tmp.mkdirs()) { "не удалось создать каталог модели" }
+        check(tmp.mkdirs()) { tr("не удалось создать каталог модели") }
         download.value = 0
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(32 * 1024)
         try {
             http.newCall(Request.Builder().url(MODEL_URL).build()).execute().use { r ->
-                if (!r.isSuccessful) error("модель не скачалась (HTTP ${r.code})")
-                if (!r.request.url.isHttps) error("небезопасный адрес модели")
-                val body = r.body ?: error("пустой ответ сервера")
+                if (!r.isSuccessful) error(tr("модель не скачалась (HTTP ⟦1⟧)", r.code))
+                if (!r.request.url.isHttps) error(tr("небезопасный адрес модели"))
+                val body = r.body ?: error(tr("пустой ответ сервера"))
                 val total = body.contentLength()
-                if (total > MAX_ARCHIVE) error("архив модели слишком большой")
+                if (total > MAX_ARCHIVE) error(tr("архив модели слишком большой"))
                 var got = 0L
                 archive.outputStream().use { out ->
                     body.byteStream().use { input ->
@@ -223,16 +223,16 @@ object Transcriber {
                             val n = input.read(buffer)
                             if (n < 0) break
                             got += n
-                            if (got > MAX_ARCHIVE) error("архив модели слишком большой")
+                            if (got > MAX_ARCHIVE) error(tr("архив модели слишком большой"))
                             digest.update(buffer, 0, n)
                             out.write(buffer, 0, n)
                             if (total > 0) download.value = (got * 100 / total).toInt().coerceIn(0, 99)
                         }
                     }
                 }
-                if (total >= 0 && total != got) error("скачивание модели прервано")
+                if (total >= 0 && total != got) error(tr("скачивание модели прервано"))
             }
-            if (digest.digest().hex() != MODEL_SHA256) error("контрольная сумма модели не совпадает")
+            if (digest.digest().hex() != MODEL_SHA256) error(tr("контрольная сумма модели не совпадает"))
             var expanded = 0L
             var entries = 0
             ZipInputStream(archive.inputStream().buffered()).use { z ->
@@ -240,11 +240,11 @@ object Transcriber {
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val e = z.nextEntry ?: break
-                    if (++entries > 256 || !e.name.startsWith(MODEL_ROOT)) error("повреждённый архив модели")
+                    if (++entries > 256 || !e.name.startsWith(MODEL_ROOT)) error(tr("повреждённый архив модели"))
                     val rel = e.name.removePrefix(MODEL_ROOT)
                     if (rel.isNotEmpty()) {
                         val out = File(tmp, rel)
-                        if (!out.canonicalPath.startsWith(root)) error("повреждённый архив модели")
+                        if (!out.canonicalPath.startsWith(root)) error(tr("повреждённый архив модели"))
                         if (e.isDirectory) out.mkdirs() else {
                             out.parentFile?.mkdirs()
                             out.outputStream().use { dst ->
@@ -253,7 +253,7 @@ object Transcriber {
                                     val n = z.read(buffer)
                                     if (n < 0) break
                                     expanded += n
-                                    if (expanded > MAX_EXPANDED) error("модель слишком большая")
+                                    if (expanded > MAX_EXPANDED) error(tr("модель слишком большая"))
                                     dst.write(buffer, 0, n)
                                 }
                             }
@@ -262,10 +262,10 @@ object Transcriber {
                     z.closeEntry()
                 }
             }
-            if (!verifyExisting(tmp)) error("повреждённые файлы модели")
+            if (!verifyExisting(tmp)) error(tr("повреждённые файлы модели"))
             File(tmp, ".verified").writeText(MODEL_SHA256)
-            if (dir.exists() && !dir.deleteRecursively()) error("не удалось заменить старую модель")
-            if (!tmp.renameTo(dir)) error("не удалось сохранить модель")
+            if (dir.exists() && !dir.deleteRecursively()) error(tr("не удалось заменить старую модель"))
+            if (!tmp.renameTo(dir)) error(tr("не удалось сохранить модель"))
             return dir
         } finally {
             tmp.deleteRecursively()
@@ -315,7 +315,7 @@ object Transcriber {
             var emitted = false
             while (phase >= rate) {
                 phase -= rate
-                if (++samples > MAX_AUDIO_SECONDS * 16000) error("запись длиннее 10 минут")
+                if (++samples > MAX_AUDIO_SECONDS * 16000) error(tr("запись длиннее 10 минут"))
                 chunk[used++] = value.toByte()
                 chunk[used++] = (value shr 8).toByte()
                 if (used == chunk.size) { consume(chunk, used); used = 0 }
@@ -330,13 +330,13 @@ object Transcriber {
                 if (f.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
                     ex.selectTrack(i); f
                 } else null
-            } ?: error("в файле нет звуковой дорожки")
-            if (fmt.containsKey(MediaFormat.KEY_DURATION) && fmt.getLong(MediaFormat.KEY_DURATION) > MAX_AUDIO_SECONDS * 1_000_000) error("запись длиннее 10 минут")
+            } ?: error(tr("в файле нет звуковой дорожки"))
+            if (fmt.containsKey(MediaFormat.KEY_DURATION) && fmt.getLong(MediaFormat.KEY_DURATION) > MAX_AUDIO_SECONDS * 1_000_000) error(tr("запись длиннее 10 минут"))
             var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var encoding = AudioFormat.ENCODING_PCM_16BIT
             fun checkFormat() {
-                if (rate !in 8000..192000 || channels !in 1..8 || encoding != AudioFormat.ENCODING_PCM_16BIT) error("неподдерживаемый формат аудио")
+                if (rate !in 8000..192000 || channels !in 1..8 || encoding != AudioFormat.ENCODING_PCM_16BIT) error(tr("неподдерживаемый формат аудио"))
             }
             checkFormat()
             val decoder = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
@@ -351,11 +351,11 @@ object Transcriber {
             while (!outDone) {
                 currentCoroutineContext().ensureActive()
                 val now = SystemClock.elapsedRealtime()
-                if (now - progress > 15_000 || now - start > 10L * 60 * 1000) error("декодирование аудио не отвечает")
+                if (now - progress > 15_000 || now - start > 10L * 60 * 1000) error(tr("декодирование аудио не отвечает"))
                 if (!inDone) {
                     val i = decoder.dequeueInputBuffer(10_000)
                     if (i >= 0) {
-                        val b = decoder.getInputBuffer(i) ?: error("нет буфера кодека")
+                        val b = decoder.getInputBuffer(i) ?: error(tr("нет буфера кодека"))
                         val n = ex.readSampleData(b, 0)
                         if (n < 0) { decoder.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true }
                         else { decoder.queueInputBuffer(i, 0, n, ex.sampleTime, 0); ex.advance() }
@@ -366,10 +366,10 @@ object Transcriber {
                 if (o >= 0) {
                     try {
                         if (info.size > 0) {
-                            val b = decoder.getOutputBuffer(o) ?: error("нет буфера звука")
+                            val b = decoder.getOutputBuffer(o) ?: error(tr("нет буфера звука"))
                             b.position(info.offset); b.limit(info.offset + info.size)
                             b.order(ByteOrder.LITTLE_ENDIAN)
-                            if (b.remaining() % (channels * 2) != 0) error("неполный PCM кадр")
+                            if (b.remaining() % (channels * 2) != 0) error(tr("неполный PCM кадр"))
                             while (b.remaining() >= channels * 2) {
                                 var frame = 0
                                 repeat(channels) { frame += b.short.toInt() }

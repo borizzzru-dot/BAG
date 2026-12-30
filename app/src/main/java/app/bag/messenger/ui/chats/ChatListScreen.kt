@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.chats
 
+import app.bag.messenger.i18n.tr
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -161,22 +163,22 @@ fun ChatListScreen(
             when {
                 selected.isNotEmpty() -> GlassTopAppBar(
                     compact = true,
-                    navigationIcon = { IconButton({ selected = emptySet() }) { Icon(Icons.Default.Close, "Отмена") } },
-                    title = { Text("Выбрано: ${selected.size}", maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = { IconButton({ selected = emptySet() }) { Icon(Icons.Default.Close, tr("Отмена")) } },
+                    title = { Text(tr("Выбрано: ⟦1⟧", selected.size), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     actions = {
                         IconButton({
-                            selected.forEach { if (!repo.togglePin(it)) { actions.toast("Можно закрепить не более 5 чатов"); return@forEach } }
+                            selected.forEach { if (!repo.togglePin(it)) { actions.toast(tr("Можно закрепить не более 5 чатов")); return@forEach } }
                             selected = emptySet()
-                        }) { Icon(Icons.Default.PushPin, "Закрепить") }
+                        }) { Icon(Icons.Default.PushPin, tr("Закрепить")) }
                         Box {
-                            IconButton({ selectionMenu = true }) { Icon(Icons.Default.MoreVert, "Действия с выбранными чатами") }
+                            IconButton({ selectionMenu = true }) { Icon(Icons.Default.MoreVert, tr("Действия с выбранными чатами")) }
                             androidx.compose.material3.DropdownMenu(selectionMenu, { selectionMenu = false }) {
-                                androidx.compose.material3.DropdownMenuItem({ Text("В папку") }, { selectionMenu = false; pickFolder = true },
+                                androidx.compose.material3.DropdownMenuItem({ Text(tr("В папку")) }, { selectionMenu = false; pickFolder = true },
                                     leadingIcon = { Icon(Icons.Default.Folder, null) })
-                                androidx.compose.material3.DropdownMenuItem({ Text("В архив") }, {
+                                androidx.compose.material3.DropdownMenuItem({ Text(tr("В архив")) }, {
                                     selected.forEach { repo.setArchived(it, true) }; selected = emptySet(); selectionMenu = false
                                 }, leadingIcon = { Icon(Icons.Default.Archive, null) })
-                                androidx.compose.material3.DropdownMenuItem({ Text("Удалить", color = MaterialTheme.colorScheme.error) }, {
+                                androidx.compose.material3.DropdownMenuItem({ Text(tr("Удалить"), color = MaterialTheme.colorScheme.error) }, {
                                     selectionMenu = false; confirmDelete = true
                                 }, leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) })
                             }
@@ -185,44 +187,44 @@ fun ChatListScreen(
                 )
                 searching -> GlassTopAppBar(
                     compact = true,
-                    navigationIcon = { IconButton({ searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+                    navigationIcon = { IconButton({ searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Назад")) } },
                     title = {
                         TextField(
-                            query, { query = it }, placeholder = { Text("Поиск") }, singleLine = true,
+                            query, { query = it }, placeholder = { Text(tr("Поиск")) }, singleLine = true,
                             colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                                 focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     },
-                    actions = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Очистить") } },
+                    actions = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, tr("Очистить")) } },
                 )
                 else -> GlassTopAppBar(
                     compact = true,
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (!storiesOpen) app.bag.messenger.ui.status.StoriesMini { storiesOpen = true }
-                            Text("Чаты", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(tr("Чаты"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     },
                     actions = {
-                        IconButton({ searching = true }) { Icon(Icons.Default.Search, "Поиск") }
+                        IconButton({ searching = true }) { Icon(Icons.Default.Search, tr("Поиск")) }
                         Box {
-                            IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
+                            IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, tr("Меню")) }
                             val dark = state.settings.theme == app.bag.messenger.data.ThemeMode.DARK ||
                                 (state.settings.theme == app.bag.messenger.data.ThemeMode.SYSTEM && androidx.compose.foundation.isSystemInDarkTheme())
                             androidx.compose.material3.DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                                 @Composable fun entry(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, click: () -> Unit) =
                                     androidx.compose.material3.DropdownMenuItem({ Text(label) }, { menu = false; click() }, leadingIcon = { Icon(icon, null) })
-                                entry(if (dark) "Дневной режим" else "Ночной режим", if (dark) Icons.Default.LightMode else Icons.Default.DarkMode) {
+                                entry(if (dark) tr("Дневной режим") else tr("Ночной режим"), if (dark) Icons.Default.LightMode else Icons.Default.DarkMode) {
                                     repo.updateSettings { it.copy(theme = if (dark) app.bag.messenger.data.ThemeMode.LIGHT else app.bag.messenger.data.ThemeMode.DARK) }
                                 }
-                                entry("Поиск", Icons.Default.Search) { searching = true }
-                                entry("Статусы", Icons.Outlined.CameraAlt, onOpenStatuses)
-                                entry("Контакты", Icons.Default.Person, onOpenContacts)
-                                entry("Звонки", Icons.Default.Call, onOpenCalls)
-                                entry("Избранное", Icons.Default.Bookmark, onOpenFavorites)
-                                entry("Мой QR-код", Icons.Default.QrCode2, onOpenQr)
-                                entry("Сканировать QR-код", Icons.Default.QrCodeScanner) {
+                                entry(tr("Поиск"), Icons.Default.Search) { searching = true }
+                                entry(tr("Статусы"), Icons.Outlined.CameraAlt, onOpenStatuses)
+                                entry(tr("Контакты"), Icons.Default.Person, onOpenContacts)
+                                entry(tr("Звонки"), Icons.Default.Call, onOpenCalls)
+                                entry(tr("Избранное"), Icons.Default.Bookmark, onOpenFavorites)
+                                entry(tr("Мой QR-код"), Icons.Default.QrCode2, onOpenQr)
+                                entry(tr("Сканировать QR-код"), Icons.Default.QrCodeScanner) {
                                     app.bag.messenger.ui.more.startQrScan(ctx, { scanned = it }, { loginTarget = it }) { actions.toast(it) }
                                 }
                             }
@@ -237,7 +239,7 @@ fun ChatListScreen(
                     .bagTile(selected = true, hero = true, shape = RoundedCornerShape(22.dp))
                     .clickable(role = Role.Button) { showNew = true },
                 contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Default.Edit, "Новый чат", Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary) }
+            ) { Icon(Icons.Default.Edit, tr("Новый чат"), Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary) }
         },
     ) { pad ->
         if (searching && query.isNotBlank()) {
@@ -276,7 +278,7 @@ fun ChatListScreen(
                 item(key = "folders") {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val all = listOf("all" to "Все", "unread" to "Непрочитанные", "pinned" to "Закреплённые") + state.folders.map { it.id to it.name }
+                            val all = listOf("all" to tr("Все"), "unread" to tr("Непрочитанные"), "pinned" to tr("Закреплённые")) + state.folders.map { it.id to it.name }
                             items(all.size, key = { all[it].first }) { i ->
                                 val (key, label) = all[i]
                                 val active = folder == key
@@ -296,21 +298,21 @@ fun ChatListScreen(
                                 Box(Modifier.bagTile(shape = RoundedCornerShape(24.dp)).clickable { folderEdit = "" }
                                     .defaultMinSize(minHeight = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
                                     contentAlignment = Alignment.Center) {
-                                    Text("＋ Папка", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                    Text(tr("＋ Папка"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
-                        if (chats.isNotEmpty()) TileSectionTitle(if (folder == "all") "Переписка" else "Чаты · ${chats.size}", Modifier.padding(top = 8.dp))
+                        if (chats.isNotEmpty()) TileSectionTitle(if (folder == "all") tr("Переписка") else tr("Чаты · ⟦1⟧", chats.size), Modifier.padding(top = 8.dp))
                     }
                 }
                 if (chats.isEmpty()) item(key = "empty-chats") {
                     CompactEmptyTile(
-                        if (folder == "all") "Пока нет чатов" else "В этой папке пока пусто",
-                        if (folder == "all") "Начните общение или пригласите друзей" else "Добавьте сюда чаты или выберите другую папку.",
+                        if (folder == "all") tr("Пока нет чатов") else tr("В этой папке пока пусто"),
+                        if (folder == "all") tr("Начните общение или пригласите друзей") else tr("Добавьте сюда чаты или выберите другую папку."),
                         Modifier.padding(horizontal = 12.dp),
                         action = {
-                            if (folder == "all") androidx.compose.material3.Button({ showNew = true }) { Text("Написать сообщение") }
-                            else androidx.compose.material3.OutlinedButton({ folder = "all" }) { Text("Открыть все чаты") }
+                            if (folder == "all") androidx.compose.material3.Button({ showNew = true }) { Text(tr("Написать сообщение")) }
+                            else androidx.compose.material3.OutlinedButton({ folder = "all" }) { Text(tr("Открыть все чаты")) }
                         },
                     )
                 }
@@ -326,8 +328,8 @@ fun ChatListScreen(
                 }
                 if (hasArchive) item(key = "archive") {
                     ActionTile(
-                        Icons.Default.Archive, "Архив",
-                        if (archivedUnread) "Есть непрочитанные сообщения" else "Архивированные чаты",
+                        Icons.Default.Archive, tr("Архив"),
+                        if (archivedUnread) tr("Есть непрочитанные сообщения") else tr("Архивированные чаты"),
                         Modifier.padding(horizontal = 12.dp), onClick = onOpenArchive,
                     )
                 }
@@ -343,19 +345,19 @@ fun ChatListScreen(
     )
     if (pickFolder) androidx.compose.material3.AlertDialog(
         onDismissRequest = { pickFolder = false },
-        title = { Text("В папку") },
+        title = { Text(tr("В папку")) },
         text = {
             Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                (listOf("" to "Без папки") + state.folders.map { it.id to it.name }).forEach { (id, n) ->
+                (listOf("" to tr("Без папки")) + state.folders.map { it.id to it.name }).forEach { (id, n) ->
                     Text(n, Modifier.fillMaxWidth().clickable { selected.forEach { repo.setChatFolder(it, id) }; selected = emptySet(); pickFolder = false }.defaultMinSize(minHeight = 48.dp).padding(vertical = 12.dp))
                 }
-                Text("＋ Новая папка…", color = MaterialTheme.colorScheme.primary, modifier = Modifier.fillMaxWidth().clickable { pickFolder = false; folderEdit = "" }.padding(vertical = 12.dp))
+                Text(tr("＋ Новая папка…"), color = MaterialTheme.colorScheme.primary, modifier = Modifier.fillMaxWidth().clickable { pickFolder = false; folderEdit = "" }.padding(vertical = 12.dp))
             }
         },
-        confirmButton = {}, dismissButton = { androidx.compose.material3.TextButton({ pickFolder = false }) { Text("Отмена") } },
+        confirmButton = {}, dismissButton = { androidx.compose.material3.TextButton({ pickFolder = false }) { Text(tr("Отмена")) } },
     )
     if (showNew) NewChatSheet(onDismiss = { showNew = false }, onOpenChat = { showNew = false; onOpenChat(it) }, onOpenContacts = { showNew = false; onOpenContacts() })
-    if (confirmDelete) ConfirmDialog("Удалить чаты?", "Переписка будет удалена с этого устройства.", "Удалить",
+    if (confirmDelete) ConfirmDialog(tr("Удалить чаты?"), tr("Переписка будет удалена с этого устройства."), tr("Удалить"),
         onConfirm = { selected.forEach { repo.deleteChat(it) }; selected = emptySet() }, onDismiss = { confirmDelete = false })
 }
 
@@ -405,7 +407,7 @@ fun ChatRow(
                         "read" -> Icons.Default.MarkChatRead
                         else -> if (archived) Icons.Default.Unarchive else Icons.Default.Archive
                     } else Icons.Default.MarkChatRead,
-                    if (end) when (swipe) { "pin" -> "Закрепить"; "read" -> "Прочитать"; else -> if (archived) "Вернуть из архива" else "В архив" } else "Отметить прочитанным",
+                    if (end) when (swipe) { "pin" -> tr("Закрепить"); "read" -> tr("Прочитать"); else -> if (archived) tr("Вернуть из архива") else tr("В архив") } else tr("Отметить прочитанным"),
                     tint = if (end) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer,
                 )
             }
@@ -434,9 +436,9 @@ fun ChatRow(
                     }
                     val typingNow = chat.id in typing
                     val preview = when {
-                        typingNow -> "печатает…"
-                        chat.draft.isNotBlank() -> "Черновик: ${chat.draft}"
-                        else -> last?.let { (if (it.fromMe) "Вы: " else "") + it.preview() } ?: "Нет сообщений"
+                        typingNow -> tr("печатает…")
+                        chat.draft.isNotBlank() -> tr("Черновик: ⟦1⟧", chat.draft)
+                        else -> last?.let { (if (it.fromMe) tr("Вы: ") else "") + it.preview() } ?: tr("Нет сообщений")
                     }
                     val previewColor = when {
                         typingNow -> MaterialTheme.colorScheme.primary
@@ -461,8 +463,8 @@ fun ChatRow(
 
 @Composable
 private fun ChatFlags(chat: Chat, muted: Boolean) {
-    if (muted) Icon(Icons.Default.NotificationsOff, "Без звука", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (chat.pinned) Icon(Icons.Default.PushPin, "Закреплён", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (muted) Icon(Icons.Default.NotificationsOff, tr("Без звука"), Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (chat.pinned) Icon(Icons.Default.PushPin, tr("Закреплён"), Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     if (chat.unread > 0) Badge(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
         Text(if (chat.unread > 99) "99+" else chat.unread.toString(), maxLines = 1)
     }
@@ -477,7 +479,7 @@ private fun SearchResults(query: String, modifier: Modifier, onOpenChat: (String
     val msgs: List<Message> = state.messages.values.flatten().filter { it.preview().lowercase().contains(q) }.sortedByDescending { it.time }.take(50)
     LazyColumn(modifier.fillMaxSize().clipToBounds(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (people.isNotEmpty()) {
-            item { TileSectionTitle("Чаты и контакты") }
+            item { TileSectionTitle(tr("Чаты и контакты")) }
             items(people, key = { "p" + it.id }) { c ->
                 Row(Modifier.fillMaxWidth().clickable { onOpenChat(c.id) }.defaultMinSize(minHeight = 68.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     TileAvatar(c.name, c.id, 44.dp); Spacer(Modifier.width(12.dp))
@@ -486,7 +488,7 @@ private fun SearchResults(query: String, modifier: Modifier, onOpenChat: (String
             }
         }
         if (msgs.isNotEmpty()) {
-            item { TileSectionTitle("Сообщения") }
+            item { TileSectionTitle(tr("Сообщения")) }
             items(msgs, key = { "m" + it.id }) { m ->
                 Column(Modifier.fillMaxWidth().bagTile().clickable { onOpenChat(m.chatId) }.defaultMinSize(minHeight = 64.dp).padding(14.dp)) {
                     Text(repo.nameOf(m.chatId), fontWeight = FontWeight.SemiBold)
@@ -495,7 +497,7 @@ private fun SearchResults(query: String, modifier: Modifier, onOpenChat: (String
             }
         }
         if (people.isEmpty() && msgs.isEmpty()) item {
-            CompactEmptyTile("Ничего не найдено", "Попробуйте изменить запрос.")
+            CompactEmptyTile(tr("Ничего не найдено"), tr("Попробуйте изменить запрос."))
         }
     }
 }
@@ -512,10 +514,10 @@ private fun NewChatSheet(onDismiss: () -> Unit, onOpenChat: (String) -> Unit, on
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item { TileSectionTitle("Новый чат") }
-            item { ActionTile(Icons.Default.PersonAdd, "Добавить по BAG ID", "Найти человека", onClick = { add = true }) }
-            item { ActionTile(Icons.Default.Groups, "Создать группу", "Выбрать участников", onClick = { group = true }) }
-            if (state.contacts.isNotEmpty()) item { TileSectionTitle("Контакты") }
+            item { TileSectionTitle(tr("Новый чат")) }
+            item { ActionTile(Icons.Default.PersonAdd, tr("Добавить по BAG ID"), tr("Найти человека"), onClick = { add = true }) }
+            item { ActionTile(Icons.Default.Groups, tr("Создать группу"), tr("Выбрать участников"), onClick = { group = true }) }
+            if (state.contacts.isNotEmpty()) item { TileSectionTitle(tr("Контакты")) }
             items(state.contacts.sortedBy { it.name.lowercase() }, key = { it.id }) { c ->
                 Row(Modifier.fillMaxWidth().clickable { repo.addContact(c.id, c.name); onOpenChat(c.id) }
                     .defaultMinSize(minHeight = 66.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -536,12 +538,12 @@ fun ArchiveScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
     Scaffold(containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background, topBar = {
         GlassTopAppBar(
             compact = true,
-            navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
-            title = { Text("Архив") },
-            actions = { if (chats.isNotEmpty()) IconButton({ chats.forEach { repo.setArchived(it.id, false) } }) { Icon(Icons.Default.Unarchive, "Вернуть все") } },
+            navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Назад")) } },
+            title = { Text(tr("Архив")) },
+            actions = { if (chats.isNotEmpty()) IconButton({ chats.forEach { repo.setArchived(it.id, false) } }) { Icon(Icons.Default.Unarchive, tr("Вернуть все")) } },
         )
     }) { pad ->
-        if (chats.isEmpty()) EmptyState("Архив пуст", "Сюда попадают чаты, которые вы архивируете", Modifier.padding(pad))
+        if (chats.isEmpty()) EmptyState(tr("Архив пуст"), tr("Сюда попадают чаты, которые вы архивируете"), Modifier.padding(pad))
         else LazyColumn(Modifier.padding(pad).fillMaxSize().clipToBounds(), contentPadding = PaddingValues(top = 8.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(chats, key = { it.id }) { c ->
                 ChatRow(c, onClick = { onOpenChat(c.id) }, onArchive = { repo.setArchived(c.id, false) }, onToggleRead = {}, archived = true)
@@ -560,12 +562,12 @@ private fun CreateGroupDialog(onDismiss: () -> Unit, onCreated: (String) -> Unit
     var picked by remember { mutableStateOf(setOf<String>()) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Новая группа") },
+        title = { Text(tr("Новая группа")) },
         text = {
             Column {
-                androidx.compose.material3.OutlinedTextField(title, { title = it.take(40) }, label = { Text("Название группы") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Text("Участники: ${picked.size}", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge)
-                if (state.contacts.isEmpty()) Text("Сначала добавьте контакты", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                androidx.compose.material3.OutlinedTextField(title, { title = it.take(40) }, label = { Text(tr("Название группы")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text(tr("Участники: ⟦1⟧", picked.size), Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge)
+                if (state.contacts.isEmpty()) Text(tr("Сначала добавьте контакты"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyColumn(Modifier.heightIn(max = 280.dp)) {
                     items(state.contacts.sortedBy { it.name.lowercase() }, key = { it.id }) { c ->
                         Row(Modifier.fillMaxWidth().clickable { picked = if (c.id in picked) picked - c.id else picked + c.id }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -579,10 +581,10 @@ private fun CreateGroupDialog(onDismiss: () -> Unit, onCreated: (String) -> Unit
         confirmButton = {
             androidx.compose.material3.TextButton(enabled = title.isNotBlank() && picked.isNotEmpty(), onClick = {
                 val gid = repo.createGroup(title, picked.toList())
-                if (gid != null) onCreated(gid) else actions.toast("Не удалось создать группу")
-            }) { Text("Создать") }
+                if (gid != null) onCreated(gid) else actions.toast(tr("Не удалось создать группу"))
+            }) { Text(tr("Создать")) }
         },
-        dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text("Отмена") } },
+        dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text(tr("Отмена")) } },
     )
 }
 
@@ -592,16 +594,16 @@ private fun FolderDialog(editing: app.bag.messenger.data.Folder?, onSave: (Strin
     var name by remember { mutableStateOf(editing?.name.orEmpty()) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (editing == null) "Новая папка" else "Папка") },
+        title = { Text(if (editing == null) tr("Новая папка") else tr("Папка")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextField(name, { name = it.take(24) }, singleLine = true, placeholder = { Text("Название") }, modifier = Modifier.fillMaxWidth())
+                TextField(name, { name = it.take(24) }, singleLine = true, placeholder = { Text(tr("Название")) }, modifier = Modifier.fillMaxWidth())
                 if (editing != null) androidx.compose.material3.OutlinedButton(onDelete, Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)) {
-                    Text("Удалить папку", color = MaterialTheme.colorScheme.error)
+                    Text(tr("Удалить папку"), color = MaterialTheme.colorScheme.error)
                 }
             }
         },
-        confirmButton = { androidx.compose.material3.TextButton({ onSave(name) }, enabled = name.isNotBlank()) { Text("Сохранить") } },
-        dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text("Отмена") } },
+        confirmButton = { androidx.compose.material3.TextButton({ onSave(name) }, enabled = name.isNotBlank()) { Text(tr("Сохранить")) } },
+        dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text(tr("Отмена")) } },
     )
 }

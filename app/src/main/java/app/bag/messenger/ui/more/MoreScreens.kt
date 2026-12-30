@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.more
 
+import app.bag.messenger.i18n.tr
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,8 +86,8 @@ fun EditProfileScreen(onBack: () -> Unit) {
         topBar = {
             GlassTopAppBar(
                 compact = true,
-                title = { Text("Редактирование", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+                title = { Text(tr("Редактирование"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Назад")) } },
             )
         },
     ) { pad ->
@@ -99,9 +101,9 @@ fun EditProfileScreen(onBack: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 TileAvatar(name.ifBlank { me.name }, me.id, 104.dp)
-                Text("Личные данные", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                Text(tr("Личные данные"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                 OutlinedTextField(
-                    name, { name = it.take(40) }, label = { Text("Имя") }, singleLine = true,
+                    name, { name = it.take(40) }, label = { Text(tr("Имя")) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
                     supportingText = { Text("${name.length}/40") },
                 )
@@ -109,17 +111,17 @@ fun EditProfileScreen(onBack: () -> Unit) {
                     Modifier.fillMaxWidth().bagTile(shape = RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text("BAG ID · постоянный", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("BAG ID · постоянный"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("@${me.id}", style = MaterialTheme.typography.bodyLarge)
                 }
                 OutlinedTextField(
-                    bio, { bio = it.take(120) }, label = { Text("О себе") }, minLines = 2,
+                    bio, { bio = it.take(120) }, label = { Text(tr("О себе")) }, minLines = 2,
                     modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
                     supportingText = { Text("${bio.length}/120") },
                 )
                 Button(enabled = changed, onClick = { repo.updateProfile(name, bio); onBack() },
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp), shape = RoundedCornerShape(20.dp)) {
-                    Text("Сохранить", fontWeight = FontWeight.SemiBold)
+                    Text(tr("Сохранить"), fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -146,11 +148,11 @@ fun CallHistoryScreen(onBack: () -> Unit) {
     Scaffold(
         containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = {
-            GlassTopAppBar(compact = true, title = { Text("Звонки", fontWeight = FontWeight.SemiBold) },
-                navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+            GlassTopAppBar(compact = true, title = { Text(tr("Звонки"), fontWeight = FontWeight.SemiBold) },
+                navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Назад")) } },
                 actions = {
                     if (calls.isNotEmpty()) IconButton({ confirmClear = true }) {
-                        Icon(Icons.Default.DeleteSweep, "Очистить историю звонков")
+                        Icon(Icons.Default.DeleteSweep, tr("Очистить историю звонков"))
                     }
                 })
         },
@@ -170,7 +172,7 @@ fun CallHistoryScreen(onBack: () -> Unit) {
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(option.label, fontWeight = if (filter == option) FontWeight.Bold else FontWeight.Medium,
+                            Text(tr(option.label), fontWeight = if (filter == option) FontWeight.Bold else FontWeight.Medium,
                                 style = MaterialTheme.typography.labelLarge)
                         }
                     }
@@ -178,9 +180,9 @@ fun CallHistoryScreen(onBack: () -> Unit) {
             }
             if (visible.isEmpty()) item(key = "empty") {
                 CompactEmptyTile(
-                    if (calls.isEmpty()) "Звонков пока не было" else "Нет подходящих звонков",
-                    if (calls.isEmpty()) "Здесь появится история звонков" else "Выберите другой фильтр.",
-                    action = { if (calls.isNotEmpty()) Button({ filter = CallFilter.ALL }) { Text("Все звонки") } },
+                    if (calls.isEmpty()) tr("Звонков пока не было") else tr("Нет подходящих звонков"),
+                    if (calls.isEmpty()) tr("Здесь появится история звонков") else tr("Выберите другой фильтр."),
+                    action = { if (calls.isNotEmpty()) Button({ filter = CallFilter.ALL }) { Text(tr("Все звонки")) } },
                 )
             }
             visible.groupBy { dayOf(it.time) }.forEach { (day, callsForDay) ->
@@ -191,7 +193,7 @@ fun CallHistoryScreen(onBack: () -> Unit) {
                         // Group record: repeat the call to its current members, not to the group ID.
                         val group = if (c.peerId.startsWith("g-")) state.chats.firstOrNull { it.id == c.peerId } else null
                         if (group != null) actions.startGroupCall(group.members.filter { it != repo.myId }, c.video)
-                        else if (c.peerId.startsWith("g-")) actions.toast("Группа больше недоступна")
+                        else if (c.peerId.startsWith("g-")) actions.toast(tr("Группа больше недоступна"))
                         else actions.startCall(c.peerId, c.video)
                     }
                     CallHistoryTile(c, name, redial)
@@ -200,8 +202,8 @@ fun CallHistoryScreen(onBack: () -> Unit) {
         }
     }
     if (confirmClear) ConfirmDialog(
-        "Очистить историю звонков?", "Все записи журнала вызовов на этом устройстве будут удалены.",
-        "Очистить", { repo.clearCallLog(); filter = CallFilter.ALL }, { confirmClear = false },
+        tr("Очистить историю звонков?"), tr("Все записи журнала вызовов на этом устройстве будут удалены."),
+        tr("Очистить"), { repo.clearCallLog(); filter = CallFilter.ALL }, { confirmClear = false },
     )
 }
 
@@ -210,11 +212,11 @@ private fun CallHistoryTile(c: CallLog, name: String, onCall: () -> Unit) {
     val missed = c.result == CallResult.MISSED && c.incoming
     val detail = when {
         c.durationSec > 0 -> durationText(c.durationSec)
-        c.result == CallResult.DECLINED -> "Отклонён"
-        c.result == CallResult.FAILED -> "Не удался"
-        c.result == CallResult.MISSED -> if (c.incoming) "Пропущен" else "Нет ответа"
-        c.incoming -> "Входящий"
-        else -> "Исходящий"
+        c.result == CallResult.DECLINED -> tr("Отклонён")
+        c.result == CallResult.FAILED -> tr("Не удался")
+        c.result == CallResult.MISSED -> if (c.incoming) tr("Пропущен") else tr("Нет ответа")
+        c.incoming -> tr("Входящий")
+        else -> tr("Исходящий")
     }
     Row(
         Modifier.fillMaxWidth().bagTile().defaultMinSize(minHeight = 76.dp).padding(horizontal = 10.dp, vertical = 8.dp),
@@ -236,7 +238,7 @@ private fun CallHistoryTile(c: CallLog, name: String, onCall: () -> Unit) {
                             c.incoming -> Icons.AutoMirrored.Filled.CallReceived
                             else -> Icons.AutoMirrored.Filled.CallMade
                         },
-                        if (c.incoming) "Входящий" else "Исходящий", Modifier.size(18.dp),
+                        if (c.incoming) tr("Входящий") else tr("Исходящий"), Modifier.size(18.dp),
                         tint = if (missed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text("${timeText(c.time)} · $detail", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
@@ -244,6 +246,6 @@ private fun CallHistoryTile(c: CallLog, name: String, onCall: () -> Unit) {
                 }
             }
         }
-        TileIconAction(if (c.video) Icons.Default.Videocam else Icons.Default.Call, "Повторить ${if (c.video) "видеозвонок" else "звонок"}: $name", onCall)
+        TileIconAction(if (c.video) Icons.Default.Videocam else Icons.Default.Call, tr("Повторить ⟦1⟧: ⟦2⟧", if (c.video) tr("видеозвонок") else tr("звонок"), name), onCall)
     }
 }

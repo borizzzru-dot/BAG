@@ -20,12 +20,12 @@ class InstallReceiver : BroadcastReceiver() {
                 val confirm: Intent? = if (Build.VERSION.SDK_INT >= 33)
                     intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                 else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_INTENT)
-                if (confirm == null) updater.fail("Android не предоставил окно установки")
+                if (confirm == null) updater.fail(tr("Android не предоставил окно установки"))
                 else updater.receiveConfirmation(confirm, app.repo.appInForeground)
             }
             PackageInstaller.STATUS_SUCCESS -> updater.installed()
-            PackageInstaller.STATUS_FAILURE_ABORTED -> updater.fail("Установка отменена")
-            PackageInstaller.STATUS_FAILURE_BLOCKED -> updater.fail("Android заблокировал установку. Не отключайте защиту и не продолжайте установку до проверки причины")
+            PackageInstaller.STATUS_FAILURE_ABORTED -> updater.fail(tr("Установка отменена"))
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> updater.fail(tr("Android заблокировал установку. Не отключайте защиту и не продолжайте установку до проверки причины"))
             else -> updater.fail(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
         }
     }

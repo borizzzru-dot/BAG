@@ -70,10 +70,10 @@ fun savedFilter(key: String): (Message) -> Boolean = when {
 }
 
 fun savedTitle(key: String): String = when {
-    key == "notes" -> "Мои заметки"
-    key == "other" -> "Пересланные"
+    key == "notes" -> tr("Мои заметки")
+    key == "other" -> tr("Пересланные")
     key.startsWith("src:") -> key.removePrefix("src:")
-    else -> "Все сообщения"
+    else -> tr("Все сообщения")
 }
 
 class SavedEntry(val key: String, val title: String, val last: Message?)
@@ -81,14 +81,14 @@ class SavedEntry(val key: String, val title: String, val last: Message?)
 /** Разделы «Избранного» по списку сообщений: «Все сообщения», «Мои заметки», затем источники по времени последнего сообщения. */
 fun savedEntries(msgs: List<Message>): List<SavedEntry> {
     val out = ArrayList<SavedEntry>()
-    out += SavedEntry("all", "Все сообщения", msgs.lastOrNull())
+    out += SavedEntry("all", tr("Все сообщения"), msgs.lastOrNull())
     val notes = msgs.filter { !it.forwarded }
-    if (notes.isNotEmpty()) out += SavedEntry("notes", "Мои заметки", notes.last())
+    if (notes.isNotEmpty()) out += SavedEntry("notes", tr("Мои заметки"), notes.last())
     val fwd = msgs.filter { it.forwarded }
     val rest = ArrayList<SavedEntry>()
     fwd.filter { it.fwdFrom != null }.groupBy { it.fwdFrom!! }.forEach { (n, l) -> rest += SavedEntry("src:$n", n, l.last()) }
     val unknown = fwd.filter { it.fwdFrom == null }
-    if (unknown.isNotEmpty()) rest += SavedEntry("other", "Пересланные", unknown.last())
+    if (unknown.isNotEmpty()) rest += SavedEntry("other", tr("Пересланные"), unknown.last())
     out += rest.sortedByDescending { it.last?.time ?: 0L }
     return out
 }
@@ -140,7 +140,7 @@ fun SavedList(msgs: List<Message>, contentPadding: PaddingValues, onSelect: (Str
 /** «1 чат», «2 чата», «5 чатов». */
 private fun chatsWord(n: Int): String {
     val m100 = n % 100; val m10 = n % 10
-    val w = when { m100 in 11..14 -> "чатов"; m10 == 1 -> "чат"; m10 in 2..4 -> "чата"; else -> "чатов" }
+    val w = when { m100 in 11..14 -> tr("чатов"); m10 == 1 -> tr("чат"); m10 in 2..4 -> tr("чата"); else -> tr("чатов") }
     return "$n $w"
 }
 
@@ -180,21 +180,21 @@ fun SavedPanel(
                                 Icon(Icons.Default.Bookmark, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onPrimary)
                             }
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                Text("Избранное", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(tr("Избранное"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
                                 Text(chatsWord(chatCount), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Box {
-                                IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню") }
+                                IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, tr("Меню")) }
                                 DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                    DropdownMenuItem({ Text(if (asChats) "В виде ленты" else "В виде чатов") }, { menu = false; onAsChats(); onDismiss() })
-                                    DropdownMenuItem({ Text("Изменить обои") }, { menu = false; onWallpaper() })
-                                    DropdownMenuItem({ Text("Создать ярлык") }, { menu = false; onShortcut() })
-                                    DropdownMenuItem({ Text("Очистить историю") }, { menu = false; onClear() })
+                                    DropdownMenuItem({ Text(if (asChats) tr("В виде ленты") else tr("В виде чатов")) }, { menu = false; onAsChats(); onDismiss() })
+                                    DropdownMenuItem({ Text(tr("Изменить обои")) }, { menu = false; onWallpaper() })
+                                    DropdownMenuItem({ Text(tr("Создать ярлык")) }, { menu = false; onShortcut() })
+                                    DropdownMenuItem({ Text(tr("Очистить историю")) }, { menu = false; onClear() })
                                 }
                             }
                         }
                         TextField(
-                            query, { query = it }, singleLine = true, placeholder = { Text("Поиск") },
+                            query, { query = it }, singleLine = true, placeholder = { Text(tr("Поиск")) },
                             leadingIcon = { Icon(Icons.Default.Search, null) },
                             shape = RoundedCornerShape(24.dp),
                             colors = TextFieldDefaults.colors(

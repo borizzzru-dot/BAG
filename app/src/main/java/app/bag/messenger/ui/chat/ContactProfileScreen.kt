@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -82,7 +84,7 @@ fun ContactProfileScreen(peerId: String, onBack: () -> Unit, onOpenChat: (String
     val name = contact?.name ?: peerId
     var confirm by remember { mutableStateOf<String?>(null) }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Профиль") }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) }) { pad ->
+    Scaffold(topBar = { TopAppBar(title = { Text(tr("Профиль")) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Назад")) } }) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(16.dp))
             Avatar(name, peerId, 112.dp, online = peerId in online)
@@ -92,10 +94,10 @@ fun ContactProfileScreen(peerId: String, onBack: () -> Unit, onOpenChat: (String
             val bagId = "@$peerId"
             Row(
                 Modifier.clip(RoundedCornerShape(20.dp))
-                    .clickable(role = Role.Button, onClickLabel = "Скопировать BAG ID") {
+                    .clickable(role = Role.Button, onClickLabel = tr("Скопировать BAG ID")) {
                         runCatching { clipboard.setText(AnnotatedString(bagId)) }
-                            .onSuccess { actions.toast("BAG ID скопирован") }
-                            .onFailure { actions.toast("Не удалось скопировать BAG ID") }
+                            .onSuccess { actions.toast(tr("BAG ID скопирован")) }
+                            .onFailure { actions.toast(tr("Не удалось скопировать BAG ID")) }
                     }
                     .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -104,7 +106,7 @@ fun ContactProfileScreen(peerId: String, onBack: () -> Unit, onOpenChat: (String
                 Text(bagId, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(Icons.Default.ContentCopy, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
             }
-            Text(if (peerId in online) "в сети" else "не в сети", color = if (peerId in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (peerId in online) tr("в сети") else tr("не в сети"), color = if (peerId in online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(16.dp))
             ContactQuickActions(
                 onMessage = { onOpenChat(peerId) },
@@ -114,24 +116,24 @@ fun ContactProfileScreen(peerId: String, onBack: () -> Unit, onOpenChat: (String
             Spacer(Modifier.height(16.dp))
             repo.safetyNumber(peerId)?.let { num ->
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Номер безопасности", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(tr("Номер безопасности"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     Text(num, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
-                    Text("Сравните с номером в профиле собеседника: если совпадает, переписка не перехвачена.",
+                    Text(tr("Сравните с номером в профиле собеседника: если совпадает, переписка не перехвачена."),
                         Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(16.dp))
             }
             HorizontalDivider()
-            Item(if (contact?.favorite == true) Icons.Default.Star else Icons.Default.StarBorder, if (contact?.favorite == true) "Убрать из избранного" else "В избранное") { repo.toggleFavorite(peerId) }
-            Item(Icons.Default.NotificationsOff, if (chat?.muted == true) "Включить уведомления" else "Отключить уведомления") { repo.toggleMute(peerId) }
+            Item(if (contact?.favorite == true) Icons.Default.Star else Icons.Default.StarBorder, if (contact?.favorite == true) tr("Убрать из избранного") else tr("В избранное")) { repo.toggleFavorite(peerId) }
+            Item(Icons.Default.NotificationsOff, if (chat?.muted == true) tr("Включить уведомления") else tr("Отключить уведомления")) { repo.toggleMute(peerId) }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Item(Icons.Default.Delete, "Очистить переписку", danger = true) { confirm = "clear" }
-            Item(Icons.Default.Delete, "Удалить контакт и чат", danger = true) { confirm = "delete" }
+            Item(Icons.Default.Delete, tr("Очистить переписку"), danger = true) { confirm = "clear" }
+            Item(Icons.Default.Delete, tr("Удалить контакт и чат"), danger = true) { confirm = "delete" }
         }
     }
     confirm?.let { c ->
-        if (c == "clear") ConfirmDialog("Очистить переписку?", "Все сообщения будут удалены с этого устройства.", "Очистить", { repo.clearChat(peerId) }, { confirm = null })
-        else ConfirmDialog("Удалить контакт?", "Контакт, чат и переписка будут удалены с этого устройства.", "Удалить", { repo.deleteChat(peerId); repo.removeContact(peerId); onBack() }, { confirm = null })
+        if (c == "clear") ConfirmDialog(tr("Очистить переписку?"), tr("Все сообщения будут удалены с этого устройства."), tr("Очистить"), { repo.clearChat(peerId) }, { confirm = null })
+        else ConfirmDialog(tr("Удалить контакт?"), tr("Контакт, чат и переписка будут удалены с этого устройства."), tr("Удалить"), { repo.deleteChat(peerId); repo.removeContact(peerId); onBack() }, { confirm = null })
     }
 }
 
@@ -141,9 +143,9 @@ private data class ContactQuickAction(val icon: ImageVector, val label: String, 
 @Composable
 private fun ContactQuickActions(onMessage: () -> Unit, onVoice: () -> Unit, onVideo: () -> Unit) {
     val items = listOf(
-        ContactQuickAction(Icons.Default.Chat, "Написать", onMessage),
-        ContactQuickAction(Icons.Default.Call, "Звонок", onVoice),
-        ContactQuickAction(Icons.Default.Videocam, "Видео", onVideo),
+        ContactQuickAction(Icons.Default.Chat, tr("Написать"), onMessage),
+        ContactQuickAction(Icons.Default.Call, tr("Звонок"), onVoice),
+        ContactQuickAction(Icons.Default.Videocam, tr("Видео"), onVideo),
     )
     val style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, lineHeight = 15.sp)
     val textMeasurer = rememberTextMeasurer()

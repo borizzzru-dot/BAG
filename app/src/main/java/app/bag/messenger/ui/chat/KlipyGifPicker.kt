@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
@@ -60,15 +62,15 @@ import java.nio.ByteBuffer
 import java.util.Locale
 
 private val klipyMediaSlots = Semaphore(3)
-private const val PRIVACY = "KLIPY получает ваш IP-адрес, отправленные запросы поиска, язык, случайный ID устройства и события выбора GIF. BAG не передаёт контакты, ID аккаунта, имена собеседников или переписку. После разрешения видимые GIF в чате будут автоматически загружаться напрямую с KLIPY. Медиа не сохраняются на диске устройства или сервере BAG. Разрешение можно отключить на вкладке GIF."
-private fun localeCode(): String = Locale.getDefault().let { l ->
+private val PRIVACY get() = tr("KLIPY получает ваш IP-адрес, отправленные запросы поиска, язык, случайный ID устройства и события выбора GIF. BAG не передаёт контакты, ID аккаунта, имена собеседников или переписку. После разрешения видимые GIF в чате будут автоматически загружаться напрямую с KLIPY. Медиа не сохраняются на диске устройства или сервере BAG. Разрешение можно отключить на вкладке GIF.")
+private fun localeCode(): String = app.bag.messenger.i18n.BagLanguage.locale.let { l ->
     val language = l.language.takeIf { it.length == 2 } ?: "ru"
     val country = l.country.takeIf { it.length == 2 } ?: "RU"
     language.lowercase(Locale.ROOT) + "_" + country.uppercase(Locale.ROOT)
 }
 private fun providerError(e: Throwable): String = if (e is KlipyLimited)
-    "KLIPY ограничил число запросов. Повторите позже."
-else "KLIPY временно недоступен. Проверьте доступ и соединение."
+    tr("KLIPY ограничил число запросов. Повторите позже.")
+else tr("KLIPY временно недоступен. Проверьте доступ и соединение.")
 
 /** The online pane is the first GIF-tab content; local GIFs remain a separate section. */
 @Composable
@@ -159,7 +161,7 @@ internal fun KlipyGifPanel(
         val auth = key ?: return
         if (!authorized() || loading || sending || p !in 1..10) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastRequest < 1000L) { error = "Подождите секунду перед следующим запросом."; return }
+        if (now - lastRequest < 1000L) { error = tr("Подождите секунду перед следующим запросом."); return }
         lastRequest = now; loading = true; error = null; inResults = true
         if (p == 1) { results = emptyList(); page = 0; next = false; activeQuery = q }
         keyboard?.hide()
@@ -190,7 +192,7 @@ internal fun KlipyGifPanel(
                 if (!authorized()) return@launch
                 if (api.share(auth, id, item.slug, submittedQuery)) {
                     if (authorized()) onSend(ref)
-                } else error = "Не удалось отправить GIF. Повторите позже."
+                } else error = tr("Не удалось отправить GIF. Повторите позже.")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = providerError(e) }
             finally { sending = false }
@@ -202,7 +204,7 @@ internal fun KlipyGifPanel(
         scope.launch {
             val ok = withContext(Dispatchers.IO) { consentStore.setAllowed(value) }
             changingConsent = false
-            if (!ok) error = "Не удалось сохранить разрешение."
+            if (!ok) error = tr("Не удалось сохранить разрешение.")
         }
     }
 
@@ -213,7 +215,7 @@ internal fun KlipyGifPanel(
             enabled = key != null && consent && !sending,
             shape = RoundedCornerShape(24.dp),
             trailingIcon = { IconButton({ load(query.trim(), 1) }, enabled = key != null && consent && !loading && !sending) {
-                Icon(Icons.Default.Search, "Найти GIF")
+                Icon(Icons.Default.Search, tr("Найти GIF"))
             } },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { load(query.trim(), 1) }),
@@ -221,19 +223,19 @@ internal fun KlipyGifPanel(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Powered by KLIPY · BAG", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (consent) TextButton({ changeConsent(false) }, enabled = !changingConsent && !sending) { Text("Отключить") }
+            if (consent) TextButton({ changeConsent(false) }, enabled = !changingConsent && !sending) { Text(tr("Отключить")) }
         }
         when {
             checking && key == null -> {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("Проверяем доступ KLIPY…")
+                Text(tr("Проверяем доступ KLIPY…"))
                 Spacer(Modifier.weight(1f))
             }
             key == null -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Каталог KLIPY не подключён", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("Если владелец BAG разрешил доступ, ключ будет получен автоматически. Можно ввести собственный ключ.")
+                Text(tr("Каталог KLIPY не подключён"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(tr("Если владелец BAG разрешил доступ, ключ будет получен автоматически. Можно ввести собственный ключ."))
                 OutlinedTextField(keyInput, { keyInput = it.take(200) }, Modifier.fillMaxWidth(),
-                    label = { Text("Ключ API KLIPY") }, singleLine = true,
+                    label = { Text(tr("Ключ API KLIPY")) }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                 Button(onClick = {
                     val value = keyInput.trim()
@@ -242,37 +244,37 @@ internal fun KlipyGifPanel(
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) { store.save(value) }
                         keyInput = ""
-                        if (ok) { key = value; error = null } else error = "Не удалось безопасно сохранить ключ."
+                        if (ok) { key = value; error = null } else error = tr("Не удалось безопасно сохранить ключ.")
                         loading = false
                     }
-                }, enabled = !loading && KlipyProtocol.key(keyInput.trim())) { Text("Сохранить ключ на устройстве") }
-                Text("Ключ защищён Android Keystore и не входит в APK.", style = MaterialTheme.typography.bodySmall)
+                }, enabled = !loading && KlipyProtocol.key(keyInput.trim())) { Text(tr("Сохранить ключ на устройстве")) }
+                Text(tr("Ключ защищён Android Keystore и не входит в APK."), style = MaterialTheme.typography.bodySmall)
             }
             !consent -> Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 // Keep explicit permission visible without rolling the disclosure
                 // off the bottom of a compact media sheet; the entire text can scroll.
-                Text("Перед подключением к KLIPY", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(tr("Перед подключением к KLIPY"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     Text(PRIVACY, style = MaterialTheme.typography.bodyMedium)
                     if (!managed) TextButton({
                         if (!loading) scope.launch {
                             loading = true
                             if (withContext(Dispatchers.IO) { store.clear() }) { key = null; keyInput = ""; error = null }
-                            else error = "Не удалось удалить ключ."
+                            else error = tr("Не удалось удалить ключ.")
                             loading = false
                         }
-                    }, enabled = !loading) { Text("Удалить ключ и анонимный ID") }
+                    }, enabled = !loading) { Text(tr("Удалить ключ и анонимный ID")) }
                 }
-                Button({ changeConsent(true) }, enabled = !changingConsent, modifier = Modifier.fillMaxWidth()) { Text("Разрешить GIF KLIPY") }
+                Button({ changeConsent(true) }, enabled = !changingConsent, modifier = Modifier.fillMaxWidth()) { Text(tr("Разрешить GIF KLIPY")) }
             }
             inResults -> {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(::resetToCategories, enabled = !sending) { Text("‹ Категории") }
+                    TextButton(::resetToCategories, enabled = !sending) { Text(tr("‹ Категории")) }
                     Spacer(Modifier.weight(1f))
                     if (sending) CircularProgressIndicator(Modifier.size(24.dp))
                 }
                 if (loading && results.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (!loading && page > 0 && results.isEmpty()) Text("Нет результатов.")
+                if (!loading && page > 0 && results.isEmpty()) Text(tr("Нет результатов."))
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Fixed(2), modifier = Modifier.fillMaxWidth().weight(1f),
                     verticalItemSpacing = 6.dp, horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -284,7 +286,7 @@ internal fun KlipyGifPanel(
                     }
                     if (next) item(span = StaggeredGridItemSpan.FullLine) {
                         OutlinedButton({ load(activeQuery, page + 1) }, enabled = !loading && !sending, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (loading) "Загрузка…" else "Ещё GIF")
+                            Text(if (loading) tr("Загрузка…") else tr("Ещё GIF"))
                         }
                     }
                 }
@@ -336,7 +338,7 @@ private fun KlipyCategoryPlaceholder() {
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(Icons.Default.Gif, contentDescription = null, modifier = Modifier.size(32.dp),
             tint = MaterialTheme.colorScheme.onSecondaryContainer)
-        Text("Открыть подборку", style = MaterialTheme.typography.labelSmall,
+        Text(tr("Открыть подборку"), style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -346,13 +348,13 @@ private fun KlipyResultTile(api: KlipyClient, item: KlipyResult, enabled: Boolea
     var ready by remember(item.thumbnailUrl) { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth().aspectRatio(item.aspect).clip(RoundedCornerShape(12.dp))
         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        .semantics { contentDescription = if (ready) item.title else "Загрузка · " + item.title }
+        .semantics { contentDescription = if (ready) item.title else tr("Загрузка · ") + item.title }
         .combinedClickable(enabled = enabled, role = Role.Button,
             onClick = { if (ready && item.reference() != null) onSend() }, onLongClick = onReport)) {
         val url = item.thumbnailUrl
         if (url != null) KlipyImage(api, url, item.thumbnailFormat, Modifier.fillMaxSize(), canLoad,
             thumbnailOnly = true, onLoaded = { ready = it })
-        else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("GIF недоступен", style = MaterialTheme.typography.labelSmall) }
+        else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(tr("GIF недоступен"), style = MaterialTheme.typography.labelSmall) }
         KlipyCredit(item.credit, Modifier.align(Alignment.BottomStart))
     }
 }
@@ -396,14 +398,14 @@ internal fun KlipyChatCard(ref: KlipyReference, enabled: Boolean = true) {
                 modifier = Modifier.width(200.dp)) {
                 Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("GIF", style = MaterialTheme.typography.titleMedium)
-                    TextButton({ ask = true }, enabled = enabled && !changing) { Text("Показать GIF") }
+                    TextButton({ ask = true }, enabled = enabled && !changing) { Text(tr("Показать GIF")) }
                 }
             }
         }
     }
     if (ask) AlertDialog(
-        onDismissRequest = { ask = false }, title = { Text("Разрешить GIF KLIPY?") },
-        text = { Column { Text(PRIVACY); if (consentError) Text("Не удалось сохранить разрешение.", color = MaterialTheme.colorScheme.error) } },
+        onDismissRequest = { ask = false }, title = { Text(tr("Разрешить GIF KLIPY?")) },
+        text = { Column { Text(PRIVACY); if (consentError) Text(tr("Не удалось сохранить разрешение."), color = MaterialTheme.colorScheme.error) } },
         confirmButton = { TextButton({
             if (!changing) {
                 changing = true
@@ -413,8 +415,8 @@ internal fun KlipyChatCard(ref: KlipyReference, enabled: Boolean = true) {
                     if (ok) ask = false
                 }
             }
-        }, enabled = !changing) { Text("Разрешить") } },
-        dismissButton = { TextButton({ ask = false }) { Text("Отмена") } },
+        }, enabled = !changing) { Text(tr("Разрешить")) } },
+        dismissButton = { TextButton({ ask = false }) { Text(tr("Отмена")) } },
     )
 }
 
@@ -432,16 +434,16 @@ internal fun KlipyReportReference(ref: KlipyReference, onDismiss: () -> Unit, on
 @Composable
 private fun KlipyReportDialog(store:KlipyKeyStore,api:KlipyClient,slug:String,onDismiss:()->Unit,onResult:(String)->Unit,keyForReport:suspend ()->String?) {
     val scope=rememberCoroutineScope()
-    val choices=listOf("Непристойный контент","Насилие","Ненависть","Преследование","Спам","Дезинформация",
-        "Авторские права","Оскорбительный контент","Незаконный контент","Не воспроизводится","Низкое качество",
-        "Не соответствует запросу","Имитация личности","Другое")
+    val choices=listOf(tr("Непристойный контент"),tr("Насилие"),tr("Ненависть"),tr("Преследование"),tr("Спам"),tr("Дезинформация"),
+        tr("Авторские права"),tr("Оскорбительный контент"),tr("Незаконный контент"),tr("Не воспроизводится"),tr("Низкое качество"),
+        tr("Не соответствует запросу"),tr("Имитация личности"),tr("Другое"))
     var index by remember {mutableIntStateOf(-1)}
     var busy by remember {mutableStateOf(false)}
     var err by remember {mutableStateOf<String?>(null)}
-    AlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("Жалоба в KLIPY")},
+    AlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text(tr("Жалоба в KLIPY"))},
         text={
             Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())) {
-                Text("KLIPY получит ваш IP-адрес, идентификатор GIF, выбранную причину и случайный ID устройства. Не передаётся переписка BAG.")
+                Text(tr("KLIPY получит ваш IP-адрес, идентификатор GIF, выбранную причину и случайный ID устройства. Не передаётся переписка BAG."))
                 choices.forEachIndexed{i,s ->
                     Row(Modifier.fillMaxWidth().clickable(enabled=!busy){index=i},verticalAlignment=Alignment.CenterVertically){
                         RadioButton(index==i,{index=i},enabled=!busy);Text(s)
@@ -455,16 +457,16 @@ private fun KlipyReportDialog(store:KlipyKeyStore,api:KlipyClient,slug:String,on
             busy=true;err=null
             scope.launch{
                 try{
-                    val auth=keyForReport() ?: run{err="Доступ к KLIPY недоступен. Подключите каталог или обратитесь к владельцу BAG.";return@launch}
+                    val auth=keyForReport() ?: run{err=tr("Доступ к KLIPY недоступен. Подключите каталог или обратитесь к владельцу BAG.");return@launch}
                     val id=withContext(Dispatchers.IO){store.customer()}
-                    if(api.report(auth,id,slug,KlipyProtocol.reasons[index])){onResult("Жалоба отправлена в KLIPY.");onDismiss()}
-                    else err="Не удалось отправить жалобу."
+                    if(api.report(auth,id,slug,KlipyProtocol.reasons[index])){onResult(tr("Жалоба отправлена в KLIPY."));onDismiss()}
+                    else err=tr("Не удалось отправить жалобу.")
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){err=providerError(e)}
                 finally{busy=false}
             }
-        },enabled=index>=0&&!busy){Text(if(busy)"Отправка…" else "Отправить жалобу")}},
-        dismissButton={TextButton(onDismiss,enabled=!busy){Text("Отмена")}})
+        },enabled=index>=0&&!busy){Text(if(busy)tr("Отправка…") else tr("Отправить жалобу"))}},
+        dismissButton={TextButton(onDismiss,enabled=!busy){Text(tr("Отмена"))}})
 }
 
 
@@ -538,7 +540,7 @@ private fun KlipyImage(
             drawable != null -> {
                 AndroidView(factory = { ImageView(it).apply {
                     scaleType = if (crop) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
-                    if (!thumbnailOnly) contentDescription = "Анимированный GIF"
+                    if (!thumbnailOnly) contentDescription = tr("Анимированный GIF")
                 } },
                     modifier = Modifier.fillMaxSize(), update = { view ->
                         if (view.drawable !== drawable) {
@@ -557,13 +559,13 @@ private fun KlipyImage(
                     owner.addObserver(watcher)
                     onDispose { owner.removeObserver(watcher); if (Build.VERSION.SDK_INT >= 28) (drawable as? AnimatedImageDrawable)?.stop() }
                 }
-                if (animated && Build.VERSION.SDK_INT < 28 && !thumbnailOnly) Text("Первый кадр", Modifier.align(Alignment.TopEnd)
+                if (animated && Build.VERSION.SDK_INT < 28 && !thumbnailOnly) Text(tr("Первый кадр"), Modifier.align(Alignment.TopEnd)
                     .background(Color.Black.copy(alpha = .65f)).padding(4.dp), color = Color.White, style = MaterialTheme.typography.labelSmall)
             }
             state.failed -> when {
                 category -> KlipyCategoryPlaceholder()
-                thumbnailOnly -> Text("Недоступно", style = MaterialTheme.typography.labelSmall)
-                else -> TextButton({ retry++ }) { Text("Повторить") }
+                thumbnailOnly -> Text(tr("Недоступно"), style = MaterialTheme.typography.labelSmall)
+                else -> TextButton({ retry++ }) { Text(tr("Повторить")) }
             }
             else -> CircularProgressIndicator(Modifier.size(if (thumbnailOnly) 20.dp else 28.dp))
         }

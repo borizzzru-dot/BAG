@@ -172,7 +172,7 @@ internal fun LocationMapPreview(
         if (image != null) {
             Image(
                 bitmap = image.asImageBitmap(),
-                contentDescription = "Карта с отметкой местоположения",
+                contentDescription = tr("Карта с отметкой местоположения"),
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxWidth().aspectRatio(LOCATION_MAP_WIDTH.toFloat() / LOCATION_MAP_HEIGHT).clip(RoundedCornerShape(13.dp)),
             )
@@ -180,26 +180,26 @@ internal fun LocationMapPreview(
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton({
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.openstreetmap.org/copyright"))) }
-            }) { Text("Лицензия карты", style = MaterialTheme.typography.labelSmall) }
+            }) { Text(tr("Лицензия карты"), style = MaterialTheme.typography.labelSmall) }
         } else {
             Box(Modifier.fillMaxWidth().height(106.dp).clip(RoundedCornerShape(13.dp))
                 .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
                 if (loading) CircularProgressIndicator(Modifier.size(28.dp))
                 else Icon(Icons.Outlined.LocationOn, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
             }
-            if (failed) Text("Карта недоступна. Точка сохранена.", style = MaterialTheme.typography.bodySmall)
+            if (failed) Text(tr("Карта недоступна. Точка сохранена."), style = MaterialTheme.typography.bodySmall)
             TextButton(
                 onClick = { consent = true },
                 enabled = !loading && enabled && locationViewport(point) != null,
-            ) { Text(if (failed) "Повторить загрузку карты" else "Загрузить карту") }
+            ) { Text(if (failed) tr("Повторить загрузку карты") else tr("Загрузить карту")) }
         }
     }
     if (consent) AlertDialog(
         onDismissRequest = { consent = false },
-        title = { Text("Загрузить карту?") },
-        text = { Text("OpenStreetMap получит ваш IP-адрес и номер участков карты (примерный район точки). Точные координаты и данные аккаунта не отправляются. Без загрузки точка остаётся доступна в BAG.") },
-        confirmButton = { TextButton({ consent = false; attempt++ }) { Text("Загрузить") } },
-        dismissButton = { TextButton({ consent = false }) { Text("Отмена") } },
+        title = { Text(tr("Загрузить карту?")) },
+        text = { Text(tr("OpenStreetMap получит ваш IP-адрес и номер участков карты (примерный район точки). Точные координаты и данные аккаунта не отправляются. Без загрузки точка остаётся доступна в BAG.")) },
+        confirmButton = { TextButton({ consent = false; attempt++ }) { Text(tr("Загрузить")) } },
+        dismissButton = { TextButton({ consent = false }) { Text(tr("Отмена")) } },
     )
 }
 
@@ -208,16 +208,16 @@ internal fun LocationMapPreview(
 internal fun OpenLocationMapButton(point: BagLocation, enabled: Boolean = true) {
     val ctx = LocalContext.current
     var consent by remember(point) { mutableStateOf(false) }
-    TextButton({ consent = true }, enabled = enabled) { Text("Открыть карту") }
+    TextButton({ consent = true }, enabled = enabled) { Text(tr("Открыть карту")) }
     if (consent) AlertDialog(
         onDismissRequest = { consent = false },
-        title = { Text("Открыть OpenStreetMap?") },
-        text = { Text("Внешняя карта получит точные координаты этой точки и IP-адрес.") },
+        title = { Text(tr("Открыть OpenStreetMap?")) },
+        text = { Text(tr("Внешняя карта получит точные координаты этой точки и IP-адрес.")) },
         confirmButton = { TextButton({
             consent = false
             runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(point.mapUrl()))) }
-        }) { Text("Открыть") } },
-        dismissButton = { TextButton({ consent = false }) { Text("Отмена") } },
+        }) { Text(tr("Открыть")) } },
+        dismissButton = { TextButton({ consent = false }) { Text(tr("Отмена")) } },
     )
 }
 

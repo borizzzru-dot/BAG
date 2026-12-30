@@ -200,7 +200,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private var audioRouteRetry: Job? = null
     private var modeListener: AudioManager.OnModeChangedListener? = null
     private val callAudioFocus = CallAudioFocus(audioManager, ::onFocusChanged) {
-        _lastEnded.value = "Звуковой канал временно занят другим приложением"
+        _lastEnded.value = tr("Звуковой канал временно занят другим приложением")
     }
 
     init {
@@ -270,17 +270,17 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     // ------------------------------------------------------------------ публичное API
     fun startCall(peerId: String, video: Boolean) {
         if (_session.value != null || groupBusy()) return
-        if (!repo.state.value.settings.webrtcCalls) { _lastEnded.value = "Звонки по WebRTC отключены в настройках"; return }
-        if (!microphoneAllowed()) { _lastEnded.value = "Нет доступа к микрофону"; return }
+        if (!repo.state.value.settings.webrtcCalls) { _lastEnded.value = tr("Звонки по WebRTC отключены в настройках"); return }
+        if (!microphoneAllowed()) { _lastEnded.value = tr("Нет доступа к микрофону"); return }
         resetSession()
         val epoch = generation
         val cam = video && repo.state.value.settings.vidStartCam && cameraAllowed()
         _session.value = CallSession(peerId, video, incoming = false, phase = Phase.RINGING, camOn = cam)
         cryptKey = if (repo.state.value.settings.callEnc) newCallKey() else null
-        if (CallService.start(app, cam).isFailure) return fail("Не удалось запустить службу звонка")
+        if (CallService.start(app, cam).isFailure) return fail(tr("Не удалось запустить службу звонка"))
         prepareAudio()
-        if (runCatching { createPeer(video) }.isFailure) return fail("Не удалось создать соединение")
-        val p = pc ?: return fail("Не удалось начать звонок")
+        if (runCatching { createPeer(video) }.isFailure) return fail(tr("Не удалось создать соединение"))
+        val p = pc ?: return fail(tr("Не удалось начать звонок"))
         negotiationJob = scope.launch {
             try {
                 withTimeout(15000) {
@@ -291,13 +291,13 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                         if (!isCurrent(epoch, p)) return@withLock
                         val offer = signal("call-offer", peerId).put("sdp", d.description).put("video", video)
                         cryptKey?.let { offer.put("xk2", encodeCallKey(it)) }
-                        if (!publishInitial(offer)) finish("Нет соединения с сервером", CallResult.FAILED)
+                        if (!publishInitial(offer)) finish(tr("Нет соединения с сервером"), CallResult.FAILED)
                     }
                 }
-            } catch (e: CancellationException) { if (isCurrent(epoch, p) && e is kotlinx.coroutines.TimeoutCancellationException) finish("Не удалось согласовать звонок", CallResult.FAILED) }
-            catch (e: Exception) { if (isCurrent(epoch, p)) finish("Ошибка звонка", CallResult.FAILED) }
+            } catch (e: CancellationException) { if (isCurrent(epoch, p) && e is kotlinx.coroutines.TimeoutCancellationException) finish(tr("Не удалось согласовать звонок"), CallResult.FAILED) }
+            catch (e: Exception) { if (isCurrent(epoch, p)) finish(tr("Ошибка звонка"), CallResult.FAILED) }
         }
-        timeoutJob = scope.launch { delay(45_000); if (isCurrent(epoch) && _session.value?.phase == Phase.RINGING) hangUp("Нет ответа", CallResult.MISSED) }
+        timeoutJob = scope.launch { delay(45_000); if (isCurrent(epoch) && _session.value?.phase == Phase.RINGING) hangUp(tr("Нет ответа"), CallResult.MISSED) }
     }
 
     /** Вызывается после выдачи разрешений на микрофон (и камеру для видео). */
@@ -305,7 +305,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val s = _session.value ?: return
         val offer = pendingOfferSdp ?: return
         if (!s.incoming || s.phase != Phase.RINGING) return
-        if (!microphoneAllowed()) { _lastEnded.value = "Нет доступа к микрофону"; return }
+        if (!microphoneAllowed()) { _lastEnded.value = tr("Нет доступа к микрофону"); return }
         val epoch = generation
         stopRingtone(); Notifier.cancelIncomingCall(app)
         timeoutJob?.cancel()
@@ -313,10 +313,10 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val cam = s.video && repo.state.value.settings.vidStartCam && cameraAllowed()
         _session.value = s.copy(phase = Phase.CONNECTING, camOn = cam)
         startConnectTimeout()
-        if (CallService.start(app, cam).isFailure) return fail("Не удалось запустить службу звонка")
+        if (CallService.start(app, cam).isFailure) return fail(tr("Не удалось запустить службу звонка"))
         prepareAudio()
-        if (runCatching { createPeer(s.video) }.isFailure) return fail("Не удалось создать соединение")
-        val p = pc ?: return fail("Не удалось принять звонок")
+        if (runCatching { createPeer(s.video) }.isFailure) return fail(tr("Не удалось создать соединение"))
+        val p = pc ?: return fail(tr("Не удалось принять звонок"))
         val withEnc = pendingXk?.let { startCrypt(it) } == true
         pendingXk = null
         negotiationJob = scope.launch {
@@ -332,11 +332,11 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                         if (!isCurrent(epoch, p)) return@withLock
                         val ans = signal("call-answer", s.peerId).put("sdp", d.description)
                         if (withEnc) ans.put("xa2", 1)
-                        if (!publishInitial(ans)) finish("Нет соединения с сервером", CallResult.FAILED)
+                        if (!publishInitial(ans)) finish(tr("Нет соединения с сервером"), CallResult.FAILED)
                     }
                 }
-            } catch (e: CancellationException) { if (isCurrent(epoch, p) && e is kotlinx.coroutines.TimeoutCancellationException) finish("Не удалось согласовать звонок", CallResult.FAILED) }
-            catch (e: Exception) { if (isCurrent(epoch, p)) finish("Ошибка соединения", CallResult.FAILED) }
+            } catch (e: CancellationException) { if (isCurrent(epoch, p) && e is kotlinx.coroutines.TimeoutCancellationException) finish(tr("Не удалось согласовать звонок"), CallResult.FAILED) }
+            catch (e: Exception) { if (isCurrent(epoch, p)) finish(tr("Ошибка соединения"), CallResult.FAILED) }
         }
     }
 
@@ -372,12 +372,12 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             CallService.start(app, false, share = s.sharing)
         } else if (cameraAllowed()) {
             if (CallService.start(app, true, share = s.sharing).isFailure) {
-                _lastEnded.value = "Не удалось включить камеру"
+                _lastEnded.value = tr("Не удалось включить камеру")
                 return
             }
             _session.value = s.copy(camOn = true)
             restartCamera()
-        } else _lastEnded.value = "Нет доступа к камере"
+        } else _lastEnded.value = tr("Нет доступа к камере")
     }
 
     /** Счётчик перезапусков камеры: по нему экран пересоздаёт окно своего видео. */
@@ -427,7 +427,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         stopCapture()
         videoTrack?.setEnabled(false)
         _session.value = _session.value?.copy(camOn = false)
-        _lastEnded.value = "Камера недоступна"
+        _lastEnded.value = tr("Камера недоступна")
         _session.value?.let { CallService.start(app, false, it.sharing) }
     }
 
@@ -500,10 +500,10 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         if (s.phase != Phase.ACTIVE || !cameraAllowed()) return
         if (videoTrack != null) { if (!s.camOn) toggleCamera(); return }
         if (screenOnlySender) stopScreenShare()
-        if (CallService.start(app, true).isFailure) { _lastEnded.value = "Не удалось включить камеру"; return }
+        if (CallService.start(app, true).isFailure) { _lastEnded.value = tr("Не удалось включить камеру"); return }
         _session.value = s.copy(video = true, camOn = true)
         if (runCatching { startCamera(f, p) }.isFailure || videoTrack == null) {
-            if (crypt != null) hangUp("Не удалось защитить видеодорожку", CallResult.FAILED) else cameraFailed(generation)
+            if (crypt != null) hangUp(tr("Не удалось защитить видеодорожку"), CallResult.FAILED) else cameraFailed(generation)
             return
         }
         updateProximity()
@@ -535,13 +535,13 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
 
     fun onForegroundServiceFailed() {
         val s = _session.value ?: return
-        if (!s.incoming || s.phase != Phase.RINGING) hangUp("Не удалось запустить службу звонка: проверьте разрешения", CallResult.FAILED)
+        if (!s.incoming || s.phase != Phase.RINGING) hangUp(tr("Не удалось запустить службу звонка: проверьте разрешения"), CallResult.FAILED)
     }
 
     fun onShareServiceFailed() {
         if (pendingShare == null) return
         pendingShare = null
-        _lastEnded.value = "Не удалось запустить службу показа экрана"
+        _lastEnded.value = tr("Не удалось запустить службу показа экрана")
         _session.value?.let { CallService.start(app, it.camOn) }
     }
 
@@ -555,7 +555,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         val cfg = repo.state.value.settings
         runCatching {
             val mpm = app.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            val proj = mpm.getMediaProjection(code, data) ?: error("нет MediaProjection")
+            val proj = mpm.getMediaProjection(code, data) ?: error(tr("нет MediaProjection"))
             // обязательно до создания виртуального дисплея (Android 14+)
             proj.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() { scope.launch { stopScreenShare() } }
@@ -579,7 +579,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             // звук устройства (Android 10+)
             var withAudio = false
             if (cfg.shareAudio && Build.VERSION.SDK_INT >= 29 && androidx.core.content.ContextCompat.checkSelfPermission(app, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                _lastEnded.value = "Нет доступа к записи звука: разрешите микрофон в настройках приложения, иначе звук устройства не передать"
+                _lastEnded.value = tr("Нет доступа к записи звука: разрешите микрофон в настройках приложения, иначе звук устройства не передать")
             } else if (cfg.shareAudio && Build.VERSION.SDK_INT >= 29) {
                 val m = ScreenAudioMixer()
                 if (m.start(proj)) {
@@ -591,11 +591,11 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                     scope.launch {
                         delay(7000)
                         if (mixer === m) {
-                            if (m.mixCalls == 0) _lastEnded.value = "Звук устройства не передаётся: аудиомодуль не запросил данные. Переподключите показ экрана"
-                            else if (m.peak < 50) _lastEnded.value = "Звук устройства пока не слышен: включите воспроизведение. Некоторые приложения запрещают захват своего звука"
+                            if (m.mixCalls == 0) _lastEnded.value = tr("Звук устройства не передаётся: аудиомодуль не запросил данные. Переподключите показ экрана")
+                            else if (m.peak < 50) _lastEnded.value = tr("Звук устройства пока не слышен: включите воспроизведение. Некоторые приложения запрещают захват своего звука")
                         }
                     }
-                } else _lastEnded.value = "Звук устройства захватить не удалось — показываем только экран"
+                } else _lastEnded.value = tr("Звук устройства захватить не удалось — показываем только экран")
             }
 
             val old = videoSender
@@ -614,8 +614,8 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         }.onFailure {
             val unprotected = crypt != null && screenOnlySender
             stopScreenShare()
-            if (unprotected) hangUp("Не удалось защитить демонстрацию экрана", CallResult.FAILED)
-            else _lastEnded.value = "Не удалось показать экран"
+            if (unprotected) hangUp(tr("Не удалось защитить демонстрацию экрана"), CallResult.FAILED)
+            else _lastEnded.value = tr("Не удалось показать экран")
         }
     }
 
@@ -643,12 +643,12 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                         if (!isCurrent(epoch, p)) return@withLock
                         val s = _session.value ?: return@withLock
                         if (!repo.sendCall(signal("call-sdp", s.peerId).put("sdpType", "offer").put("sdp", d.description))) {
-                            finish("Нет соединения с сервером", CallResult.FAILED)
+                            finish(tr("Нет соединения с сервером"), CallResult.FAILED)
                         }
                     }
                 }
-            } catch (e: CancellationException) { if (isCurrent(epoch, p) && e is kotlinx.coroutines.TimeoutCancellationException) finish("Ошибка согласования звонка", CallResult.FAILED) }
-            catch (e: Exception) { if (isCurrent(epoch, p)) finish("Ошибка согласования звонка", CallResult.FAILED) }
+            } catch (e: CancellationException) { if (isCurrent(epoch, p) && e is kotlinx.coroutines.TimeoutCancellationException) finish(tr("Ошибка согласования звонка"), CallResult.FAILED) }
+            catch (e: Exception) { if (isCurrent(epoch, p)) finish(tr("Ошибка согласования звонка"), CallResult.FAILED) }
         }
     }
 
@@ -799,7 +799,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 _session.value = s.copy(phase = Phase.CONNECTING)
                 startConnectTimeout()
                 if (m.optInt("xa2") == 1 && cryptKey?.let { startCrypt(it) } != true) {
-                    hangUp("Не удалось включить согласованное шифрование кадров", CallResult.FAILED)
+                    hangUp(tr("Не удалось включить согласованное шифрование кадров"), CallResult.FAILED)
                     return
                 }
                 cryptKey = null
@@ -810,7 +810,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                         if (!isCurrent(epoch, p)) return@withLock
                         remoteDescSet = true; drainIce()
                     } }
-                } catch (e: Exception) { if (isCurrent(epoch, p)) finish("Ошибка соединения", CallResult.FAILED) }
+                } catch (e: Exception) { if (isCurrent(epoch, p)) finish(tr("Ошибка соединения"), CallResult.FAILED) }
             }
             "call-sdp" -> {
                 val s = _session.value ?: return
@@ -848,7 +848,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                         }
                     } }
                     if (isCurrent(epoch, p) && negotiationPending) renegotiate()
-                } catch (e: Exception) { if (isCurrent(epoch, p)) _lastEnded.value = "Не удалось обновить параметры звонка" }
+                } catch (e: Exception) { if (isCurrent(epoch, p)) _lastEnded.value = tr("Не удалось обновить параметры звонка") }
             }
             "ice" -> {
                 val s = _session.value ?: return
@@ -864,21 +864,21 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 val s = _session.value ?: return
                 if (from != s.peerId || !matches(m)) return
                 val result = if (s.incoming && s.phase == Phase.RINGING) CallResult.MISSED else CallResult.DONE
-                finish(if (result == CallResult.MISSED) null else "Собеседник завершил звонок", result)
+                finish(if (result == CallResult.MISSED) null else tr("Собеседник завершил звонок"), result)
             }
             "call-reject" -> {
                 val s = _session.value ?: return
                 if (from != s.peerId || s.phase != Phase.RINGING || !matches(m)) return
                 val reason = m.optString("reason")
                 finish(
-                    when (reason) { "busy" -> "Абонент занят"; "disabled" -> "У абонента отключены звонки"; else -> "Звонок отклонён" },
+                    when (reason) { "busy" -> tr("Абонент занят"); "disabled" -> tr("У абонента отключены звонки"); else -> tr("Звонок отклонён") },
                     CallResult.DECLINED,
                 )
             }
             "undelivered" -> {
                 val s = _session.value ?: return
                 if (m.optString("to") == s.peerId && !s.incoming && s.phase == Phase.RINGING && matches(m)) {
-                    finish("Абонент не в сети", CallResult.MISSED)
+                    finish(tr("Абонент не в сети"), CallResult.MISSED)
                 }
             }
         }
@@ -1015,7 +1015,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                 delay(1000)
                 if (!isCurrent(epoch) || crypt !== c) break
                 if (c.failingFor(6000)) {
-                    hangUp("Не удалось расшифровать кадры; звонок завершён без отключения защиты", CallResult.FAILED)
+                    hangUp(tr("Не удалось расшифровать кадры; звонок завершён без отключения защиты"), CallResult.FAILED)
                     break
                 }
                 if (c.decrypted) _session.value = _session.value?.copy(enc = "on")
@@ -1093,7 +1093,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                         disconnectJob?.cancel()
                         disconnectJob = launch {
                             delay(3000); if (isCurrent(epoch)) restartIce()
-                            delay(17_000); if (isCurrent(epoch)) hangUp("Соединение потеряно", CallResult.FAILED)
+                            delay(17_000); if (isCurrent(epoch)) hangUp(tr("Соединение потеряно"), CallResult.FAILED)
                         }
                     }
                     PeerConnection.IceConnectionState.FAILED -> {
@@ -1101,9 +1101,9 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
                         if (s.startedAt != null) {
                             restartIce()
                             disconnectJob?.cancel()
-                            disconnectJob = launch { delay(20_000); if (isCurrent(epoch)) hangUp("Соединение потеряно", CallResult.FAILED) }
+                            disconnectJob = launch { delay(20_000); if (isCurrent(epoch)) hangUp(tr("Соединение потеряно"), CallResult.FAILED) }
                         } else {
-                            finish("Не удалось установить соединение: сеть блокирует прямой канал. Проверьте TURN-сервер", CallResult.FAILED)
+                            finish(tr("Не удалось установить соединение: сеть блокирует прямой канал. Проверьте TURN-сервер"), CallResult.FAILED)
                         }
                     }
                     else -> {}
@@ -1116,7 +1116,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             // Attach synchronously before frames are decoded, retaining generation protection.
             val receiver = t.receiver
             if (crypt?.attachReceiver(receiver) == false) scope.launch {
-                if (isCurrent(epoch)) hangUp("Не удалось включить шифрование кадров", CallResult.FAILED)
+                if (isCurrent(epoch)) hangUp(tr("Не удалось включить шифрование кадров"), CallResult.FAILED)
             }
             val tr = receiver.track()
             if (tr is AudioTrack) scope.launch { if (isCurrent(epoch)) configureRemoteAudio(tr) }
@@ -1144,7 +1144,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         connectJob = scope.launch {
             delay(30_000)
             val s = _session.value
-            if (isCurrent(epoch) && s != null && s.startedAt == null) finish("Не удалось установить соединение. Проверьте интернет у обоих телефонов", CallResult.FAILED)
+            if (isCurrent(epoch) && s != null && s.startedAt == null) finish(tr("Не удалось установить соединение. Проверьте интернет у обоих телефонов"), CallResult.FAILED)
         }
     }
 

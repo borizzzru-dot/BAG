@@ -131,19 +131,19 @@ internal fun MessageSelectionBar(
     val single = messages.singleOrNull()
     GlassTopAppBar(
         compact = true,
-        navigationIcon = { IconButton(onClose) { Icon(Icons.Default.Close, "Снять выделение") } },
+        navigationIcon = { IconButton(onClose) { Icon(Icons.Default.Close, tr("Снять выделение")) } },
         title = {
-            Text(messages.size.toString(), Modifier.semantics { contentDescription = "Выбрано: ${messages.size}" },
+            Text(messages.size.toString(), Modifier.semantics { contentDescription = tr("Выбрано: ⟦1⟧", messages.size) },
                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         actions = {
-            IconButton(onCopy, enabled = messages.isNotEmpty()) { Icon(Icons.Default.ContentCopy, "Копировать выбранные") }
+            IconButton(onCopy, enabled = messages.isNotEmpty()) { Icon(Icons.Default.ContentCopy, tr("Копировать выбранные")) }
             IconButton(onForward, enabled = messages.isNotEmpty() && messages.none { it.status == MsgStatus.FAILED }) {
-                Icon(Icons.Default.Forward, "Переслать выбранные")
+                Icon(Icons.Default.Forward, tr("Переслать выбранные"))
             }
-            IconButton(onDelete, enabled = messages.isNotEmpty()) { Icon(Icons.Default.Delete, "Удалить выбранные") }
+            IconButton(onDelete, enabled = messages.isNotEmpty()) { Icon(Icons.Default.Delete, tr("Удалить выбранные")) }
             if (single != null) Box {
-                IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Действия с сообщением") }
+                IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, tr("Действия с сообщением")) }
                 DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     if (single.status != MsgStatus.FAILED && !departed) {
                         Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -151,16 +151,16 @@ internal fun MessageSelectionBar(
                                 TextButton({ menu = false; onReact(single, emoji) }, Modifier.size(42.dp), contentPadding = PaddingValues(0.dp)) { Text(emoji) }
                             }
                         }
-                        DropdownMenuItem({ Text("Ответить") }, { menu = false; onReply(single) })
+                        DropdownMenuItem({ Text(tr("Ответить")) }, { menu = false; onReply(single) })
                         if (single.status != MsgStatus.SENDING && single.status != MsgStatus.FAILED)
-                            DropdownMenuItem({ Text(if (pinnedId == single.id) "Открепить" else "Закрепить") }, { menu = false; onPin(single) })
+                            DropdownMenuItem({ Text(if (pinnedId == single.id) tr("Открепить") else tr("Закрепить")) }, { menu = false; onPin(single) })
                         if (canEditSelectedMessage(single))
-                            DropdownMenuItem({ Text("Изменить") }, { menu = false; onEdit(single) })
+                            DropdownMenuItem({ Text(tr("Изменить")) }, { menu = false; onEdit(single) })
                     } else if (single.status == MsgStatus.FAILED && !departed) {
-                        DropdownMenuItem({ Text("Повторить отправку") }, { menu = false; onRetry(single) })
+                        DropdownMenuItem({ Text(tr("Повторить отправку")) }, { menu = false; onRetry(single) })
                     }
                     if (single.status != MsgStatus.FAILED)
-                        DropdownMenuItem({ Text("Напомнить") }, { menu = false; onRemind(single) })
+                        DropdownMenuItem({ Text(tr("Напомнить")) }, { menu = false; onRemind(single) })
                 }
             }
         },
@@ -179,30 +179,30 @@ internal fun DeleteSelectedDialog(
     var everyone by remember(preferEveryone, canEveryone) { mutableStateOf(preferEveryone && canEveryone) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Удалить сообщения?") },
+        title = { Text(tr("Удалить сообщения?")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Выбрано: ${messages.size}. Это действие нельзя отменить.")
+                Text(tr("Выбрано: ⟦1⟧. Это действие нельзя отменить.", messages.size))
                 Row(Modifier.fillMaxWidth().selectable(!everyone, role = Role.RadioButton) { everyone = false }, verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(!everyone, onClick = null)
-                    Text("Только у меня", Modifier.weight(1f))
+                    Text(tr("Только у меня"), Modifier.weight(1f))
                 }
                 if (canEveryone) Row(Modifier.fillMaxWidth().selectable(everyone, role = Role.RadioButton) { everyone = true }, verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(everyone, onClick = null)
-                    Text("У всех участников", Modifier.weight(1f))
+                    Text(tr("У всех участников"), Modifier.weight(1f))
                 }
-                Text(if (everyone && canEveryone) "Будет отправлен запрос на удаление у собеседника."
-                    else "Копии сообщений на других устройствах не удаляются.",
+                Text(if (everyone && canEveryone) tr("Будет отправлен запрос на удаление у собеседника.")
+                    else tr("Копии сообщений на других устройствах не удаляются."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                if (!canEveryone) Text("Удаление у всех доступно только для своих уже отправленных сообщений.",
+                if (!canEveryone) Text(tr("Удаление у всех доступно только для своих уже отправленных сообщений."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
             TextButton(onClick = { onDelete(everyone && canEveryone) }, enabled = messages.isNotEmpty()) {
-                Text("Удалить", color = MaterialTheme.colorScheme.error)
+                Text(tr("Удалить"), color = MaterialTheme.colorScheme.error)
             }
         },
-        dismissButton = { TextButton(onDismiss) { Text("Отмена") } },
+        dismissButton = { TextButton(onDismiss) { Text(tr("Отмена")) } },
     )
 }

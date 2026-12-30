@@ -80,10 +80,10 @@ fun GlassVisualTextureSection() {
             SettingsTile(Modifier.padding(12.dp, 8.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Liquid Glass", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text("Полупрозрачные панели с мягким светом и преломлением. Включите тему, чтобы увидеть эффекты во всём BAG.",
+                    Text(tr("Полупрозрачные панели с мягким светом и преломлением. Включите тему, чтобы увидеть эффекты во всём BAG."),
                         style = MaterialTheme.typography.bodyMedium)
                     Button(onClick = { repo.updateSettings { it.copy(palette = "glass") } }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Применить Liquid Glass")
+                        Text(tr("Применить Liquid Glass"))
                     }
                 }
             }
@@ -94,17 +94,17 @@ fun GlassVisualTextureSection() {
 
 @Composable
 internal fun GlassVisualTextureOptions(cfg: Settings, onChange: ((Settings) -> Settings) -> Unit) {
-    SwitchRow("Высококачественные текстуры",
-        "Размытие, световые кромки и преломление на поддерживаемых устройствах. При необходимости BAG использует облегчённый эффект.",
+    SwitchRow(tr("Высококачественные текстуры"),
+        tr("Размытие, световые кромки и преломление на поддерживаемых устройствах. При необходимости BAG использует облегчённый эффект."),
         cfg.glassQuality != "soft") { enabled ->
         onChange { it.copy(glassQuality = if (enabled) "realistic" else "soft") }
     }
     var draft by remember(cfg.glassCustomization) { mutableStateOf(cfg.glassCustomization.normalized()) }
     TexturePreview(cfg.copy(glassCustomization = draft))
     val modes = listOf(
-        Triple("realistic", "Реалистичный", "Более заметное преломление и световые блики."),
-        Triple("natural", "Естественный", "Умеренная глубина и более спокойные отражения."),
-        Triple("soft", "Мягкий", "Лёгкое матовое стекло, меньше эффектов."),
+        Triple("realistic", tr("Реалистичный"), tr("Более заметное преломление и световые блики.")),
+        Triple("natural", tr("Естественный"), tr("Умеренная глубина и более спокойные отражения.")),
+        Triple("soft", tr("Мягкий"), tr("Лёгкое матовое стекло, меньше эффектов.")),
     )
     SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
         Column {
@@ -128,14 +128,14 @@ internal fun GlassVisualTextureOptions(cfg: Settings, onChange: ((Settings) -> S
     FineGlassControls(draft, onDraft = { draft = it }, onCommit = { next ->
         onChange { it.copy(glassCustomization = next.normalized()) }
     })
-    SwitchRow("Светится при касании", "Краткий световой эффект на интерактивных стеклянных элементах.",
+    SwitchRow(tr("Светится при касании"), tr("Краткий световой эффект на интерактивных стеклянных элементах."),
         cfg.glassTouchGlow) { value -> onChange { it.copy(glassTouchGlow = value) } }
     TextButton(onClick = {
         draft = GlassCustomization()
         onChange { it.copy(glassQuality = "realistic", glassTouchGlow = true, glassCustomization = GlassCustomization()) }
-    }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { Text("Сбросить настройки стекла") }
-    Text(if (Build.VERSION.SDK_INT >= 33) "На Android 13 и новее поддерживается полноценная линза при наличии ресурсов устройства."
-        else "На этой версии Android применяется безопасное матовое стекло без полноценной линзы.",
+    }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { Text(tr("Сбросить настройки стекла")) }
+    Text(if (Build.VERSION.SDK_INT >= 33) tr("На Android 13 и новее поддерживается полноценная линза при наличии ресурсов устройства.")
+        else tr("На этой версии Android применяется безопасное матовое стекло без полноценной линзы."),
         Modifier.padding(horizontal = 18.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
@@ -149,20 +149,20 @@ private fun FineGlassControls(
 ) {
     fun commit(next: GlassCustomization) { onDraft(next); onCommit(next) }
     val colors = listOf(
-        "theme" to "Из темы",
-        "#58A6FF" to "Лёд",
-        "#30BDA7" to "Мята",
-        "#9B74DC" to "Аметист",
-        "#E39052" to "Янтарь",
-        "#DF7BA8" to "Розовое",
-        "#7E899A" to "Дымчатое",
+        "theme" to tr("Из темы"),
+        "#58A6FF" to tr("Лёд"),
+        "#30BDA7" to tr("Мята"),
+        "#9B74DC" to tr("Аметист"),
+        "#E39052" to tr("Янтарь"),
+        "#DF7BA8" to tr("Розовое"),
+        "#7E899A" to tr("Дымчатое"),
     )
     var hex by remember(cfg.color) { mutableStateOf(if (cfg.color == "theme") "" else cfg.color) }
     val validated = normalizeGlassColor(hex)?.takeUnless { it == "theme" }
     SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Цвет стекла", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text("Оттенок оптического фона, панелей и акцентных элементов. Контраст текста адаптируется автоматически.",
+            Text(tr("Цвет стекла"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(tr("Оттенок оптического фона, панелей и акцентных элементов. Контраст текста адаптируется автоматически."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 colors.forEach { (key, label) ->
@@ -182,39 +182,39 @@ private fun FineGlassControls(
                 OutlinedTextField(
                     value = hex, onValueChange = { hex = it.take(7) },
                     modifier = Modifier.weight(1f),
-                    singleLine = true, label = { Text("HEX-цвет") },
+                    singleLine = true, label = { Text(tr("HEX-цвет")) },
                     placeholder = { Text("#58A6FF") },
                     isError = hex.isNotBlank() && validated == null,
                 )
                 TextButton(onClick = { validated?.let { commit(cfg.copy(color = it)) } }, enabled = validated != null) {
-                    Text("Применить")
+                    Text(tr("Применить"))
                 }
             }
         }
     }
     SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Text("Геометрия панелей", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            GlassSlider("Размер окошек", "Высота существующих стеклянных панелей, без изменения размера шрифта.",
+            Text(tr("Геометрия панелей"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            GlassSlider(tr("Размер окошек"), tr("Высота существующих стеклянных панелей, без изменения размера шрифта."),
                 cfg.scale, 85..120, 5, { onDraft(cfg.copy(scale = it)) }) { onCommit(cfg.copy(scale = it)) }
-            GlassSlider("Округлость", "Форма стеклянных окон; круглые аватары и кнопки остаются круглыми.",
+            GlassSlider(tr("Округлость"), tr("Форма стеклянных окон; круглые аватары и кнопки остаются круглыми."),
                 cfg.corners, 60..150, 10, { onDraft(cfg.copy(corners = it)) }) { onCommit(cfg.copy(corners = it)) }
         }
     }
     SettingsTile(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Text("Оптический материал", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            GlassSlider("Прозрачность", "Более прозрачные или плотные поверхности. Читаемость сообщений сохраняется.",
+            Text(tr("Оптический материал"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            GlassSlider(tr("Прозрачность"), tr("Более прозрачные или плотные поверхности. Читаемость сообщений сохраняется."),
                 cfg.transparency, 0..100, 10, { onDraft(cfg.copy(transparency = it)) }, enabled = !cfg.readable) { onCommit(cfg.copy(transparency = it)) }
-            GlassSlider("Размытие", "Мягкость оптического фона в поддерживаемых режимах.",
+            GlassSlider(tr("Размытие"), tr("Мягкость оптического фона в поддерживаемых режимах."),
                 cfg.blur, 0..100, 10, { onDraft(cfg.copy(blur = it)) }, enabled = !cfg.readable) { onCommit(cfg.copy(blur = it)) }
-            GlassSlider("Преломление", "Глубина линзы по краям панели на совместимых устройствах.",
+            GlassSlider(tr("Преломление"), tr("Глубина линзы по краям панели на совместимых устройствах."),
                 cfg.depth, 0..100, 10, { onDraft(cfg.copy(depth = it)) }, enabled = !cfg.readable) { onCommit(cfg.copy(depth = it)) }
-            GlassSlider("Световые блики", "Интенсивность световой кромки и отражений.",
+            GlassSlider(tr("Световые блики"), tr("Интенсивность световой кромки и отражений."),
                 cfg.highlight, 0..100, 10, { onDraft(cfg.copy(highlight = it)) }, enabled = !cfg.readable) { onCommit(cfg.copy(highlight = it)) }
         }
     }
-    SwitchRow("Повышенная читаемость", "Более плотное матовое стекло без преломления. Системная настройка высокого контраста также учитывается.",
+    SwitchRow(tr("Повышенная читаемость"), tr("Более плотное матовое стекло без преломления. Системная настройка высокого контраста также учитывается."),
         cfg.readable) { commit(cfg.copy(readable = it)) }
 }
 
@@ -260,8 +260,8 @@ private fun TexturePreview(cfg: Settings) {
     val radius = RoundedCornerShape(24.dp)
     val fg = Color(if (dark) GlassDarkText else GlassLightText)
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = !dark, onClick = { dark = false }, label = { Text("Светлый пример") })
-        FilterChip(selected = dark, onClick = { dark = true }, label = { Text("Тёмный пример") })
+        FilterChip(selected = !dark, onClick = { dark = false }, label = { Text(tr("Светлый пример")) })
+        FilterChip(selected = dark, onClick = { dark = true }, label = { Text(tr("Тёмный пример")) })
     }
     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).clip(radius)) {
         Box(Modifier.matchParentSize()
@@ -273,7 +273,7 @@ private fun TexturePreview(cfg: Settings) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f).heightIn(min = glassWindowHeight(60.dp))
-                        .semantics { contentDescription = "Демонстрация стекла: капсула" }
+                        .semantics { contentDescription = tr("Демонстрация стекла: капсула") }
                         .glassPanel(RoundedCornerShape(40.dp)),
                         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.FavoriteBorder, null, Modifier.size(25.dp), tint = fg)
@@ -281,20 +281,20 @@ private fun TexturePreview(cfg: Settings) {
                         Icon(Icons.Outlined.Search, null, Modifier.size(25.dp), tint = fg)
                     }
                     Box(Modifier.size(glassWindowHeight(60.dp))
-                        .semantics { contentDescription = "Демонстрация стекла: круг" }
+                        .semantics { contentDescription = tr("Демонстрация стекла: круг") }
                         .glassPanel(CircleShape), contentAlignment = Alignment.Center) {
                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(27.dp), tint = accent)
                     }
                 }
                 Column(Modifier.fillMaxWidth().glassPanel(RoundedCornerShape(26.dp), liveBackdrop = false)
                     .padding(12.dp)) {
-                    Text("Сообщения BAG", style = MaterialTheme.typography.titleSmall, color = fg, fontWeight = FontWeight.Medium)
-                    Text("Цвет, форма и глубина стекла", style = MaterialTheme.typography.bodySmall, color = fg)
+                    Text(tr("Сообщения BAG"), style = MaterialTheme.typography.titleSmall, color = fg, fontWeight = FontWeight.Medium)
+                    Text(tr("Цвет, форма и глубина стекла"), style = MaterialTheme.typography.bodySmall, color = fg)
                 }
                 Text(when (profile.mode) {
-                    GlassRenderMode.REFRACTION -> "Liquid Glass · преломление"
-                    GlassRenderMode.BLUR -> "Liquid Glass · размытие"
-                    GlassRenderMode.FROSTED -> "Liquid Glass · мягкий режим"
+                    GlassRenderMode.REFRACTION -> tr("Liquid Glass · преломление")
+                    GlassRenderMode.BLUR -> tr("Liquid Glass · размытие")
+                    GlassRenderMode.FROSTED -> tr("Liquid Glass · мягкий режим")
                 }, color = fg, style = MaterialTheme.typography.labelSmall)
             }
         }

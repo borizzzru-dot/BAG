@@ -34,14 +34,14 @@ internal fun loadArtworkPhoto(ctx: Context, uri: Uri): Bitmap? = runCatching {
     require(uri.scheme == "content")
     val resolver = ctx.contentResolver
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    val input = resolver.openInputStream(uri) ?: error("Фото недоступно")
+    val input = resolver.openInputStream(uri) ?: error(tr("Фото недоступно"))
     input.use { BitmapFactory.decodeStream(it, null, bounds) }
-    val sample = BoundedImages.sampleSize(bounds.outWidth, bounds.outHeight, 768) ?: error("Размер фото не поддерживается")
+    val sample = BoundedImages.sampleSize(bounds.outWidth, bounds.outHeight, 768) ?: error(tr("Размер фото не поддерживается"))
     val image = resolver.openInputStream(uri)?.use {
         BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply {
             inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888
         })
-    } ?: error("Формат фото не поддерживается")
+    } ?: error(tr("Формат фото не поддерживается"))
     val orientation = runCatching {
         resolver.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) } ?: 1
     }.getOrDefault(1)
@@ -117,7 +117,7 @@ internal fun drawStaticArt(canvas: Canvas, side: Float, photo: Bitmap?, spec: St
 }
 
 private fun squarePhoto(photo: Bitmap, side: Int): Bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888).also { result ->
-    val source = if (photo.config == Bitmap.Config.HARDWARE) (photo.copy(Bitmap.Config.ARGB_8888, false) ?: error("Не удалось прочитать кадр")) else photo
+    val source = if (photo.config == Bitmap.Config.HARDWARE) (photo.copy(Bitmap.Config.ARGB_8888, false) ?: error(tr("Не удалось прочитать кадр"))) else photo
     try { drawStaticArt(Canvas(result), side.toFloat(), source, StaticArtSpec()) }
     finally { if (source !== photo) source.recycle() }
 }
@@ -140,7 +140,7 @@ internal fun loadArtworkFrames(ctx: Context, uris: List<Uri>): List<Bitmap> {
     val frames = mutableListOf<Bitmap>()
     try {
         for (uri in chosen) {
-            val photo = loadArtworkPhoto(ctx, uri) ?: error("Не удалось прочитать одно из фото")
+            val photo = loadArtworkPhoto(ctx, uri) ?: error(tr("Не удалось прочитать одно из фото"))
             try { frames += squarePhoto(photo, LocalGifEncoder.SIDE) } finally { photo.recycle() }
         }
         return frames

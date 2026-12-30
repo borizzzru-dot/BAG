@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.status
 
+import app.bag.messenger.i18n.tr
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -110,25 +112,25 @@ fun StatusesScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
     var composing by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<Pair<List<List<Story>>, Int>?>(null) }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Статусы", fontWeight = FontWeight.SemiBold) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) }) { pad ->
+    Scaffold(topBar = { TopAppBar(title = { Text(tr("Статусы"), fontWeight = FontWeight.SemiBold) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Назад")) } }) }) { pad ->
         LazyColumn(Modifier.padding(pad).fillMaxSize()) {
             item {
                 Row(Modifier.fillMaxWidth().clickable { if (mine.isEmpty()) composing = true else viewing = listOf(mine) to 0 }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box {
                         Avatar(me.name, me.id, 56.dp)
                         Box(Modifier.align(Alignment.BottomEnd).size(22.dp).background(MaterialTheme.colorScheme.primary, CircleShape).clickable { composing = true }, contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Add, "Добавить статус", Modifier.size(16.dp), tint = Color.White)
+                            Icon(Icons.Default.Add, tr("Добавить статус"), Modifier.size(16.dp), tint = Color.White)
                         }
                     }
                     Spacer(Modifier.width(16.dp))
                     Column {
-                        Text("Мой статус", fontWeight = FontWeight.SemiBold)
-                        Text(if (mine.isEmpty()) "Добавить историю" else "${mine.size} · ${listTime(mine.last().time)}" + (if (state.pendingOps.any { it.type == "status" && mine.any { story -> story.sid == it.targetId } }) " · Отправка…" else "") + (if (myViews > 0) " · 👁 $myViews" else "") + (if (myComments > 0) " · 💬 $myComments" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        Text(tr("Мой статус"), fontWeight = FontWeight.SemiBold)
+                        Text(if (mine.isEmpty()) tr("Добавить историю") else "${mine.size} · ${listTime(mine.last().time)}" + (if (state.pendingOps.any { it.type == "status" && mine.any { story -> story.sid == it.targetId } }) tr(" · Отправка…") else "") + (if (myViews > 0) " · 👁 $myViews" else "") + (if (myComments > 0) " · 💬 $myComments" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 HorizontalDivider()
             }
-            if (byAuthor.isEmpty()) item { EmptyState("Статусов пока нет", "Здесь появятся статусы ваших контактов", Modifier.padding(top = 24.dp), action = "Добавить статус", onAction = { composing = true }) }
+            if (byAuthor.isEmpty()) item { EmptyState(tr("Статусов пока нет"), tr("Здесь появятся статусы ваших контактов"), Modifier.padding(top = 24.dp), action = tr("Добавить статус"), onAction = { composing = true }) }
             items(byAuthor, key = { it.first }) { (author, list) ->
                 val seen = list.all { it.sid in state.storySeen }
                 val comments = state.storyComments.count { c -> list.any { it.sid == c.sid } }
@@ -137,21 +139,21 @@ fun StatusesScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
                     Spacer(Modifier.width(16.dp))
                     Column {
                         Text(repo.nameOf(author), fontWeight = if (seen) FontWeight.Normal else FontWeight.SemiBold)
-                        Text("${list.size} · " + listTime(list.last().time) + (if (list.any { it.repostFrom != null }) " · репост" else "") + (if (comments > 0) " · 💬 $comments" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        Text("${list.size} · " + listTime(list.last().time) + (if (list.any { it.repostFrom != null }) tr(" · репост") else "") + (if (comments > 0) " · 💬 $comments" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
             if (hiddenGroups.isNotEmpty()) {
-                item { Text("Скрытые статусы", Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) }
+                item { Text(tr("Скрытые статусы"), Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) }
                 items(hiddenGroups, key = { "h" + it.first }) { (author, list) ->
                     Row(Modifier.fillMaxWidth().padding(16.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(repo.nameOf(author), author, 44.dp)
                         Spacer(Modifier.width(16.dp))
                         Column(Modifier.weight(1f)) {
                             Text(repo.nameOf(author), fontWeight = FontWeight.SemiBold)
-                            Text("Новых: ${list.size}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Text(tr("Новых: ⟦1⟧", list.size), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
-                        TextButton({ repo.hideStoryAuthor(author, false) }) { Text("Показать") }
+                        TextButton({ repo.hideStoryAuthor(author, false) }) { Text(tr("Показать")) }
                     }
                 }
             }
@@ -202,7 +204,7 @@ fun StoriesBar(onOpenChat: (String) -> Unit) {
                 Box {
                     Box(Modifier.then(if (mine.isNotEmpty()) Modifier.border(2.5.dp, Brush.sweepGradient(listOf(BagCyan, BagViolet, BagMagenta, BagOrange, BagCyan)), CircleShape).padding(3.dp) else Modifier.padding(3.dp))) { Avatar(me.name, me.id, 54.dp) }
                     Box(Modifier.align(Alignment.BottomEnd).size(22.dp).background(MaterialTheme.colorScheme.primary, CircleShape).clickable { composing = true }, contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Add, "Добавить статус", Modifier.size(15.dp), tint = Color.White)
+                        Icon(Icons.Default.Add, tr("Добавить статус"), Modifier.size(15.dp), tint = Color.White)
                     }
                 }
                 Text(me.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)

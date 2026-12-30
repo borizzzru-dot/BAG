@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 package app.bag.messenger.ui.chat
 
+import app.bag.messenger.i18n.tr
+
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
@@ -88,7 +90,7 @@ private fun queryGallery(ctx: Context, access: GalleryAccess, limit: Int): List<
                 var count = 0
                 while (count < limit && cursor.moveToNext()) {
                     val id = cursor.getLong(0)
-                    val name = cursor.getString(1).orEmpty().ifBlank { if (video) "Видео" else "Фото" }
+                    val name = cursor.getString(1).orEmpty().ifBlank { if (video) tr("Видео") else tr("Фото") }
                     result += DeviceMedia(ContentUris.withAppendedId(collection, id), name, video, cursor.getLong(2))
                     count++
                 }
@@ -135,7 +137,7 @@ private fun DeviceMediaTile(media: DeviceMedia, order: Int, click: () -> Unit) {
             ?: Icon(if (media.video) Icons.Outlined.Videocam else Icons.Outlined.Image, null, Modifier.size(32.dp))
         if (media.video) {
             Surface(Modifier.align(Alignment.BottomStart).padding(5.dp), shape = RoundedCornerShape(10.dp), color = Color.Black.copy(alpha = .60f)) {
-                Icon(Icons.Outlined.Videocam, "Видео", Modifier.padding(4.dp).size(20.dp), tint = Color.White)
+                Icon(Icons.Outlined.Videocam, tr("Видео"), Modifier.padding(4.dp).size(20.dp), tint = Color.White)
             }
         }
         Surface(Modifier.align(Alignment.TopEnd).padding(6.dp).size(28.dp), shape = CircleShape,
@@ -153,14 +155,14 @@ private fun CapturePhotoTile(onCamera: () -> Unit) {
     Column(
         Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .semantics { contentDescription = "Сделать фото" }
+            .semantics { contentDescription = tr("Сделать фото") }
             .clickable(onClick = onCamera).padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(Icons.Outlined.PhotoCamera, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(5.dp))
-        Text("Сделать фото", style = MaterialTheme.typography.labelMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Text(tr("Сделать фото"), style = MaterialTheme.typography.labelMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
 
@@ -219,17 +221,17 @@ internal fun DeviceGallery(
                 OutlinedButton(onCamera, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Icon(Icons.Outlined.PhotoCamera, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Сделать фото")
+                    Text(tr("Сделать фото"))
                 }
                 Spacer(Modifier.height(8.dp))
-                Text("Разрешите BAG показывать фото и видео", style = MaterialTheme.typography.bodyLarge)
-                Button({ permissions.launch(galleryPermissions()) }, modifier = Modifier.padding(top = 10.dp)) { Text("Разрешить доступ") }
-                TextButton(openSystemPicker) { Text("Выбрать через системную галерею") }
+                Text(tr("Разрешите BAG показывать фото и видео"), style = MaterialTheme.typography.bodyLarge)
+                Button({ permissions.launch(galleryPermissions()) }, modifier = Modifier.padding(top = 10.dp)) { Text(tr("Разрешить доступ")) }
+                TextButton(openSystemPicker) { Text(tr("Выбрать через системную галерею")) }
             }
         } else {
             if (access != GalleryAccess.ALL) {
                 TextButton({ permissions.launch(galleryPermissions()) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                    Text(if (access == GalleryAccess.SELECTED) "Изменить выбранные фото и видео" else "Разрешить остальные медиа")
+                    Text(if (access == GalleryAccess.SELECTED) tr("Изменить выбранные фото и видео") else tr("Разрешить остальные медиа"))
                 }
             }
             val list = media
@@ -249,7 +251,7 @@ internal fun DeviceGallery(
                 shape = RoundedCornerShape(26.dp)) {
                 Icon(Icons.Default.Check, null)
                 Spacer(Modifier.width(8.dp))
-                Text("Отправить · ${chosen.size}")
+                Text(tr("Отправить · ⟦1⟧", chosen.size))
             }
         }
     }

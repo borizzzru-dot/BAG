@@ -17,7 +17,7 @@ class KeyVault(ctx: Context) {
     private fun wrapKey(alias: String, create: Boolean): SecretKey = synchronized(keyLock) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(alias, null) as? SecretKey) ?: run {
-            check(create) { "Ключ хранилища недоступен" }
+            check(create) { tr("Ключ хранилища недоступен") }
             KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
                 init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)

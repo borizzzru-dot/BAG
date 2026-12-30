@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.more
 
+import app.bag.messenger.i18n.tr
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -76,13 +78,13 @@ fun ProfileScreen(
     val state by repo.state.collectAsStateWithLifecycle()
     val me = state.profile ?: return
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) actions.toast(if (repo.setMyAvatar(uri)) "Фото обновлено" else "Не удалось загрузить фото")
+        if (uri != null) actions.toast(if (repo.setMyAvatar(uri)) tr("Фото обновлено") else tr("Не удалось загрузить фото"))
     }
     val changePhoto = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
     Scaffold(
         containerColor = if (LocalGlass.current != null) Color.Transparent else MaterialTheme.colorScheme.background,
-        topBar = { GlassTopAppBar(compact = true, title = { Text("Профиль", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }) },
+        topBar = { GlassTopAppBar(compact = true, title = { Text(tr("Профиль"), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }) },
         // The account shortcut belongs to Profile, remains visible at the bottom,
         // and the scrollable profile body takes the remaining space.
         bottomBar = {
@@ -97,7 +99,7 @@ fun ProfileScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(Icons.Default.Person, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("Аккаунт", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(tr("Аккаунт"), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -122,7 +124,7 @@ fun ProfileScreen(
                             Modifier.size(48.dp).bagTile(selected = true, shape = RoundedCornerShape(18.dp), optical = false)
                                 .clickable(role = Role.Button) { changePhoto() },
                             contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Default.PhotoCamera, "Изменить фото", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary) }
+                        ) { Icon(Icons.Default.PhotoCamera, tr("Изменить фото"), Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary) }
                     }
                     Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                     Box(Modifier.bagTile(shape = RoundedCornerShape(20.dp), optical = false, touch = false).padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -132,33 +134,33 @@ fun ProfileScreen(
                     if (me.bio.isNotBlank()) Text(me.bio, Modifier.padding(horizontal = 6.dp),
                         textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
                     if (stacked) {
-                        ProfileButton(Icons.Default.PhotoCamera, "Выбрать фото", changePhoto)
-                        ProfileButton(Icons.Default.Edit, "Редактировать профиль", onEdit, selected = true)
+                        ProfileButton(Icons.Default.PhotoCamera, tr("Выбрать фото"), changePhoto)
+                        ProfileButton(Icons.Default.Edit, tr("Редактировать профиль"), onEdit, selected = true)
                     } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ProfileButton(Icons.Default.PhotoCamera, "Выбрать фото", changePhoto, Modifier.weight(1f))
-                        ProfileButton(Icons.Default.Edit, "Изменить", onEdit, Modifier.weight(1f), selected = true)
+                        ProfileButton(Icons.Default.PhotoCamera, tr("Выбрать фото"), changePhoto, Modifier.weight(1f))
+                        ProfileButton(Icons.Default.Edit, tr("Изменить"), onEdit, Modifier.weight(1f), selected = true)
                     }
                 }
             }
 
             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TileSectionTitle("Ваши разделы")
+                TileSectionTitle(tr("Ваши разделы"))
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val grid = maxWidth >= 320.dp && LocalDensity.current.fontScale <= 1.15f
                     if (grid) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Shortcut(Icons.Default.Star, "Избранное", "Заметки для себя", onFavorites, Modifier.weight(1f).fillMaxHeight())
-                            Shortcut(Icons.Default.Update, "Статусы", "Статусы контактов", onStatuses, Modifier.weight(1f).fillMaxHeight())
+                            Shortcut(Icons.Default.Star, tr("Избранное"), tr("Заметки для себя"), onFavorites, Modifier.weight(1f).fillMaxHeight())
+                            Shortcut(Icons.Default.Update, tr("Статусы"), tr("Статусы контактов"), onStatuses, Modifier.weight(1f).fillMaxHeight())
                         }
                         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Shortcut(Icons.Default.Call, "Звонки", "История звонков", onCalls, Modifier.weight(1f).fillMaxHeight())
-                            Shortcut(Icons.Default.Archive, "Архив", "Скрытые чаты", onArchive, Modifier.weight(1f).fillMaxHeight())
+                            Shortcut(Icons.Default.Call, tr("Звонки"), tr("История звонков"), onCalls, Modifier.weight(1f).fillMaxHeight())
+                            Shortcut(Icons.Default.Archive, tr("Архив"), tr("Скрытые чаты"), onArchive, Modifier.weight(1f).fillMaxHeight())
                         }
                     } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CompactProfileShortcut(Icons.Default.Star, "Избранное", "Заметки для себя", onClick = onFavorites)
-                        CompactProfileShortcut(Icons.Default.Update, "Статусы", "Ваш статус и статусы контактов", onClick = onStatuses)
-                        CompactProfileShortcut(Icons.Default.Call, "Звонки", "История звонков", onClick = onCalls)
-                        CompactProfileShortcut(Icons.Default.Archive, "Архив", "Скрытые чаты", onClick = onArchive)
+                        CompactProfileShortcut(Icons.Default.Star, tr("Избранное"), tr("Заметки для себя"), onClick = onFavorites)
+                        CompactProfileShortcut(Icons.Default.Update, tr("Статусы"), tr("Ваш статус и статусы контактов"), onClick = onStatuses)
+                        CompactProfileShortcut(Icons.Default.Call, tr("Звонки"), tr("История звонков"), onClick = onCalls)
+                        CompactProfileShortcut(Icons.Default.Archive, tr("Архив"), tr("Скрытые чаты"), onClick = onArchive)
                     }
                 }
             }

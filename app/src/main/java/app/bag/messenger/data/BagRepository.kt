@@ -274,11 +274,11 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
         return runCatching { decode(atomicState.readFully()) }.recoverCatching {
             // The old release used a .tmp file; only recover it if it is complete, never replace unreadable encrypted state.
-            check(!atomicState.baseFile.exists()) { "Основное хранилище недоступно" }
+            check(!atomicState.baseFile.exists()) { tr("Основное хранилище недоступно") }
             decode(legacyTmp.readBytes())
         }.getOrElse {
             storageBlocked = true
-            _persistenceError.value = "Не удалось прочитать хранилище BAG. Исходные данные сохранены; повторите запуск, не удаляйте приложение."
+            _persistenceError.value = tr("Не удалось прочитать хранилище BAG. Исходные данные сохранены; повторите запуск, не удаляйте приложение.")
             AppState(settings = Settings(serverUrl = def))
         }
     }
@@ -301,7 +301,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 persistedSnapshot = snapshot
                 true
             } catch (_: Exception) {
-                _persistenceError.value = "Не удалось записать данные. Проверьте свободное место и доступность защищённого хранилища."
+                _persistenceError.value = tr("Не удалось записать данные. Проверьте свободное место и доступность защищённого хранилища.")
                 false
             }
         }
@@ -341,7 +341,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private fun startSignaling(url: String, p: Profile) {
         val accountServer = _state.value.accountServer
         if (_state.value.profile != null && accountServer.isNotBlank() && !sameServer(accountServer, url)) {
-            _persistenceError.value = "Адрес сервера не совпадает с сервером аккаунта."
+            _persistenceError.value = tr("Адрес сервера не совпадает с сервером аккаунта.")
             return
         }
         _storyPolicyConfirmed.value = null
@@ -353,12 +353,12 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private fun ensureAccountKeys(p: Profile): Profile? {
         if (p.pub.isNotBlank()) {
             if (privB64 != null && Crypto.isValidPublicKey(p.pub)) return p
-            _persistenceError.value = "Ключ аккаунта недоступен. Не удаляйте BAG; восстановите доступ с другого устройства."
+            _persistenceError.value = tr("Ключ аккаунта недоступен. Не удаляйте BAG; восстановите доступ с другого устройства.")
             return null
         }
         if (privB64 != null) return null
         val kp = Crypto.generateKeyPair()
-        if (runCatching { vault.save(kp.priv) }.isFailure) { _persistenceError.value = "Не удалось сохранить ключ аккаунта"; return null }
+        if (runCatching { vault.save(kp.priv) }.isFailure) { _persistenceError.value = tr("Не удалось сохранить ключ аккаунта"); return null }
         privB64 = kp.priv
         val np = p.copy(pub = kp.pub)
         mutate { it.copy(profile = np) }
@@ -914,7 +914,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }
             "error" -> helloWaiter?.complete(m.optString("code", "error"))
             "disconnected" -> {
-                _attachmentDownloads.update { it.mapValues { (_, value) -> if (value.loading) AttachmentDownloadState(false, "Связь прервана. Повторите загрузку.") else value } }
+                _attachmentDownloads.update { it.mapValues { (_, value) -> if (value.loading) AttachmentDownloadState(false, tr("Связь прервана. Повторите загрузку.")) else value } }
                 attachmentDownloadJob?.cancel()
                 acceptanceWatchdog.clear()
                 incomingReplayJob?.cancel()
@@ -1001,8 +1001,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                     setStatus(chat?.id ?: target, mid, MsgStatus.FAILED, MsgStatus.SENDING)
                     if (appInForeground) {
                         val hint = when (m.optString("reason")) {
-                            "recipient-update-required" -> "Для большого файла обновите BAG на устройствах получателя и повторите отправку."
-                            "file-storage-full" -> "Хранилище вложений на сервере заполнено. Повторите отправку позже."
+                            "recipient-update-required" -> tr("Для большого файла обновите BAG на устройствах получателя и повторите отправку.")
+                            "file-storage-full" -> tr("Хранилище вложений на сервере заполнено. Повторите отправку позже.")
                             else -> null
                         }
                         hint?.let { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_LONG).show() }
@@ -1053,12 +1053,12 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }
         }
         if (signaling.state.value != ConnState.ONLINE || (if (chunked) !signaling.chunkedFiles else !signaling.deferredFiles)) {
-            val error = if (signaling.state.value == ConnState.ONLINE && chunked) "Обновите сервер для передачи больших файлов." else "Нет связи с сервером. Повторите загрузку."
+            val error = if (signaling.state.value == ConnState.ONLINE && chunked) tr("Обновите сервер для передачи больших файлов.") else tr("Нет связи с сервером. Повторите загрузку.")
             setDownload(AttachmentDownloadState(false, error))
             return
         }
         if (!attachmentDownloadMutex.tryLock()) {
-            setDownload(AttachmentDownloadState(false, "Другая загрузка выполняется. Повторите позже."))
+            setDownload(AttachmentDownloadState(false, tr("Другая загрузка выполняется. Повторите позже.")))
             return
         }
         // A non-null path may refer to a removed or invalid local file.
@@ -1077,7 +1077,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 if (chunked) downloadChunkedAttachment(chatId, msgId, from, me, wireId, att, ::stillExpected, ::setDownload)
                 else downloadLegacyAttachment(chatId, msgId, from, me, sha, att, ::stillExpected, ::setDownload)
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { setDownload(AttachmentDownloadState(false, "Ошибка загрузки. Повторите попытку.")) }
+            catch (_: Exception) { setDownload(AttachmentDownloadState(false, tr("Ошибка загрузки. Повторите попытку."))) }
             finally {
                 attachmentDownloadMutex.unlock()
                 if (_attachmentDownloads.value[index]?.loading == true) setDownload(null)
@@ -1092,11 +1092,11 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         stillExpected: () -> Boolean, setDownload: (AttachmentDownloadState?) -> Unit
     ) {
         val key = ensurePeerKey(from)
-        if (key == null) { setDownload(AttachmentDownloadState(false, "Не удалось проверить ключ отправителя.")); return }
+        if (key == null) { setDownload(AttachmentDownloadState(false, tr("Не удалось проверить ключ отправителя."))); return }
         val staged = withContext(Dispatchers.IO) {
             if (ctx.cacheDir.usableSpace < att.size * 2 + 16L * 1024 * 1024) null else attachments.downloadTemp()
         }
-        if (staged == null) { setDownload(AttachmentDownloadState(false, "Недостаточно свободного места.")); return }
+        if (staged == null) { setDownload(AttachmentDownloadState(false, tr("Недостаточно свободного места."))); return }
         try {
             val count = ChunkedAttachment.count(att.size)
             val out = withContext(Dispatchers.IO) { staged.outputStream() }
@@ -1105,7 +1105,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             } finally { out.close() }
             if (!stillExpected()) return
             val saved = withContext(Dispatchers.IO) { attachments.commitChunkDownload("$from:$chatId:$msgId",att,staged) }
-            if (saved == null) { setDownload(AttachmentDownloadState(false, "Файл повреждён или не удалось сохранить.")); return }
+            if (saved == null) { setDownload(AttachmentDownloadState(false, tr("Файл повреждён или не удалось сохранить."))); return }
             if (!stillExpected()) {
                 if (_state.value.messages.values.flatten().none { it.att?.path == saved.path })
                     withContext(Dispatchers.IO) { attachments.fileOf(saved)?.delete() }
@@ -1114,7 +1114,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             updateMessage(chatId,msgId) { if (it.att == att) it.copy(att=saved) else it }
             if (!withContext(Dispatchers.IO) { writeState() }) {
                 updateMessage(chatId,msgId) { if (it.att?.path == saved.path) it.copy(att=att) else it }
-                setDownload(AttachmentDownloadState(false, "Не удалось сохранить файл. Повторите загрузку."))
+                setDownload(AttachmentDownloadState(false, tr("Не удалось сохранить файл. Повторите загрузку.")))
             } else setDownload(null)
         } finally { staged.delete() }
     }
@@ -1135,7 +1135,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 withContext(Dispatchers.Default) { ChunkedAttachment.open(key,from,me,wireId,att.size,part,response.optString("enc")) }
                 else null
             if (bytes == null) {
-                setDownload(AttachmentDownloadState(false, "Не удалось проверить подлинность файла.")); return false
+                setDownload(AttachmentDownloadState(false, tr("Не удалось проверить подлинность файла."))); return false
             }
             withContext(Dispatchers.IO) { out.write(bytes) }
             setDownload(AttachmentDownloadState(true, progress = minOf(.99f, (part + 1f) / count)))
@@ -1155,23 +1155,23 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 it.optString("from") == from && it.optString("id") == msgId
         }
         if (response == null) {
-            setDownload(AttachmentDownloadState(false, "Не удалось получить файл. Повторите загрузку."))
+            setDownload(AttachmentDownloadState(false, tr("Не удалось получить файл. Повторите загрузку.")))
             return
         }
         val reason = response.optString("reason")
         if (reason.isNotBlank()) {
             val error = when (reason) {
-                "expired-or-unavailable" -> "Срок хранения файла истёк или файл отсутствует. Попросите отправить его ещё раз."
-                "busy" -> "Сервер занят. Повторите загрузку позже."
-                "update-required" -> "Обновите приложение и повторите загрузку."
-                else -> "Файл пока недоступен. Повторите загрузку."
+                "expired-or-unavailable" -> tr("Срок хранения файла истёк или файл отсутствует. Попросите отправить его ещё раз.")
+                "busy" -> tr("Сервер занят. Повторите загрузку позже.")
+                "update-required" -> tr("Обновите приложение и повторите загрузку.")
+                else -> tr("Файл пока недоступен. Повторите загрузку.")
             }
             setDownload(AttachmentDownloadState(false, error))
             return
         }
         val key = ensurePeerKey(from)
         if (key == null) {
-            setDownload(AttachmentDownloadState(false, "Не удалось проверить ключ отправителя."))
+            setDownload(AttachmentDownloadState(false, tr("Не удалось проверить ключ отправителя.")))
             return
         }
         val body = withContext(Dispatchers.Default) {
@@ -1181,7 +1181,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         val gid = if (chatId.startsWith("g-")) chatId else ""
         if (body == null || body.optString("gid") != gid || a == null || a.optString("kind") != att.kind ||
             AttachmentStore.cleanName(a.optString("name", "file")) != att.name || a.optString("mime").take(128) != att.mime) {
-            setDownload(AttachmentDownloadState(false, "Не удалось проверить подлинность файла."))
+            setDownload(AttachmentDownloadState(false, tr("Не удалось проверить подлинность файла.")))
             return
         }
         if (!stillExpected()) return
@@ -1195,7 +1195,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             }.getOrNull()
         }
         if (saved == null) {
-            setDownload(AttachmentDownloadState(false, "Файл повреждён или не удалось сохранить. Повторите загрузку."))
+            setDownload(AttachmentDownloadState(false, tr("Файл повреждён или не удалось сохранить. Повторите загрузку.")))
             return
         }
         if (!stillExpected()) {
@@ -1207,17 +1207,17 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         updateMessage(chatId, msgId) { it.copy(att = saved.copy(remoteSha256 = sha)) }
         if (!withContext(Dispatchers.IO) { writeState() }) {
             updateMessage(chatId, msgId) { if (it.att?.path == saved.path) it.copy(att = att) else it }
-            setDownload(AttachmentDownloadState(false, "Не удалось сохранить файл. Повторите загрузку."))
+            setDownload(AttachmentDownloadState(false, tr("Не удалось сохранить файл. Повторите загрузку.")))
         } else setDownload(null)
     }
 
     private fun chunkError(reason: String): String = when (reason) {
-        "expired-or-unavailable" -> "Срок хранения файла истёк или файл отсутствует. Попросите отправить его ещё раз."
-        "busy" -> "Сервер занят. Повторите попытку позже."
-        "recipient-update-required", "update-required" -> "Обновите BAG на устройствах получателя для передачи большого файла."
-        "file-storage-full" -> "Хранилище вложений на сервере заполнено. Повторите отправку позже."
-        "file-conflict", "bad-file", "file-order", "file-incomplete" -> "Не удалось проверить большой файл."
-        else -> "Не удалось получить подтверждение сервера. Повторите попытку."
+        "expired-or-unavailable" -> tr("Срок хранения файла истёк или файл отсутствует. Попросите отправить его ещё раз.")
+        "busy" -> tr("Сервер занят. Повторите попытку позже.")
+        "recipient-update-required", "update-required" -> tr("Обновите BAG на устройствах получателя для передачи большого файла.")
+        "file-storage-full" -> tr("Хранилище вложений на сервере заполнено. Повторите отправку позже.")
+        "file-conflict", "bad-file", "file-order", "file-incomplete" -> tr("Не удалось проверить большой файл.")
+        else -> tr("Не удалось получить подтверждение сервера. Повторите попытку.")
     }
 
     private suspend fun chunkRequest(type: String, peer: String, id: String, fields: JSONObject, download: Boolean = false): JSONObject? {
@@ -1315,7 +1315,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             val state = _state.value
             val chat = state.chats.find { it.id == chatId }
             if (!reading && !appInForeground && state.settings.notifyMessages && !isMuted(chat)) {
-                val text = if (state.settings.notifyPreview) (if (group) nameOf(from) + ": " else "") + msg.preview() else "Новое сообщение"
+                val text = if (state.settings.notifyPreview) (if (group) nameOf(from) + ": " else "") + msg.preview() else tr("Новое сообщение")
                 Notifier.message(ctx, chatId, nameOf(chatId), text, silent = chat?.silent == true)
             }
         }
@@ -1773,8 +1773,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
 
     fun nameOf(id: String): String {
         val s = _state.value
-        if (id == s.profile?.id) return "Избранное"
-        if (id.startsWith("g-")) return s.chats.find { it.id == id }?.title?.ifBlank { null } ?: "Группа"
+        if (id == s.profile?.id) return tr("Избранное")
+        if (id.startsWith("g-")) return s.chats.find { it.id == id }?.title?.ifBlank { null } ?: tr("Группа")
         return s.contacts.find { it.id == id }?.name ?: id
     }
 
@@ -2121,7 +2121,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 if (reportOversize) {
                     setStatus(m.chatId, m.id, MsgStatus.FAILED, MsgStatus.SENDING)
                     if (appInForeground)
-                        android.widget.Toast.makeText(ctx, "Сервер не поддерживает такой размер файла. Обновите сервер и повторите отправку.", android.widget.Toast.LENGTH_LONG).show()
+                        android.widget.Toast.makeText(ctx, tr("Сервер не поддерживает такой размер файла. Обновите сервер и повторите отправку."), android.widget.Toast.LENGTH_LONG).show()
                 }
                 false
             }
@@ -2136,7 +2136,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 setStatus(m.chatId,m.id,MsgStatus.FAILED,MsgStatus.SENDING)
-                if (appInForeground) android.widget.Toast.makeText(ctx,"Не удалось отправить большой файл. Повторите отправку.",android.widget.Toast.LENGTH_LONG).show()
+                if (appInForeground) android.widget.Toast.makeText(ctx,tr("Не удалось отправить большой файл. Повторите отправку."),android.widget.Toast.LENGTH_LONG).show()
             }
             return
         }
@@ -2207,7 +2207,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         }
         if (!signaling.chunkedFiles) {
             setStatus(m.chatId,m.id,MsgStatus.FAILED,MsgStatus.SENDING)
-            if (appInForeground) android.widget.Toast.makeText(ctx,"Сервер не поддерживает передачу больших файлов. Обновите сервер и повторите отправку.",android.widget.Toast.LENGTH_LONG).show()
+            if (appInForeground) android.widget.Toast.makeText(ctx,tr("Сервер не поддерживает передачу больших файлов. Обновите сервер и повторите отправку."),android.widget.Toast.LENGTH_LONG).show()
             return
         }
         if (local == null || a.size !in (AttachmentStore.LEGACY_BYTES + 1)..AttachmentStore.MAX_BYTES || a.kind == "photo") { fail("bad-file"); return }
@@ -2281,7 +2281,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
                 val reason=upload(me,own,syncId,"sync",JSONObject(body.toString()).put("k","msg")
                     .put("peer",m.chatId).put("mid",m.id).put("ts",m.time).toString(),true)
                 if(reason!=null && appInForeground && reason !in setOf("network","busy"))
-                    android.widget.Toast.makeText(ctx,"Большой файл не синхронизирован с другими устройствами: "+chunkError(reason),android.widget.Toast.LENGTH_LONG).show()
+                    android.widget.Toast.makeText(ctx,tr("Большой файл не синхронизирован с другими устройствами: ")+chunkError(reason),android.widget.Toast.LENGTH_LONG).show()
             }
         }
         if(m.chatId==me) setStatus(m.chatId,m.id,MsgStatus.DELIVERED,MsgStatus.SENDING)
@@ -2388,7 +2388,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     /** Выход из аккаунта на этом устройстве: все локальные данные удаляются. */
     fun logout(force: Boolean = false) {
         if (!force && !canLogout()) {
-            _persistenceError.value = "Сначала подключите другое устройство и проверьте доступ к аккаунту."
+            _persistenceError.value = tr("Сначала подключите другое устройство и проверьте доступ к аккаунту.")
             return
         }
         DeveloperBiometricVault(ctx).clear()

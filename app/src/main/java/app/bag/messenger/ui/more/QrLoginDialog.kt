@@ -46,7 +46,7 @@ fun QrLoginDialog(target: QrLoginTarget, onDismiss: () -> Unit) {
     var error by remember(target) { mutableStateOf("") }
     LaunchedEffect(target) {
         if (!sameServer(target.serverUrl, st.settings.serverUrl)) {
-            error = "Этот QR-код создан для другого сервера (${target.serverUrl}), а ваш аккаунт работает на ${st.settings.serverUrl}. Войдите на новом устройстве на тот же сервер."
+            error = tr("Этот QR-код создан для другого сервера (⟦1⟧), а ваш аккаунт работает на ⟦2⟧. Войдите на новом устройстве на тот же сервер.", target.serverUrl, st.settings.serverUrl)
             phase = "error"; return@LaunchedEffect
         }
         val p = repo.qrPeek(target.code)
@@ -59,22 +59,22 @@ fun QrLoginDialog(target: QrLoginTarget, onDismiss: () -> Unit) {
     val deny = { if (phase == "ask") repo.qrDeny(target.code); onDismiss() }
     AlertDialog(
         onDismissRequest = { if (phase != "work") deny() },
-        title = { Text(if (phase == "error") "Вход не выполнен" else "Вход по QR-коду") },
+        title = { Text(if (phase == "error") tr("Вход не выполнен") else tr("Вход по QR-коду")) },
         text = {
             when (phase) {
                 "load", "work" -> Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text(if (phase == "load") "Проверяю код…" else "Передаю аккаунт на новое устройство…")
+                    Text(if (phase == "load") tr("Проверяю код…") else tr("Передаю аккаунт на новое устройство…"))
                 }
                 "error" -> Text(error)
                 else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val p = peek
-                    Text("Войти в ваш аккаунт на устройстве «${p?.device.orEmpty().ifBlank { "Неизвестное устройство" }}»?", fontWeight = FontWeight.SemiBold)
-                    if (!p?.ip.isNullOrBlank()) Text("Запрос пришёл с адреса ${p?.ip}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("Войти в ваш аккаунт на устройстве «⟦1⟧»?", p?.device.orEmpty().ifBlank { tr("Неизвестное устройство") }), fontWeight = FontWeight.SemiBold)
+                    if (!p?.ip.isNullOrBlank()) Text(tr("Запрос пришёл с адреса ⟦1⟧", p?.ip), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        "Устройство получит доступ к вашему аккаунту, ключу шифрования и списку контактов (историю переписки оно не получит). " +
-                            "Подтверждайте, только если вы сами сейчас открыли BAG на этом устройстве. Если вас просит об этом кто-то другой — нажмите «Отклонить».",
+                        tr("Устройство получит доступ к вашему аккаунту, ключу шифрования и списку контактов (историю переписки оно не получит). ") +
+                            tr("Подтверждайте, только если вы сами сейчас открыли BAG на этом устройстве. Если вас просит об этом кто-то другой — нажмите «Отклонить»."),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -86,12 +86,12 @@ fun QrLoginDialog(target: QrLoginTarget, onDismiss: () -> Unit) {
                     phase = "work"
                     scope.launch {
                         val e = repo.qrApprove(target.code)
-                        if (e == null) { actions.toast("Устройство подключено"); onDismiss() } else { error = qrLoginError(e); phase = "error" }
+                        if (e == null) { actions.toast(tr("Устройство подключено")); onDismiss() } else { error = qrLoginError(e); phase = "error" }
                     }
-                }) { Text("Войти") }
-                "error" -> TextButton(onDismiss) { Text("Закрыть") }
+                }) { Text(tr("Войти")) }
+                "error" -> TextButton(onDismiss) { Text(tr("Закрыть")) }
             }
         },
-        dismissButton = { if (phase == "ask") TextButton({ deny() }) { Text("Отклонить") } },
+        dismissButton = { if (phase == "ask") TextButton({ deny() }) { Text(tr("Отклонить")) } },
     )
 }

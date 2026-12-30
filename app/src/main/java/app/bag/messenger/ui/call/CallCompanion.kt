@@ -51,7 +51,7 @@ internal fun CallCompanionStrip(companion: CallCompanion, onReturn: (() -> Unit)
     Surface(Modifier.fillMaxWidth(), color = Color(0xff164d39), contentColor = Color.White) {
         Row(
             Modifier.fillMaxWidth().clickable { (onReturn ?: companion.returnToCall)() }
-                .semantics { contentDescription = "Вернуться к звонку" }
+                .semantics { contentDescription = tr("Вернуться к звонку") }
                 .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -68,7 +68,7 @@ internal fun CallCompanionStrip(companion: CallCompanion, onReturn: (() -> Unit)
                 Text(companion.startedAt?.let { durationText(elapsed) } ?: companion.status,
                     maxLines = 1, color = Color.White.copy(alpha = .8f), style = MaterialTheme.typography.bodySmall)
             }
-            Text("Вернуться", style = MaterialTheme.typography.labelLarge, color = Color.White,
+            Text(tr("Вернуться"), style = MaterialTheme.typography.labelLarge, color = Color.White,
                 modifier = Modifier.padding(horizontal = 6.dp))
         }
     }

@@ -86,15 +86,15 @@ internal fun rememberChatPhotoCapture(
             draft?.delete()
         } else if (draft == null || !draft.isFile || draft.length() <= 0L) {
             draft?.delete()
-            latestError("Камера не сохранила фото")
+            latestError(tr("Камера не сохранила фото"))
         } else {
             try { latestCaptured(draft) }
-            catch (_: Exception) { draft.delete(); latestError("Не удалось подготовить фото") }
+            catch (_: Exception) { draft.delete(); latestError(tr("Не удалось подготовить фото")) }
         }
     }
     fun openCamera(owner: String) {
         if (owner != latestPeer || pendingName != null) return
-        if (!latestCanOpen()) { latestError("Камера недоступна во время звонка или записи"); return }
+        if (!latestCanOpen()) { latestError(tr("Камера недоступна во время звонка или записи")); return }
         var draft: File? = null
         try {
             pruneChatCaptures(ctx.cacheDir)
@@ -109,19 +109,19 @@ internal fun rememberChatPhotoCapture(
             draft?.delete()
             pendingName = null
             pendingPeer = null
-            latestError("Не удалось открыть камеру")
+            latestError(tr("Не удалось открыть камеру"))
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val owner = permissionPeer
         permissionPeer = null
         if (owner != null && owner == latestPeer) {
-            if (granted) openCamera(owner) else latestError("Разрешите доступ к камере или выберите фото из галереи")
+            if (granted) openCamera(owner) else latestError(tr("Разрешите доступ к камере или выберите фото из галереи"))
         }
     }
     return {
         if (pendingName == null && permissionPeer == null) {
-            if (!latestCanOpen()) latestError("Камера недоступна во время звонка или записи")
+            if (!latestCanOpen()) latestError(tr("Камера недоступна во время звонка или записи"))
             else if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
                 openCamera(latestPeer)
             else {
@@ -130,7 +130,7 @@ internal fun rememberChatPhotoCapture(
                     permission.launch(Manifest.permission.CAMERA)
                 } catch (_: Exception) {
                     permissionPeer = null
-                    latestError("Не удалось запросить доступ к камере")
+                    latestError(tr("Не удалось запросить доступ к камере"))
                 }
             }
         }

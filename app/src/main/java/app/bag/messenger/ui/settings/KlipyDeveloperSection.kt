@@ -139,16 +139,16 @@ internal fun KlipyDeveloperSection() {
 
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Доступ владельца", style = MaterialTheme.typography.titleLarge)
+            Text(tr("Доступ владельца"), style = MaterialTheme.typography.titleLarge)
             val granted = session
             if (granted == null) {
-                Text("Настройки KLIPY доступны только владельцу после проверки пароля и аккаунта сервером.")
+                Text(tr("Настройки KLIPY доступны только владельцу после проверки пароля и аккаунта сервером."))
                 OutlinedTextField(password, { if (it.length <= 128) password = it },
-                    label = { Text("Пароль разработчика") }, singleLine = true,
+                    label = { Text(tr("Пароль разработчика")) }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(), enabled = !pending)
-                if (conn != ConnState.ONLINE) Text("Для проверки требуется подключение к серверу.",
+                if (conn != ConnState.ONLINE) Text(tr("Для проверки требуется подключение к серверу."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (enrolled) {
                     OutlinedButton(
@@ -167,7 +167,7 @@ internal fun KlipyDeveloperSection() {
                                     if (generation == version) {
                                         pending = false
                                         refreshBiometric()
-                                        message = "Вход не выполнен. Можно использовать пароль."
+                                        message = tr("Вход не выполнен. Можно использовать пароль.")
                                     }
                                     return@launch
                                 }
@@ -182,7 +182,7 @@ internal fun KlipyDeveloperSection() {
                                         reveal = false
                                         if (result == null) {
                                             disableBiometric()
-                                            message = "Сервер не подтвердил доступ. Войдите по паролю и подключите биометрию заново."
+                                            message = tr("Сервер не подтвердил доступ. Войдите по паролю и подключите биометрию заново.")
                                         }
                                     }
                                 } finally {
@@ -190,13 +190,13 @@ internal fun KlipyDeveloperSection() {
                                     if (generation == version) pending = false
                                 }
                             }
-                        }) { Text("Войти по биометрии") }
+                        }) { Text(tr("Войти по биометрии")) }
                 }
                 if (biometricAvailable) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
-                            Text("Подключить биометрию после проверки пароля")
-                            Text("Пароль будет храниться только в зашифрованном виде на этом устройстве; сервер проверяет каждый вход.",
+                            Text(tr("Подключить биометрию после проверки пароля"))
+                            Text(tr("Пароль будет храниться только в зашифрованном виде на этом устройстве; сервер проверяет каждый вход."),
                                 style = MaterialTheme.typography.bodySmall)
                         }
                         Switch(optIn, { optIn = it }, enabled = !pending)
@@ -236,20 +236,20 @@ internal fun KlipyDeveloperSection() {
                                 session = result
                                 reveal = false
                                 message = when {
-                                    result == null -> "Не удалось подтвердить доступ."
-                                    enrollmentFailed -> "Биометрия не подключена. Доступ по паролю сохранён."
-                                    enrolled -> "Биометрия подключена."
+                                    result == null -> tr("Не удалось подтвердить доступ.")
+                                    enrollmentFailed -> tr("Биометрия не подключена. Доступ по паролю сохранён.")
+                                    enrolled -> tr("Биометрия подключена.")
                                     else -> null
                                 }
                             }
                         }
-                    }) { Text(if (pending) "Проверка…" else "Открыть раздел") }
+                    }) { Text(if (pending) tr("Проверка…") else tr("Открыть раздел")) }
             } else {
-                Text("KLIPY API: ключ", style = MaterialTheme.typography.titleMedium)
+                Text(tr("KLIPY API: ключ"), style = MaterialTheme.typography.titleMedium)
                 Text(if (reveal) granted.key else "••••••••••••••••",
                     style = MaterialTheme.typography.bodyLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ reveal = !reveal }) { Text(if (reveal) "Скрыть ключ" else "Показать ключ") }
+                    OutlinedButton({ reveal = !reveal }) { Text(if (reveal) tr("Скрыть ключ") else tr("Показать ключ")) }
                     OutlinedButton({
                         // Android 13+ suppresses clipboard previews for sensitive clips.
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -258,13 +258,13 @@ internal fun KlipyDeveloperSection() {
                             putBoolean("android.content.extra.IS_SENSITIVE", true)
                         }
                         clipboard.setPrimaryClip(clip)
-                        message = "Ключ скопирован. После использования очистите буфер обмена."
-                    }) { Text("Копировать") }
+                        message = tr("Ключ скопирован. После использования очистите буфер обмена.")
+                    }) { Text(tr("Копировать")) }
                 }
                 HorizontalDivider()
-                Text("Аккаунты с доступом: ${granted.accounts.size}/10",
+                Text(tr("Аккаунты с доступом: ⟦1⟧/10", granted.accounts.size),
                     style = MaterialTheme.typography.titleMedium)
-                Text("Подключайте только доверенные BAG ID. Владелец не может удалить свой аккаунт.")
+                Text(tr("Подключайте только доверенные BAG ID. Владелец не может удалить свой аккаунт."))
                 fun update(next: List<String>) {
                     if (pending || conn != ConnState.ONLINE || profile == null || profile.id !in next || next.size > 10) return
                     pending = true
@@ -279,11 +279,11 @@ internal fun KlipyDeveloperSection() {
                             pending = false
                             if (result == null) {
                                 lock()
-                                message = "Изменение не подтверждено. Войдите ещё раз."
+                                message = tr("Изменение не подтверждено. Войдите ещё раз.")
                             } else {
                                 session = result
                                 account = ""
-                                message = "Список обновлён."
+                                message = tr("Список обновлён.")
                             }
                         }
                     }
@@ -291,9 +291,9 @@ internal fun KlipyDeveloperSection() {
                 granted.accounts.forEach { id ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("@$id", Modifier.weight(1f))
-                        if (id == profile?.id) Text("Владелец")
+                        if (id == profile?.id) Text(tr("Владелец"))
                         else TextButton({ update(granted.accounts.filterNot { it == id }) },
-                            enabled = !pending) { Text("Удалить") }
+                            enabled = !pending) { Text(tr("Удалить")) }
                     }
                 }
                 OutlinedTextField(account, { if (it.length <= 64) account = it },
@@ -302,9 +302,9 @@ internal fun KlipyDeveloperSection() {
                 val candidate = account.trim().removePrefix("@").lowercase(java.util.Locale.ROOT)
                 Button({ update(granted.accounts + candidate) }, enabled = !pending &&
                     candidate.matches(Regex("[a-z0-9_]{4,20}")) && candidate !in granted.accounts &&
-                    granted.accounts.size < 10) { Text("Добавить аккаунт") }
-                if (enrolled) TextButton({ disableBiometric() }, enabled = !pending) { Text("Отключить биометрию") }
-                OutlinedButton({ lock() }) { Text("Заблокировать раздел") }
+                    granted.accounts.size < 10) { Text(tr("Добавить аккаунт")) }
+                if (enrolled) TextButton({ disableBiometric() }, enabled = !pending) { Text(tr("Отключить биометрию")) }
+                OutlinedButton({ lock() }) { Text(tr("Заблокировать раздел")) }
             }
             message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }

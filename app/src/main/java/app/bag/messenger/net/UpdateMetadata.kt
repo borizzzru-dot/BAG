@@ -56,7 +56,7 @@ internal object UpdateMetadata {
     }
 
     fun parse(candidate: Candidate, metadata: JSONObject, localCode: Long): UpdateInfo {
-        require(metadata.optInt("schema") == 1) { "Неподдерживаемый формат обновления" }
+        require(metadata.optInt("schema") == 1) { tr("Неподдерживаемый формат обновления") }
         val name = candidate.tag.removePrefix("v")
         val code = metadata.optLong("versionCode")
         val sha = metadata.optString("sha256").lowercase()
@@ -68,7 +68,7 @@ internal object UpdateMetadata {
             metadata.optString("signerSha256").equals(CERT, ignoreCase = true) &&
             code in (localCode + 1)..Int.MAX_VALUE.toLong() && digest.matches(sha) &&
             (candidate.apiDigest == null || candidate.apiDigest.equals(sha, ignoreCase = true))) {
-            "Метаданные обновления не прошли проверку"
+            tr("Метаданные обновления не прошли проверку")
         }
         return UpdateInfo(name, candidate.notes, candidate.apk, candidate.size, code, sha)
     }

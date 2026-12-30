@@ -87,7 +87,7 @@ internal class CustomMediaStore(private val ctx: Context, owner: String) {
             catch (e: Exception) { atomic.failWrite(output); throw e }
             if (!labels.edit().putString(key, item.label).commit()) {
                 atomic.delete()
-                error("Не удалось сохранить коллекцию")
+                error(tr("Не удалось сохранить коллекцию"))
             }
             item
         }.getOrNull()

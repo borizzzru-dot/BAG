@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.more
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.Canvas
@@ -95,12 +97,12 @@ fun startQrScan(ctx: Context, onId: (String) -> Unit, onLogin: ((QrLoginTarget) 
             val login = parseQrLogin(b.rawValue)
             if (login != null && onLogin != null) { onLogin(login); return@addOnSuccessListener }
             val id = parseProfileQr(b.rawValue)
-            if (id != null) onId(id) else onFail(if (login != null) "Это QR-код входа. Откройте Настройки → Устройства и отсканируйте его там" else "Это не QR-код профиля BAG")
+            if (id != null) onId(id) else onFail(if (login != null) tr("Это QR-код входа. Откройте Настройки → Устройства и отсканируйте его там") else tr("Это не QR-код профиля BAG"))
         }
         .addOnFailureListener { e ->
             val msg = e.message.orEmpty()
             if (msg.contains("cancel", true)) return@addOnFailureListener
-            onFail("Не удалось открыть сканер: " + msg.ifBlank { "нужны сервисы Google Play" })
+            onFail(tr("Не удалось открыть сканер: ") + msg.ifBlank { tr("нужны сервисы Google Play") })
         }
 }
 
@@ -122,8 +124,8 @@ fun QrScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
         topBar = {
             GlassTopAppBar(
                 compact = true,
-                title = { Text("Мой QR-код", fontWeight = FontWeight.SemiBold) },
-                navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+                title = { Text(tr("Мой QR-код"), fontWeight = FontWeight.SemiBold) },
+                navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Назад")) } },
             )
         },
     ) { pad ->
@@ -142,21 +144,21 @@ fun QrScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
                 Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 Text("@${me.id}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
-                Text("Покажите код другу: он наведёт камеру через «Сканировать QR-код» и добавит вас в контакты.",
+                Text(tr("Покажите код другу: он наведёт камеру через «Сканировать QR-код» и добавит вас в контакты."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
             ActionTile(
-                Icons.Filled.QrCodeScanner, "Сканировать QR-код", "Найти профиль или подтвердить вход",
+                Icons.Filled.QrCodeScanner, tr("Сканировать QR-код"), tr("Найти профиль или подтвердить вход"),
                 Modifier.widthIn(max = 440.dp),
                 onClick = { startQrScan(ctx, { scanned = it }, { loginTarget = it }) { actions.toast(it) } },
             )
             ActionTile(
-                Icons.AutoMirrored.Filled.Send, "Поделиться профилем", "Отправить BAG ID и ссылку",
+                Icons.AutoMirrored.Filled.Send, tr("Поделиться профилем"), tr("Отправить BAG ID и ссылку"),
                 Modifier.widthIn(max = 440.dp), onClick = {
                     ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "Я в BAG: @${me.id}\n$link")
-                    }, "Поделиться профилем"))
+                        type = "text/plain"; putExtra(Intent.EXTRA_TEXT, tr("Я в BAG: @⟦1⟧\n⟦2⟧", me.id, link))
+                    }, tr("Поделиться профилем")))
                 },
             )
         }
@@ -211,19 +213,19 @@ fun ScannedContactDialog(id: String, onDismiss: () -> Unit, onOpenChat: (String)
     }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Добавить контакт") },
+        title = { Text(tr("Добавить контакт")) },
         text = {
             when {
-                id == repo.myId -> Text("Это ваш собственный QR-код")
-                failed -> Text("Пользователь @$id не найден или нет связи с сервером")
+                id == repo.myId -> Text(tr("Это ваш собственный QR-код"))
+                failed -> Text(tr("Пользователь @⟦1⟧ не найден или нет связи с сервером", id))
                 res == null -> androidx.compose.material3.CircularProgressIndicator()
                 else -> Text("${res!!.name ?: id} (@$id)")
             }
         },
         confirmButton = {
             val r = res
-            if (r != null) androidx.compose.material3.TextButton({ repo.addContact(r.id, r.name ?: r.id); onDismiss(); onOpenChat(r.id) }) { Text("Добавить и написать") }
+            if (r != null) androidx.compose.material3.TextButton({ repo.addContact(r.id, r.name ?: r.id); onDismiss(); onOpenChat(r.id) }) { Text(tr("Добавить и написать")) }
         },
-        dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text("Закрыть") } },
+        dismissButton = { androidx.compose.material3.TextButton(onDismiss) { Text(tr("Закрыть")) } },
     )
 }

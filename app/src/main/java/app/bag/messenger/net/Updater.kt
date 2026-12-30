@@ -64,9 +64,9 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
                 pendingVersion in 1..BuildConfig.VERSION_CODE.toLong() -> installed()
                 session == null -> {
                     clearSession()
-                    _state.value = UpdateState.Error("Предыдущая установка не завершилась. Повторите проверку обновления.")
+                    _state.value = UpdateState.Error(tr("Предыдущая установка не завершилась. Повторите проверку обновления."))
                 }
-                System.currentTimeMillis() - started > 10 * 60 * 1000L -> fail("Предыдущая установка не завершилась")
+                System.currentTimeMillis() - started > 10 * 60 * 1000L -> fail(tr("Предыдущая установка не завершилась"))
                 else -> {
                     // Preserve Android's already committed confirmation across a process restart.
                     val info = UpdateInfo(prefs.getString("sessionVersion", "") ?: "", "", "",
@@ -83,7 +83,7 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
         watchdog?.cancel()
         watchdog = scope.launch {
             delay(10 * 60 * 1000L)
-            if (_state.value is UpdateState.Installing) fail("Установка не завершена. Повторите проверку обновления.")
+            if (_state.value is UpdateState.Installing) fail(tr("Установка не завершена. Повторите проверку обновления."))
         }
     }
 
@@ -107,7 +107,7 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
                 _state.value = UpdateState.Idle
                 throw e
             } catch (e: Exception) {
-                _state.value = if (automatic) UpdateState.Idle else UpdateState.Error(e.message ?: "Не удалось проверить обновления")
+                _state.value = if (automatic) UpdateState.Idle else UpdateState.Error(e.message ?: tr("Не удалось проверить обновления"))
             } finally {
                 activeCall = null
             }
@@ -125,24 +125,24 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
         var next = url.toHttpUrl()
         repeat(6) {
             if (operation?.isCancelled == true) throw CancellationException()
-            check(allowed(next)) { "Недоверенный адрес обновления" }
+            check(allowed(next)) { tr("Недоверенный адрес обновления") }
             val call = http.newCall(Request.Builder().url(next).header("Accept", "application/vnd.github+json").build())
             activeCall = call
             val r = call.execute()
             if (!r.isRedirect) return r
             r.use {
-                val location = it.header("Location") ?: error("Недействительное перенаправление")
-                next = next.resolve(location) ?: error("Недействительный адрес обновления")
+                val location = it.header("Location") ?: error(tr("Недействительное перенаправление"))
+                next = next.resolve(location) ?: error(tr("Недействительный адрес обновления"))
             }
         }
-        error("Слишком много перенаправлений")
+        error(tr("Слишком много перенаправлений"))
     }
 
     private fun readLimited(url: String, max: Int): String = response(url).use { r ->
-        if (r.code in listOf(403, 429)) error("GitHub временно ограничил проверку. Попробуйте позже.")
-        check(r.isSuccessful) { "Сервер обновлений вернул ошибку ${r.code}" }
+        if (r.code in listOf(403, 429)) error(tr("GitHub временно ограничил проверку. Попробуйте позже."))
+        check(r.isSuccessful) { tr("Сервер обновлений вернул ошибку ⟦1⟧", r.code) }
         val body = checkNotNull(r.body)
-        check(body.contentLength() <= max) { "Слишком большой ответ сервера обновлений" }
+        check(body.contentLength() <= max) { tr("Слишком большой ответ сервера обновлений") }
         val data = java.io.ByteArrayOutputStream()
         body.byteStream().use { src ->
             val buf = ByteArray(8192)
@@ -150,7 +150,7 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
                 if (operation?.isCancelled == true) throw CancellationException()
                 val n = src.read(buf)
                 if (n < 0) break
-                check(data.size().toLong() + n <= max) { "Слишком большой ответ сервера обновлений" }
+                check(data.size().toLong() + n <= max) { tr("Слишком большой ответ сервера обновлений") }
                 data.write(buf, 0, n)
             }
         }
@@ -181,7 +181,7 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
     fun install(info: UpdateInfo) {
         if (busy || (_state.value as? UpdateState.Available)?.info != info) return
         if (!ctx.packageManager.canRequestPackageInstalls()) {
-            fail("Разрешите установку обновлений для BAG в настройках Android и повторите проверку.")
+            fail(tr("Разрешите установку обновлений для BAG в настройках Android и повторите проверку."))
             return
         }
         _state.value = UpdateState.Downloading(info, 0f)
@@ -199,7 +199,7 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
                 _state.value = UpdateState.Idle
                 throw e
             } catch (e: Exception) {
-                fail(e.message ?: "Не удалось загрузить или установить обновление")
+                fail(e.message ?: tr("Не удалось загрузить или установить обновление"))
             } finally {
                 file?.delete()
                 cleanup()
@@ -249,7 +249,7 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
         abandon()
         cleanup()
         _state.value = UpdateState.Error((message?.takeIf { it.isNotBlank() }?.take(400)
-            ?: "Установка не удалась. Повторите загрузку") + ". Не удаляйте BAG: это может привести к потере данных.")
+            ?: tr("Установка не удалась. Повторите загрузку")) + tr(". Не удаляйте BAG: это может привести к потере данных."))
     }
 
     private fun abandon() {
@@ -268,19 +268,19 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
     private fun cleanup() { dir.listFiles()?.forEach { it.delete() } }
 
     private fun download(info: UpdateInfo): File {
-        check(info.size in 1..UpdateMetadata.APK_MAX) { "Недопустимый размер обновления" }
-        check(info.versionCode > BuildConfig.VERSION_CODE) { "Обновление не новее установленной версии" }
-        check(info.apkUrl == "https://github.com/$REPO/releases/download/v${info.version}/BAG-v${info.version}.apk") { "Недоверенный APK" }
-        check(dir.mkdirs() || dir.isDirectory) { "Не удалось подготовить папку обновления" }
+        check(info.size in 1..UpdateMetadata.APK_MAX) { tr("Недопустимый размер обновления") }
+        check(info.versionCode > BuildConfig.VERSION_CODE) { tr("Обновление не новее установленной версии") }
+        check(info.apkUrl == "https://github.com/$REPO/releases/download/v${info.version}/BAG-v${info.version}.apk") { tr("Недоверенный APK") }
+        check(dir.mkdirs() || dir.isDirectory) { tr("Не удалось подготовить папку обновления") }
         cleanup()
-        check(StatFs(dir.absolutePath).availableBytes >= info.size * 2 + 32L * 1024 * 1024) { "Недостаточно свободного места" }
+        check(StatFs(dir.absolutePath).availableBytes >= info.size * 2 + 32L * 1024 * 1024) { tr("Недостаточно свободного места") }
         val file = File(dir, "verified.apk")
         val digest = MessageDigest.getInstance("SHA-256")
         try {
             response(info.apkUrl).use { r ->
-                check(r.isSuccessful) { "Ошибка загрузки: ${r.code}" }
+                check(r.isSuccessful) { tr("Ошибка загрузки: ⟦1⟧", r.code) }
                 val body = checkNotNull(r.body)
-                check(body.contentLength() == -1L || body.contentLength() == info.size) { "Размер APK не совпадает" }
+                check(body.contentLength() == -1L || body.contentLength() == info.size) { tr("Размер APK не совпадает") }
                 var sum = 0L; var last = -1
                 body.byteStream().use { input ->
                     file.outputStream().use { out ->
@@ -290,7 +290,7 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
                             val n = input.read(buf)
                             if (n < 0) break
                             sum += n
-                            check(sum <= info.size) { "APK превышает заявленный размер" }
+                            check(sum <= info.size) { tr("APK превышает заявленный размер") }
                             digest.update(buf, 0, n)
                             out.write(buf, 0, n)
                             val p = sum.toFloat() / info.size
@@ -302,9 +302,9 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
                         out.fd.sync()
                     }
                 }
-                check(sum == info.size) { "APK загружен не полностью" }
+                check(sum == info.size) { tr("APK загружен не полностью") }
             }
-            check(hex(digest.digest()) == info.sha256) { "Контрольная сумма APK не совпадает" }
+            check(hex(digest.digest()) == info.sha256) { tr("Контрольная сумма APK не совпадает") }
             verifyArchive(file, info)
             return file
         } catch (e: Exception) {
@@ -323,16 +323,16 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
         val pm = ctx.packageManager
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val archive = pm.getPackageArchiveInfo(file.absolutePath, flags)
-            ?: error("Не удалось проверить APK")
+            ?: error(tr("Не удалось проверить APK"))
         val installed = pm.getPackageInfo(ctx.packageName, flags)
         val code = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
         val expected = setOf(UpdateMetadata.CERT)
         check(archive.packageName == ctx.packageName && archive.versionName == info.version && code == info.versionCode &&
             code > BuildConfig.VERSION_CODE && signatures(archive) == expected && signatures(installed) == expected) {
-            "Пакет, версия или сертификат APK не совпадают с установленным BAG"
+            tr("Пакет, версия или сертификат APK не совпадают с установленным BAG")
         }
         check((archive.applicationInfo?.flags ?: 0) and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) {
-            "Отладочная сборка не подходит для обновления"
+            tr("Отладочная сборка не подходит для обновления")
         }
     }
 
@@ -345,7 +345,7 @@ class Updater(private val ctx: Context, private val scope: CoroutineScope) {
         if (!prefs.edit().putInt("session", id).putString("sessionVersion", info.version)
                 .putLong("sessionVersionCode", info.versionCode).putLong("sessionStarted", System.currentTimeMillis()).commit()) {
             installer.abandonSession(id)
-            error("Не удалось сохранить состояние установки")
+            error(tr("Не удалось сохранить состояние установки"))
         }
         installer.openSession(id).use { session ->
             file.inputStream().use { input ->

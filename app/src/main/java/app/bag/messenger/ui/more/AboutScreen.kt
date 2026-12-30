@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.more
 
+import app.bag.messenger.i18n.tr
+
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -65,7 +67,7 @@ fun rememberInstallAction(): (UpdateInfo) -> Unit {
     return { info ->
         if (!ctx.packageManager.canRequestPackageInstalls()) {
             ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")))
-            actions.toast("Разрешите установку обновлений для BAG и нажмите «Обновить» снова")
+            actions.toast(tr("Разрешите установку обновлений для BAG и нажмите «Обновить» снова"))
         } else updater.install(info)
     }
 }
@@ -81,7 +83,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenDeveloper: () -> Unit) {
     // survives Back from the password screen, and resets on a fresh About visit.
     var logoTaps by rememberSaveable { mutableIntStateOf(0) }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("О приложении") }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) }) { pad ->
+    Scaffold(topBar = { TopAppBar(title = { Text(tr("О приложении")) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Назад")) } }) }) { pad ->
         Column(
             Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -94,35 +96,35 @@ fun AboutScreen(onBack: () -> Unit, onOpenDeveloper: () -> Unit) {
             )
             Text("BAG", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text("Blocked Access Guard", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Версия ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+            Text(tr("Версия ⟦1⟧", BuildConfig.VERSION_NAME), style = MaterialTheme.typography.titleMedium)
             Text(
-                "Мессенджер с шифрованием аудио- и видеозвонков: соединение между устройствами напрямую или через ретранслятор TURN. " +
-                    "Чаты, контакты, статусы и профиль со своим фото.",
+                tr("Мессенджер с шифрованием аудио- и видеозвонков: соединение между устройствами напрямую или через ретранслятор TURN. ") +
+                    tr("Чаты, контакты, статусы и профиль со своим фото."),
                 textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
 
             when (val s = st) {
-                is UpdateState.Checking -> { CircularProgressIndicator(); Text("Проверяем обновления…"); OutlinedButton({ updater.cancel() }) { Text("Отмена") } }
-                is UpdateState.UpToDate -> Text("У вас установлена последняя версия", color = MaterialTheme.colorScheme.primary)
+                is UpdateState.Checking -> { CircularProgressIndicator(); Text(tr("Проверяем обновления…")); OutlinedButton({ updater.cancel() }) { Text(tr("Отмена")) } }
+                is UpdateState.UpToDate -> Text(tr("У вас установлена последняя версия"), color = MaterialTheme.colorScheme.primary)
                 is UpdateState.Error -> Text(s.message, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-                is UpdateState.Available -> UpdateCard(s.info) { Button({ install(s.info) }, Modifier.fillMaxWidth()) { Text("Обновить") } }
+                is UpdateState.Available -> UpdateCard(s.info) { Button({ install(s.info) }, Modifier.fillMaxWidth()) { Text(tr("Обновить")) } }
                 is UpdateState.Downloading -> UpdateCard(s.info) {
                     LinearProgressIndicator(progress = { s.progress }, Modifier.fillMaxWidth())
-                    Text("Загрузка… ${(s.progress * 100).toInt()}%")
-                    OutlinedButton({ updater.cancel() }) { Text("Отмена") }
+                    Text(tr("Загрузка… ⟦1⟧%", (s.progress * 100).toInt()))
+                    OutlinedButton({ updater.cancel() }) { Text(tr("Отмена")) }
                 }
                 is UpdateState.Installing -> UpdateCard(s.info) {
                     CircularProgressIndicator()
-                    Text("Подпись и целостность APK проверены. Решение о безопасности принимает Android и Google Play Защита.")
-                    Text("Если защита предупреждает об угрозе, отмените установку и сообщите разработчику.", style = MaterialTheme.typography.bodySmall)
-                    if (s.confirmAvailable) OutlinedButton({ updater.openConfirmation() }) { Text("Открыть установщик") }
+                    Text(tr("Подпись и целостность APK проверены. Решение о безопасности принимает Android и Google Play Защита."))
+                    Text(tr("Если защита предупреждает об угрозе, отмените установку и сообщите разработчику."), style = MaterialTheme.typography.bodySmall)
+                    if (s.confirmAvailable) OutlinedButton({ updater.openConfirmation() }) { Text(tr("Открыть установщик")) }
                 }
                 UpdateState.Idle -> {}
             }
 
             val busy = st is UpdateState.Checking || st is UpdateState.Downloading || st is UpdateState.Installing
-            OutlinedButton({ updater.check() }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Проверить обновления") }
+            OutlinedButton({ updater.check() }, Modifier.fillMaxWidth(), enabled = !busy) { Text(tr("Проверить обновления")) }
 
             Row(
                 Modifier.fillMaxWidth().clickable { repo.updateSettings { it.copy(autoUpdate = !it.autoUpdate) } },
@@ -130,11 +132,11 @@ fun AboutScreen(onBack: () -> Unit, onOpenDeveloper: () -> Unit) {
             ) {
                 Checkbox(app.settings.autoUpdate, { v -> repo.updateSettings { it.copy(autoUpdate = v) } })
                 Spacer(Modifier.width(4.dp))
-                Text("Автоматически проверять обновления")
+                Text(tr("Автоматически проверять обновления"))
             }
             if (isDeveloperButtonVisible(logoTaps)) {
                 OutlinedButton(onOpenDeveloper, Modifier.fillMaxWidth().testTag("bag-about-developer")
-                    .semantics { testTagsAsResourceId = true }) { Text("Разработчик") }
+                    .semantics { testTagsAsResourceId = true }) { Text(tr("Разработчик")) }
             }
         }
     }
@@ -144,10 +146,10 @@ fun AboutScreen(onBack: () -> Unit, onOpenDeveloper: () -> Unit) {
 private fun UpdateCard(info: UpdateInfo, content: @Composable () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("Доступно обновление", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(tr("Доступно обновление"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             if (info.notes.isNotBlank()) Text(info.notes, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             content()
-            Text("Версия обновления: ${info.version}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr("Версия обновления: ⟦1⟧", info.version), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

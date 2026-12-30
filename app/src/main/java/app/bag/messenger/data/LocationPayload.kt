@@ -33,7 +33,7 @@ internal fun parseBagLocation(text: String): BagLocation? {
 }
 
 internal fun locationDisplayText(text: String): String =
-    if (parseBagLocation(text) != null) "Геопозиция" else text
+    if (parseBagLocation(text) != null) tr("Геопозиция") else text
 
 /** A map viewport uses a coarse fixed zoom. Only tile indices go to the tile server;
  * the precise point is used locally to position the pin. */

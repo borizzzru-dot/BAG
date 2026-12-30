@@ -78,7 +78,7 @@ internal fun ExpandableAttachmentSheet(
                 Box(
                     Modifier.align(Alignment.TopCenter).fillMaxWidth().height(available - sheetHeight)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dismissLatest() }
-                        .semantics { contentDescription = "Закрыть вложения" },
+                        .semantics { contentDescription = tr("Закрыть вложения") },
                 )
             }
             Surface(
@@ -91,7 +91,7 @@ internal fun ExpandableAttachmentSheet(
             ) {
                 Column(Modifier.fillMaxSize().navigationBarsPadding()) {
                     val expand = anchor < ATTACHMENT_SHEET_FULL
-                    val handleAction = if (expand) "Развернуть панель до 100%" else "Свернуть панель до 60%"
+                    val handleAction = if (expand) tr("Развернуть панель до 100%") else tr("Свернуть панель до 60%")
                     Box(
                         Modifier.fillMaxWidth().height(36.dp)
                             .pointerInput(availablePx, threshold) {

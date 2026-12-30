@@ -209,7 +209,7 @@ class VideoNoteController(private val ctx: Context) {
                 preview = pr; capture = vc
                 p.bindToLifecycle(owner, selector, pr, vc)
                 startRecording()
-            }.onFailure { finish(null, "Не удалось включить камеру") }
+            }.onFailure { finish(null, tr("Не удалось включить камеру")) }
         }, ContextCompat.getMainExecutor(ctx))
     }
 
@@ -235,12 +235,12 @@ class VideoNoteController(private val ctx: Context) {
                             millis = event.recordingStats.recordedDurationNanos / 1_000_000L
                             seconds.intValue = (millis / 1000L).toInt().coerceAtMost(MAX_SEC)
                             val valid = !event.hasError() && millis >= 350L && f.isFile && f.length() in 1..2_000_000L
-                            finish(if (valid) f else null, if (event.hasError()) "Не удалось сохранить видеокружок" else "Видеокружок слишком короткий или превышает 2 МБ")
+                            finish(if (valid) f else null, if (event.hasError()) tr("Не удалось сохранить видеокружок") else tr("Видеокружок слишком короткий или превышает 2 МБ"))
                         }
                         else -> Unit
                     }
                 }
-        }.onFailure { finish(null, "Не удалось начать запись видеокружка") }
+        }.onFailure { finish(null, tr("Не удалось начать запись видеокружка")) }
     }
 
     /** Stop and prepare a preview, not an outgoing message. */
@@ -263,13 +263,13 @@ class VideoNoteController(private val ctx: Context) {
         if (r != null) {
             // Finalize may still arrive after cancel. The transaction gates the result.
             stopIssued = true
-            runCatching { r.stop() }.onFailure { finish(null, "Не удалось завершить запись") }
+            runCatching { r.stop() }.onFailure { finish(null, tr("Не удалось завершить запись")) }
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                if (!finalized) finish(null, "Камера не завершила запись вовремя")
+                if (!finalized) finish(null, tr("Камера не завершила запись вовремя"))
             }, 5000L)
         } else if (!finalized && !stopIssued) {
             // Do not wait indefinitely for a camera that has not bound yet.
-            finish(null, "Камера ещё не успела начать запись")
+            finish(null, tr("Камера ещё не успела начать запись"))
         }
     }
 
@@ -286,7 +286,7 @@ class VideoNoteController(private val ctx: Context) {
         if (keep) draft = result else {
             result?.delete()
             file?.delete()
-            if (!wasCancelled) error = failure ?: "Запись видеокружка не завершилась"
+            if (!wasCancelled) error = failure ?: tr("Запись видеокружка не завершилась")
         }
         file = null
         releaseOwned()
@@ -311,7 +311,7 @@ fun VideoNotePreview(controller: VideoNoteController, owner: LifecycleOwner, mod
     Box(
         modifier.clip(CircleShape).background(androidx.compose.ui.graphics.Color.Black)
             .border(3.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.92f), CircleShape)
-            .semantics { contentDescription = "Предпросмотр видеокружка" },
+            .semantics { contentDescription = tr("Предпросмотр видеокружка") },
     ) {
         androidx.compose.runtime.key(controller) {
             AndroidView(
@@ -359,10 +359,10 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit, fwd: String? = null) {
     val working = tKey != null && tKey in busy
     if (askModel) androidx.compose.material3.AlertDialog(
         onDismissRequest = { askModel = false },
-        title = { Text("Расшифровка голосовых") },
-        text = { Text("Текст распознаётся на самом телефоне, звук никуда не отправляется. Один раз нужно скачать языковую модель (около ${app.bag.messenger.data.Transcriber.MODEL_MB} МБ). Для распаковки нужно около 200 МБ свободного места. Лучше по Wi‑Fi. Распознаются записи не длиннее 10 минут.") },
-        confirmButton = { androidx.compose.material3.TextButton({ askModel = false; a.path?.let { app.bag.messenger.data.Transcriber.request(appCtx, it) } }) { Text("Скачать и расшифровать") } },
-        dismissButton = { androidx.compose.material3.TextButton({ askModel = false }) { Text("Отмена") } },
+        title = { Text(tr("Расшифровка голосовых")) },
+        text = { Text(tr("Текст распознаётся на самом телефоне, звук никуда не отправляется. Один раз нужно скачать языковую модель (около ⟦1⟧ МБ). Для распаковки нужно около 200 МБ свободного места. Лучше по Wi‑Fi. Распознаются записи не длиннее 10 минут.", app.bag.messenger.data.Transcriber.MODEL_MB)) },
+        confirmButton = { androidx.compose.material3.TextButton({ askModel = false; a.path?.let { app.bag.messenger.data.Transcriber.request(appCtx, it) } }) { Text(tr("Скачать и расшифровать")) } },
+        dismissButton = { androidx.compose.material3.TextButton({ askModel = false }) { Text(tr("Отмена")) } },
     )
     LaunchedEffect(Unit) { Played.load(appCtx) }
     val dur by androidx.compose.runtime.produceState(0, a.path) { value = a.path?.takeIf { File(it).exists() }?.let { mediaDurationMs(it) } ?: 0 }
@@ -387,7 +387,7 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit, fwd: String? = null) {
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 val shown = if (playing) pos else if (total > 0) total else dur
                 Text(
-                    if (shown > 0) clock(shown / 1000) else "Голосовое сообщение",
+                    if (shown > 0) clock(shown / 1000) else tr("Голосовое сообщение"),
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (!Played.has(a.path) && a.path != null) UnplayedDot(MaterialTheme.colorScheme.primary)
@@ -399,18 +399,18 @@ fun VoiceBubble(a: Attachment, onMissing: () -> Unit, fwd: String? = null) {
         if (transcript != null) {
             Text(transcript, Modifier.padding(top = 6.dp).widthIn(max = 240.dp), style = MaterialTheme.typography.bodyMedium)
             Text(
-                "Скрыть расшифровку", Modifier.clickable { app.bag.messenger.data.Transcriber.clear(appCtx, a.path) }.padding(top = 2.dp),
+                tr("Скрыть расшифровку"), Modifier.clickable { app.bag.messenger.data.Transcriber.clear(appCtx, a.path) }.padding(top = 2.dp),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
             )
         } else if (working) {
             Text(
-                if (dl != null) "Скачиваю модель: $dl%" else "Расшифровываю…", Modifier.padding(top = 4.dp),
+                if (dl != null) tr("Скачиваю модель: ⟦1⟧%", dl) else tr("Расшифровываю…"), Modifier.padding(top = 4.dp),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            androidx.compose.material3.TextButton({ app.bag.messenger.data.Transcriber.cancel(a.path) }) { Text("Отменить") }
+            androidx.compose.material3.TextButton({ app.bag.messenger.data.Transcriber.cancel(a.path) }) { Text(tr("Отменить")) }
         } else {
             Text(
-                "Aa Расшифровать",
+                tr("Aa Расшифровать"),
                 Modifier.clickable {
                     if (app.bag.messenger.data.Transcriber.modelReady(appCtx)) app.bag.messenger.data.Transcriber.request(appCtx, a.path) else askModel = true
                 }.padding(top = 4.dp),

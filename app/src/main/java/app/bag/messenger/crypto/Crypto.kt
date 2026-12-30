@@ -66,7 +66,7 @@ object Crypto {
 
     /** Общий ключ двух аккаунтов (одинаков с обеих сторон). */
     fun sharedKey(myPrivB64: String, peerPubB64: String): ByteArray {
-        require(isValidPrivateKey(myPrivB64) && isValidPublicKey(peerPubB64)) { "Некорректный ключ P-256" }
+        require(isValidPrivateKey(myPrivB64) && isValidPublicKey(peerPubB64)) { tr("Некорректный ключ P-256") }
         val kf = KeyFactory.getInstance("EC")
         val priv = kf.generatePrivate(PKCS8EncodedKeySpec(b64d.decode(myPrivB64)))
         val pub = kf.generatePublic(X509EncodedKeySpec(b64d.decode(peerPubB64)))

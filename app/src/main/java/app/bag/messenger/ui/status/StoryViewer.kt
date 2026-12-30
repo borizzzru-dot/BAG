@@ -2,6 +2,8 @@
 
 package app.bag.messenger.ui.status
 
+import app.bag.messenger.i18n.tr
+
 import android.content.ContentValues
 import android.content.Context
 import android.os.Build
@@ -254,42 +256,42 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
                     Box(Modifier.clip(CircleShape).clickable(enabled = !mine) { onOpenChat(st.authorId) }) { Avatar(nm(st.authorId), st.authorId, 40.dp) }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(if (mine) "Мой статус" else nm(st.authorId), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (mine) tr("Мой статус") else nm(st.authorId), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             val src = st.repostFrom
                             if (src != null) {
                                 Icon(Icons.Default.Repeat, null, Modifier.size(15.dp), tint = Color.White.copy(alpha = 0.85f))
                                 Spacer(Modifier.width(4.dp))
                                 Text(nm(src) + " · " + listTime(st.repostTime), color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            } else Text((if (pendingStory) "Ожидает отправки" else listTime(st.time)) + " · ${index + 1}/${stories.size}", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            } else Text((if (pendingStory) tr("Ожидает отправки") else listTime(st.time)) + " · ${index + 1}/${stories.size}", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    IconButton({ paused = !paused }) { Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (paused) "Продолжить просмотр" else "Пауза", tint = Color.White) }
+                    IconButton({ paused = !paused }) { Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (paused) tr("Продолжить просмотр") else tr("Пауза"), tint = Color.White) }
                     Box {
-                        IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню", tint = Color.White) }
+                        IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, tr("Меню"), tint = Color.White) }
                         DropdownMenu(menu, { menu = false }) {
-                            if (st.text.isNotBlank()) DropdownMenuItem({ Text("Читать текст полностью") }, { menu = false; sheet = "text" })
-                            if (st.text.isNotBlank()) DropdownMenuItem({ Text("Копировать текст") }, { menu = false; clip.setText(AnnotatedString(st.text)); actions.toast("Текст скопирован") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) })
-                            if (st.img != null) DropdownMenuItem({ Text("Сохранить фото") }, {
+                            if (st.text.isNotBlank()) DropdownMenuItem({ Text(tr("Читать текст полностью")) }, { menu = false; sheet = "text" })
+                            if (st.text.isNotBlank()) DropdownMenuItem({ Text(tr("Копировать текст")) }, { menu = false; clip.setText(AnnotatedString(st.text)); actions.toast(tr("Текст скопирован")) }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) })
+                            if (st.img != null) DropdownMenuItem({ Text(tr("Сохранить фото")) }, {
                                 menu = false
                                 scope.launch {
                                     val ok = withContext(Dispatchers.IO) { repo.storyPhotoBytes(st)?.let { savePhotoToGallery(ctx, it) } ?: false }
-                                    actions.toast(if (ok) "Фото сохранено в галерею" else "Не удалось сохранить фото")
+                                    actions.toast(if (ok) tr("Фото сохранено в галерею") else tr("Не удалось сохранить фото"))
                                 }
                             }, leadingIcon = { Icon(Icons.Default.Download, null) })
-                            DropdownMenuItem({ Text("Переслать…") }, { menu = false; sheet = "share" }, leadingIcon = { Icon(Icons.Default.Share, null) })
+                            DropdownMenuItem({ Text(tr("Переслать…")) }, { menu = false; sheet = "share" }, leadingIcon = { Icon(Icons.Default.Share, null) })
                             if (!mine) {
-                                DropdownMenuItem({ Text("Опубликовать у себя") }, { menu = false; scope.launch { val ok = repo.repostStory(st); actions.toast(if (ok) "Статус добавлен в ваши истории" else "Не удалось опубликовать: проверьте лимит и аудиторию") } }, leadingIcon = { Icon(Icons.Default.Repeat, null) })
-                                DropdownMenuItem({ Text("Открыть чат") }, { menu = false; onOpenChat(st.authorId) }, leadingIcon = { Icon(Icons.Outlined.ChatBubbleOutline, null) })
-                                DropdownMenuItem({ Text("Скрыть статусы контакта") }, {
+                                DropdownMenuItem({ Text(tr("Опубликовать у себя")) }, { menu = false; scope.launch { val ok = repo.repostStory(st); actions.toast(if (ok) tr("Статус добавлен в ваши истории") else tr("Не удалось опубликовать: проверьте лимит и аудиторию")) } }, leadingIcon = { Icon(Icons.Default.Repeat, null) })
+                                DropdownMenuItem({ Text(tr("Открыть чат")) }, { menu = false; onOpenChat(st.authorId) }, leadingIcon = { Icon(Icons.Outlined.ChatBubbleOutline, null) })
+                                DropdownMenuItem({ Text(tr("Скрыть статусы контакта")) }, {
                                     menu = false; repo.hideStoryAuthor(st.authorId, true)
-                                    actions.toast("Статусы скрыты. Вернуть их можно в разделе «Статусы»"); next()
+                                    actions.toast(tr("Статусы скрыты. Вернуть их можно в разделе «Статусы»")); next()
                                 }, leadingIcon = { Icon(Icons.Default.VisibilityOff, null) })
-                            } else DropdownMenuItem({ Text("Удалить статус", color = MaterialTheme.colorScheme.error) }, { menu = false; confirmDelete = true },
+                            } else DropdownMenuItem({ Text(tr("Удалить статус"), color = MaterialTheme.colorScheme.error) }, { menu = false; confirmDelete = true },
                                 leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) })
                         }
                     }
-                    IconButton(close) { Icon(Icons.Default.Close, "Закрыть истории", tint = Color.White) }
+                    IconButton(close) { Icon(Icons.Default.Close, tr("Закрыть истории"), tint = Color.White) }
                 }
             }
 
@@ -298,9 +300,9 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
             BoxWithConstraints(
                 Modifier.weight(1f).fillMaxWidth().semantics {
                     customActions = listOf(
-                        CustomAccessibilityAction("Предыдущая история") { latestPrev(); true },
-                        CustomAccessibilityAction("Следующая история") { latestNext(); true },
-                        CustomAccessibilityAction("Следующий автор") { latestSwipe(1); true }
+                        CustomAccessibilityAction(tr("Предыдущая история")) { latestPrev(); true },
+                        CustomAccessibilityAction(tr("Следующая история")) { latestNext(); true },
+                        CustomAccessibilityAction(tr("Следующий автор")) { latestSwipe(1); true }
                     )
                 }.pointerInput(storyKey) {
                     awaitEachGesture {
@@ -341,10 +343,10 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
             ) {
                 when {
                     image.loading -> CircularProgressIndicator(color = Color.White)
-                    bmp != null -> Image(bmp, "Фото истории", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    bmp != null -> Image(bmp, tr("Фото истории"), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                     else -> {
                         val font = storyTextSize(st.text.length, maxHeight.value, maxWidth.value)
-                        Text(st.text.ifBlank { "Не удалось загрузить фото" }, color = Color.White, fontSize = font.sp,
+                        Text(st.text.ifBlank { tr("Не удалось загрузить фото") }, color = Color.White, fontSize = font.sp,
                             fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp))
                     }
                 }
@@ -371,7 +373,7 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
                     StoryPill({ sheet = "comments" }) {
                         Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(16.dp), tint = Color.White)
                         Spacer(Modifier.width(6.dp))
-                        Text(if (commentCount == 0) "Комментарии" else "Комментарии · $commentCount", color = Color.White, fontSize = 14.sp)
+                        Text(if (commentCount == 0) tr("Комментарии") else tr("Комментарии · ⟦1⟧", commentCount), color = Color.White, fontSize = 14.sp)
                     }
                 }
                 if (mine) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -388,10 +390,10 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    IconButton({ sheet = "share" }) { Icon(Icons.Default.Share, "Переслать", tint = Color.White) }
+                    IconButton({ sheet = "share" }) { Icon(Icons.Default.Share, tr("Переслать"), tint = Color.White) }
                 } else Row(verticalAlignment = Alignment.CenterVertically) {
                     TextField(
-                        reply, { reply = it.take(500) }, placeholder = { Text("Ответить сообщением…") },
+                        reply, { reply = it.take(500) }, placeholder = { Text(tr("Ответить сообщением…")) },
                         modifier = Modifier.weight(1f).onFocusChanged { replyFocus = it.isFocused },
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Black.copy(alpha = 0.4f), unfocusedContainerColor = Color.Black.copy(alpha = 0.4f),
@@ -402,10 +404,10 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
                         shape = RoundedCornerShape(26.dp), singleLine = true,
                     )
                     if (reply.isNotBlank()) IconButton({
-                        repo.replyToStory(st, reply); reply = ""; focus.clearFocus(); actions.toast("Ответ отправлен в чат")
-                    }) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить", tint = Color.White) }
+                        repo.replyToStory(st, reply); reply = ""; focus.clearFocus(); actions.toast(tr("Ответ отправлен в чат"))
+                    }) { Icon(Icons.AutoMirrored.Filled.Send, tr("Отправить"), tint = Color.White) }
                     else {
-                        IconButton({ sheet = "share" }) { Icon(Icons.Default.Share, "Переслать", tint = Color.White) }
+                        IconButton({ sheet = "share" }) { Icon(Icons.Default.Share, tr("Переслать"), tint = Color.White) }
                         Box {
                             Box(
                                 Modifier.size(48.dp).clip(CircleShape).combinedClickable(
@@ -414,8 +416,8 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
                                 ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (myReact == null) Icon(Icons.Default.FavoriteBorder, "Реакция", tint = Color.White)
-                                else if (myReact == "❤") Icon(Icons.Default.Favorite, "Убрать реакцию", tint = HeartRed)
+                                if (myReact == null) Icon(Icons.Default.FavoriteBorder, tr("Реакция"), tint = Color.White)
+                                else if (myReact == "❤") Icon(Icons.Default.Favorite, tr("Убрать реакцию"), tint = HeartRed)
                                 else Text(myReact, fontSize = 24.sp)
                             }
                             DropdownMenu(emojiMenu, { emojiMenu = false }) {
@@ -433,17 +435,17 @@ internal fun StoryViewer(groups: List<List<Story>>, startGroup: Int, onClose: ()
     }
 
     if (confirmDelete) app.bag.messenger.ui.common.ConfirmDialog(
-        "Удалить историю?", "Она исчезнет из вашей ленты и лент пользователей после синхронизации.",
-        "Удалить", { repo.deleteStory(st.sid) }, { confirmDelete = false }
+        tr("Удалить историю?"), tr("Она исчезнет из вашей ленты и лент пользователей после синхронизации."),
+        tr("Удалить"), { repo.deleteStory(st.sid) }, { confirmDelete = false }
     )
 
     when (sheet) {
-        "text" -> AlertDialog(onDismissRequest = { sheet = null }, title = { Text("Текст истории") },
+        "text" -> AlertDialog(onDismissRequest = { sheet = null }, title = { Text(tr("Текст истории")) },
             text = { Text(st.text, Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton({ sheet = null }) { Text("Закрыть") } })
+            confirmButton = { TextButton({ sheet = null }) { Text(tr("Закрыть")) } })
         "comments" -> CommentsSheet(st) { sheet = null }
         "views" -> ViewsSheet(st) { sheet = null }
-        "share" -> ShareSheet(st, { sheet = null }) { sheet = null; actions.toast("Статус отправлен") }
+        "share" -> ShareSheet(st, { sheet = null }) { sheet = null; actions.toast(tr("Статус отправлен")) }
     }
 }
 
@@ -467,18 +469,18 @@ private fun CommentsSheet(st: Story, onDismiss: () -> Unit) {
     LaunchedEffect(list.size) { if (list.isNotEmpty()) listState.animateScrollToItem(list.lastIndex) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).navigationBarsPadding().imePadding()) {
-            Text(if (list.isEmpty()) "Комментарии" else "Комментарии · ${list.size}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            Text("Их видят автор статуса и все, кто смотрит этот статус.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            Text(if (list.isEmpty()) tr("Комментарии") else tr("Комментарии · ⟦1⟧", list.size), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            Text(tr("Их видят автор статуса и все, кто смотрит этот статус."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             HorizontalDivider(Modifier.padding(top = 8.dp))
             if (list.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("Комментариев пока нет. Напишите первым.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tr("Комментариев пока нет. Напишите первым."), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(vertical = 8.dp)) {
                 items(list, key = { it.cid }) { c -> CommentRow(c, canDelete = c.from == me || st.authorId == me) { repo.deleteStoryComment(c) } }
             }
             HorizontalDivider()
             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(text, { text = it.take(300) }, placeholder = { Text("Комментарий…") }, modifier = Modifier.weight(1f), maxLines = 3)
-                IconButton({ repo.commentStory(st, text); text = "" }, enabled = text.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить комментарий") }
+                OutlinedTextField(text, { text = it.take(300) }, placeholder = { Text(tr("Комментарий…")) }, modifier = Modifier.weight(1f), maxLines = 3)
+                IconButton({ repo.commentStory(st, text); text = "" }, enabled = text.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, tr("Отправить комментарий")) }
             }
         }
     }
@@ -489,7 +491,7 @@ private fun CommentRow(c: StoryComment, canDelete: Boolean, onDelete: () -> Unit
     val repo = LocalRepo.current
     val state by repo.state.collectAsStateWithLifecycle()
     val mine = c.from == repo.myId
-    val name = if (mine) "Вы" else repo.nameOf(c.from)
+    val name = if (mine) tr("Вы") else repo.nameOf(c.from)
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.Top) {
         Avatar(if (mine) state.profile?.name.orEmpty() else name, c.from, 36.dp)
         Spacer(Modifier.width(10.dp))
@@ -501,7 +503,7 @@ private fun CommentRow(c: StoryComment, canDelete: Boolean, onDelete: () -> Unit
             }
             Text(c.text)
         }
-        if (canDelete) IconButton(onDelete, Modifier.size(32.dp)) { Icon(Icons.Default.Delete, "Удалить комментарий", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (canDelete) IconButton(onDelete, Modifier.size(32.dp)) { Icon(Icons.Default.Delete, tr("Удалить комментарий"), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
@@ -515,10 +517,10 @@ private fun ViewsSheet(st: Story, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).navigationBarsPadding()) {
             val likes = stat?.reacts?.size ?: 0
-            Text("Просмотры · ${views.size}" + if (likes > 0) "   ❤ $likes" else "", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            Text("В списке только те, у кого включена отправка отметок о просмотре.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            Text(tr("Просмотры · ⟦1⟧", views.size) + if (likes > 0) "   ❤ $likes" else "", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            Text(tr("В списке только те, у кого включена отправка отметок о просмотре."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             HorizontalDivider(Modifier.padding(top = 8.dp))
-            if (views.isEmpty()) Text("Пока никто не смотрел", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
+            if (views.isEmpty()) Text(tr("Пока никто не смотрел"), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
             else LazyColumn(contentPadding = PaddingValues(vertical = 6.dp)) {
                 items(views, key = { it.key }) { e ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -543,7 +545,7 @@ private fun ShareSheet(st: Story, onDismiss: () -> Unit, onSent: () -> Unit) {
     val state by repo.state.collectAsStateWithLifecycle()
     val targets = (state.chats.map { it.id } + state.contacts.map { it.id }).distinct().filterNot { it in state.departedGroups }
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Text("Переслать в…", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        Text(tr("Переслать в…"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         LazyColumn(Modifier.heightIn(max = 440.dp).navigationBarsPadding()) {
             items(targets, key = { it }) { id ->
                 Row(Modifier.fillMaxWidth().clickable { repo.shareStory(id, st); onSent() }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {

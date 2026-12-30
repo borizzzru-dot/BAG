@@ -113,10 +113,10 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
     val total = s.members.size + 1
     val connected = s.peers.count { it.state != LegState.CONNECTING } + 1
     val status = when {
-        ringingIn -> if (s.video) "Входящий групповой видеозвонок" else "Входящий групповой звонок"
-        s.startedAt != null -> durationText(elapsed) + " · $connected из $total" + if (s.sharing) " · вы показываете экран" else ""
-        s.pending.isNotEmpty() -> "Вызов…"
-        else -> "Соединение…"
+        ringingIn -> if (s.video) tr("Входящий групповой видеозвонок") else tr("Входящий групповой звонок")
+        s.startedAt != null -> durationText(elapsed) + tr(" · ⟦1⟧ из ⟦2⟧", connected, total) + if (s.sharing) tr(" · вы показываете экран") else ""
+        s.pending.isNotEmpty() -> tr("Вызов…")
+        else -> tr("Соединение…")
     }
 
     val pip by app.bag.messenger.PipState.active.collectAsStateWithLifecycle()
@@ -142,19 +142,19 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
                 Text(title, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 24.dp, start = 24.dp, end = 24.dp))
                 Text(status, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
                 Text(
-                    "Приглашает: ${repo.nameOf(s.from)} · участников: $total",
+                    tr("Приглашает: ⟦1⟧ · участников: ⟦2⟧", repo.nameOf(s.from), total),
                     color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp),
                 )
             }
         } else {
             val tiles = buildList {
-                add(Tile("me", "Вы", me, if (s.camOn) local else null, shouldMirrorPreview(localCameraContent(front), cfg.vidMirrorSelf, cfg.vidMirrorRemote), "", false))
+                add(Tile("me", tr("Вы"), me, if (s.camOn) local else null, shouldMirrorPreview(localCameraContent(front), cfg.vidMirrorSelf, cfg.vidMirrorRemote), "", false))
                 s.peers.forEach { p ->
-                    val st = when (p.state) { LegState.CONNECTING -> "соединение…"; LegState.WEAK -> "слабая связь"; LegState.CONNECTED -> "" }
+                    val st = when (p.state) { LegState.CONNECTING -> tr("соединение…"); LegState.WEAK -> tr("слабая связь"); LegState.CONNECTED -> "" }
                     add(Tile(p.id, repo.nameOf(p.id), p.id, p.video, shouldMirrorPreview(remoteVideoContent(p.sharing), cfg.vidMirrorSelf, cfg.vidMirrorRemote), st, p.sharing))
                 }
                 s.pending.filter { id -> s.peers.none { it.id == id } }.forEach { id ->
-                    add(Tile("w$id", repo.nameOf(id), id, null, false, "вызов…", false))
+                    add(Tile("w$id", repo.nameOf(id), id, null, false, tr("вызов…"), false))
                 }
             }
             val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -180,7 +180,7 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
             enter = fadeIn(), exit = fadeOut(),
         ) {
             Row(Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onMinimize) { Icon(Icons.Default.KeyboardArrowDown, "Свернуть", tint = Color.White) }
+                IconButton(onMinimize) { Icon(Icons.Default.KeyboardArrowDown, tr("Свернуть"), tint = Color.White) }
                 if (!ringingIn) Column(Modifier.weight(1f)) {
                     Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(status, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
@@ -190,7 +190,7 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
                     QualityBadge(s.peers.mapNotNull { p -> qs[p.id]?.let { repo.nameOf(p.id) to it } }, relay = false)
                 }
                 if (s.phase == GPhase.ACTIVE && total < GROUP_MAX) {
-                    IconButton({ addDialog = true }) { Icon(Icons.Default.PersonAdd, "Добавить участника", tint = Color.White) }
+                    IconButton({ addDialog = true }) { Icon(Icons.Default.PersonAdd, tr("Добавить участника"), tint = Color.White) }
                 }
             }
         }
@@ -203,23 +203,23 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
             Column(Modifier.navigationBarsPadding().padding(bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (ringingIn) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 56.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        RoundButton(Icons.Default.CallEnd, "Отклонить", GRed) { gcalls.decline() }
-                        RoundButton(if (s.video) Icons.Default.Videocam else Icons.Default.Call, "Принять", GGreen) { actions.acceptGroupCall() }
+                        RoundButton(Icons.Default.CallEnd, tr("Отклонить"), GRed) { gcalls.decline() }
+                        RoundButton(if (s.video) Icons.Default.Videocam else Icons.Default.Call, tr("Принять"), GGreen) { actions.acceptGroupCall() }
                     }
                 } else {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                        Toggle(if (s.micOn) Icons.Default.Mic else Icons.Default.MicOff, "Микрофон", s.micOn) { gcalls.toggleMic() }
+                        Toggle(if (s.micOn) Icons.Default.Mic else Icons.Default.MicOff, tr("Микрофон"), s.micOn) { gcalls.toggleMic() }
                         val camLit = s.camOn && local != null
-                        Toggle(if (camLit) Icons.Default.Videocam else Icons.Default.VideocamOff, "Камера", camLit) {
+                        Toggle(if (camLit) Icons.Default.Videocam else Icons.Default.VideocamOff, tr("Камера"), camLit) {
                             if (camLit) gcalls.toggleCamera() else actions.enableGroupCamera()
                         }
-                        if (camLit) Toggle(Icons.Default.Cameraswitch, "Переключить камеру", false) { gcalls.switchCamera() }
-                        Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, "Громкая связь", s.speakerOn) { gcalls.toggleSpeaker() }
+                        if (camLit) Toggle(Icons.Default.Cameraswitch, tr("Переключить камеру"), false) { gcalls.switchCamera() }
+                        Toggle(if (s.speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff, tr("Громкая связь"), s.speakerOn) { gcalls.toggleSpeaker() }
                         if (s.phase == GPhase.ACTIVE) Toggle(
                             if (s.sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
-                            if (s.sharing) "Остановить показ экрана" else "Показать экран", s.sharing,
+                            if (s.sharing) tr("Остановить показ экрана") else tr("Показать экран"), s.sharing,
                         ) { if (s.sharing) gcalls.stopScreenShare() else actions.shareScreen() }
-                        RoundButton(Icons.Default.CallEnd, "Завершить", GRed) { gcalls.leave() }
+                        RoundButton(Icons.Default.CallEnd, tr("Завершить"), GRed) { gcalls.leave() }
                     }
                 }
             }
@@ -230,9 +230,9 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
         val candidates = appState.contacts.filter { it.id != me && it.id !in s.members }
         AlertDialog(
             onDismissRequest = { addDialog = false },
-            title = { Text("Добавить в звонок") },
+            title = { Text(tr("Добавить в звонок")) },
             text = {
-                if (candidates.isEmpty()) Text("Все ваши контакты уже в звонке.")
+                if (candidates.isEmpty()) Text(tr("Все ваши контакты уже в звонке."))
                 else Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
                     candidates.forEach { c ->
                         Row(Modifier.fillMaxWidth().clickable { gcalls.invite(c.id); addDialog = false }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -243,7 +243,7 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
                     }
                 }
             },
-            confirmButton = { TextButton({ addDialog = false }) { Text("Закрыть") } },
+            confirmButton = { TextButton({ addDialog = false }) { Text(tr("Закрыть")) } },
         )
     }
 }
@@ -286,10 +286,10 @@ fun GroupCallPicker(members: List<String>, video: Boolean, onStart: (List<String
     val max = GROUP_MAX - 1
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (video) "Групповой видеозвонок" else "Групповой звонок") },
+        title = { Text(if (video) tr("Групповой видеозвонок") else tr("Групповой звонок")) },
         text = {
             Column {
-                Text("В звонке может быть до $GROUP_MAX человек, включая вас. Выберите до $max участников.", style = MaterialTheme.typography.bodyMedium)
+                Text(tr("В звонке может быть до ⟦1⟧ человек, включая вас. Выберите до ⟦2⟧ участников.", GROUP_MAX, max), style = MaterialTheme.typography.bodyMedium)
                 Column(Modifier.padding(top = 8.dp).heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
                     members.forEach { id ->
                         val on = id in chosen
@@ -304,7 +304,7 @@ fun GroupCallPicker(members: List<String>, video: Boolean, onStart: (List<String
                 }
             }
         },
-        confirmButton = { TextButton({ onStart(chosen.toList()) }, enabled = chosen.isNotEmpty()) { Text("Позвонить") } },
-        dismissButton = { TextButton(onDismiss) { Text("Отмена") } },
+        confirmButton = { TextButton({ onStart(chosen.toList()) }, enabled = chosen.isNotEmpty()) { Text(tr("Позвонить")) } },
+        dismissButton = { TextButton(onDismiss) { Text(tr("Отмена")) } },
     )
 }
