@@ -1,12 +1,12 @@
-name: Desktop (Windows)
+name: QA only - published Windows 0.8.1 with Android PR36
 
 on:
   push:
-    branches: [main, "candidate/windows-*"]
+    branches: ["candidate/windows-stable-081-qa"]
     paths: ['desktop/**', 'server/server.js', '.github/workflows/desktop.yml']
-  pull_request:
-    paths: ['desktop/**', 'server/server.js']
   workflow_dispatch:
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -37,7 +37,6 @@ jobs:
           retention-days: 5
 
   build:
-    needs: test
     runs-on: windows-latest
     timeout-minutes: 35
     defaults: { run: { working-directory: desktop } }
@@ -59,9 +58,8 @@ jobs:
             & .\node_modules\.bin\electron.cmd test/dpapi-windows.cjs verify $dir
             if ($LASTEXITCODE -ne 0) { throw "DPAPI restart verification failed" }
           } finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
-      - run: npm run dist
-      - name: Verify packaged Setup upgrade and Portable launch (isolated Windows fixture)
-        run: node ../.github/scripts/verify-windows-candidate.mjs
+      - name: Verify actual released Setup, in-app download from old executable and Portable
+        run: node ../.github/scripts/verify-windows-stable-qa.mjs
       - name: Candidate verification screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -70,8 +68,3 @@ jobs:
           path: ${{ runner.temp }}/bag-candidate-*-fixture/*.png
           if-no-files-found: ignore
           retention-days: 5
-      - uses: actions/upload-artifact@v4
-        with:
-          name: BAG-Windows
-          path: |
-            desktop/release/BAG-*.exe
