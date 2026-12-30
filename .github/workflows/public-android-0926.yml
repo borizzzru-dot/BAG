@@ -1,0 +1,48 @@
+name: Verify public Android v0.9.26 downloads
+on:
+  push:
+    branches: [verify/android-0926-a781f940b2]
+    paths: [.github/workflows/public-android-0926.yml]
+permissions: {}
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Match unauthenticated Android updater view with release files and verify complete public APK
+        run: |
+          set -euo pipefail
+          root='https://github.com/borizzzru-dot/BAG/releases/download/v0.9.26'
+          api='https://api.github.com/repos/borizzzru-dot/BAG'
+          fetch() { curl --retry 3 --retry-all-errors --retry-delay 4 --max-time 90 --proto '=https' --proto-redir '=https' -fsSL "$1" -o "$2"; }
+          fetch "$api/releases?per_page=100&page=1" releases.json
+          fetch "$api/git/ref/tags/v0.9.26" ref.json
+          for suffix in apk json sha256; do
+            fetch "$root/BAG-v0.9.26.$suffix" "BAG-v0.9.26.$suffix"
+          done
+          sha256sum --check BAG-v0.9.26.sha256
+          python3 - <<'PY'
+          import json,hashlib,os
+          tag='v0.9.26'
+          def read(name):
+              with open(name) as f: return json.load(f)
+          assert read('ref.json')['object']['sha']=='a781f940b22e18f52b4b43a82d8525f9b3750369'
+          rel=next(x for x in read('releases.json') if x['tag_name']==tag)
+          assert not rel['draft'] and not rel['prerelease']
+          meta=read('BAG-v0.9.26.json')
+          assert (meta['versionCode'],meta['versionName'],meta['tag'],meta['packageName'],meta['apk'])==(45,'0.9.26',tag,'app.bag.messenger','BAG-v0.9.26.apk')
+          assert meta['signerSha256']=='1765dadccc82a1cc1801cb59c06fa6b50c7082922ce604233dcfaf7faf92f976'
+          for ext in ['apk','json','sha256']:
+              f='BAG-v0.9.26.'+ext
+              asset=next(x for x in rel['assets'] if x['name']==f)
+              assert asset['browser_download_url']=='https://github.com/borizzzru-dot/BAG/releases/download/v0.9.26/'+f
+              assert asset['size']==os.stat(f).st_size and asset['state']=='uploaded'
+              with open(f,'rb') as stream: sha=hashlib.file_digest(stream,'sha256').hexdigest()
+              if asset.get('digest'): assert asset['digest']=='sha256:'+sha
+              if ext=='apk': assert meta['sha256']==sha and meta['size']==asset['size']
+          print('PUBLIC_APK_VERIFIED',meta)
+          PY
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --print-certs BAG-v0.9.26.apk | grep -F 'Signer #1 certificate SHA-256 digest: 1765dadccc82a1cc1801cb59c06fa6b50c7082922ce604233dcfaf7faf92f976'
+          "$tools/aapt" dump badging BAG-v0.9.26.apk | grep -F "package: name='app.bag.messenger' versionCode='45' versionName='0.9.26'"
+          "$tools/zipalign" -c -P 16 4 BAG-v0.9.26.apk
