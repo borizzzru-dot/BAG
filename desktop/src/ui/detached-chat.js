@@ -26,7 +26,7 @@ export function observeOwnerIntersection(node,callback,options,fallback=()=>{}){
 function signalOwnerDocument(node){node.dispatchEvent(new Event('bag-owner-document'));for(const n of node.querySelectorAll('[data-media-bound],[data-klipy-host]'))n.dispatchEvent(new Event('bag-owner-document'));}
 function syncTheme(doc){
   const src=document.documentElement,dst=doc.documentElement;
-  for(const a of ['theme','skin','fx','glassMode','glassQuality','glassDepth']){if(src.dataset[a]!=null)dst.dataset[a]=src.dataset[a];else delete dst.dataset[a];}
+  for(const a of ['layout','theme','skin','fx','glassMode','glassQuality','glassDepth']){if(src.dataset[a]!=null)dst.dataset[a]=src.dataset[a];else delete dst.dataset[a];}
   dst.style.cssText=src.style.cssText;
   dst.dataset.captionOverlay='off';dst.style.setProperty('--bag-caption-height','0px');
   const depth=document.querySelector('#bag-lens feDisplacementMap')?.getAttribute('scale');
@@ -83,7 +83,7 @@ export function createDetachedChat({native,node,title,onRedock,onFocus,onKey,bef
     const back=doc.createElement('button');back.className='btn';back.type='button';back.textContent='Вернуть чат';back.onclick=()=>redock();tools.append(back);
     shell.append(tools);root.append(shell);doc.body.append(root);
     const toasts=doc.createElement('div');toasts.id='toasts';doc.body.append(toasts);
-    syncTheme(doc);observer=new MutationObserver(()=>syncTheme(doc));observer.observe(document.documentElement,{attributes:true,attributeFilter:['style','data-theme','data-skin','data-fx','data-glass-mode','data-glass-quality','data-glass-depth']});
+    syncTheme(doc);observer=new MutationObserver(()=>syncTheme(doc));observer.observe(document.documentElement,{attributes:true,attributeFilter:['style','data-layout','data-theme','data-skin','data-fx','data-glass-mode','data-glass-quality','data-glass-depth']});
     childDoc=doc;bindInteractions(doc,true);
     node.before(holder);move(n=>shell.append(n));returnBtn.onclick=()=>redock();
     doc.addEventListener('keydown',onKey);win.addEventListener('focus',onFocus);win.addEventListener('blur',onFocus);win.addEventListener('beforeunload',unload);

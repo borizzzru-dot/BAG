@@ -1,8 +1,8 @@
 // Presentation only. No MediaStreamTrack mutation, signaling or devices.
-export const WINDOW_ROLES=['remote','screen','local'];
-export const ROLE_LABELS={remote:'Камера собеседника',screen:'Экран собеседника',local:'Моя камера'};
+export const WINDOW_ROLES=['remote','screen','local','localScreen'];
+export const ROLE_LABELS={remote:'Камера собеседника',screen:'Экран собеседника',local:'Моя камера',localScreen:'Мой экран'};
 export const MODES=['show','min','off','pop'];
-export function newWindowLayout(){return {modes:{remote:'show',screen:'show',local:'show'},grid:false,positions:{}}}
+export function newWindowLayout(){return {modes:{remote:'show',screen:'show',local:'show',localScreen:'show'},grid:false,workspaceGrid:true,focused:null,positions:{}}}
 export function changeMode(layout,role,mode){
   if(!WINDOW_ROLES.includes(role)||!MODES.includes(mode))return false;
   layout.modes[role]=mode;return true;
@@ -22,10 +22,24 @@ export function placeFloat(area,box,pos,inset){
   const r=floatRange(area,box,inset);
   return {x:Math.round(r.l+r.x*clamp(Number(pos?.x)||0,0,1)),y:Math.round(r.t+r.y*clamp(Number(pos?.y)||0,0,1))};
 }
-export function windowRole(role){return role==='self'?'local':role==='camera'?'remote':role==='screen'?'screen':null;}
+export function windowRole(role){return role==='self'?'local':role==='camera'?'remote':role==='screen'?'screen':role==='localScreen'?'localScreen':null;}
 export function videoOnlyStream(stream,cache){
   const track=stream?.getVideoTracks().find(t=>t.readyState==='live');
   if(!track){cache.track=null;cache.stream=null;return null;}
   if(cache.track!==track){cache.track=track;cache.stream=new MediaStream([track]);}
   return cache.stream;
+}
+
+// Deterministic roles are a view policy, never a peer or capture lifecycle.
+export function selectWorkspaceFeeds(layout,sources,immersive=false){
+  const available=WINDOW_ROLES.filter(role=>!!sources?.[role]&&layout.modes[role]==='show');
+  // Screen shares take focus by default; manual focus survives mute and refresh.
+  const priority=['screen','remote','localScreen','local'];
+  const focus=available.includes(layout.focused)?layout.focused:priority.find(role=>available.includes(role))||null;
+  return {available,focus,grid:!immersive&&layout.workspaceGrid!==false&&available.length>1};
+}
+export function selectAutoRole(layout,sources,popped={}){
+  // Prefer peer camera as before; watching a shared screen remains useful
+  // if the camera is disabled, detached or hidden.
+  return ['remote','screen'].find(role=>sources?.[role]&&layout.modes[role]==='show'&&!popped[role])||null;
 }

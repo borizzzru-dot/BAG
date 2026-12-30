@@ -25,6 +25,10 @@ async function newApp(n, name, id, extra=[]) {
   await a.until(`!!document.querySelector('.onb')`);
   await a.ev(`(()=>{const i=document.querySelectorAll('.onb input');i[0].value='ws://127.0.0.1:${PORT}';i[1].value=${JSON.stringify(name)};i[2].value='${id}';document.querySelector('.onb .btn.primary').click();})()`);
   await a.until(`!!document.querySelector('.app') && document.querySelector('.conn')?.textContent==='в сети'`, 20000);
+  // This historical suite explicitly exercises the retained Classic layout.
+  // The independent Workspace tests cover the new default and four-feed UI.
+  await a.ev(`(async()=>{const {ctx,savePrefs,applyTheme}=await import('app://bag/ui/ctx.js');ctx.prefs.layout='classic';savePrefs();applyTheme();})()`);
+  await a.until("document.documentElement.dataset.layout==='classic'");
   return a;
 }
 
@@ -100,7 +104,7 @@ test('видеозвонок между двумя окнами Electron: сое
   await a.until(`document.querySelector('.call .cbtn[title="Микрофон"]').classList.contains('off')`);
   // показ экрана со звуком системы с выбором из списка
   // панель: только нужные кнопки + шестерёнка слева; остальное в её меню; плашки-подложки нет
-  assert.equal(await a.ev(`[...document.querySelectorAll('.call .ctl > button')].map(b=>b.title).join('|')`), 'Ещё|Микрофон|Камера|Чат|Завершить');
+  assert.equal(await a.ev(`[...document.querySelectorAll('.call .ctl > button')].filter(b=>getComputedStyle(b).display!=='none').map(b=>b.title).join('|')`), 'Ещё|Микрофон|Камера|Чат|Завершить');
   assert.equal(await a.ev(`getComputedStyle(document.querySelector('.call .ctl'),'::before').display`), 'none');
   await a.ev(`document.querySelector('.call .cbtn[title="Ещё"]').click()`);
   await a.until(`!!document.querySelector('.moremenu .mi[title="Показать экран"]')`);

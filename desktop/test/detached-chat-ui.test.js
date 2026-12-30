@@ -42,10 +42,12 @@ test('actual call menu detaches live chat, keeps transport and composer; child d
   await a.ev("document.querySelector('.chat-h .ibtn[title=\"Видеозвонок\"]').click()");
   await b.until("!!document.querySelector('.incoming')",20000);
   await b.ev("[...document.querySelectorAll('.incoming .btn')].find(x=>x.textContent.startsWith('Ответить')).click()");
-  await a.until("__bag.calls.s?.phase==='active'&&document.querySelector('.call video.remote')?.videoWidth>0",30000);
+  // Keep this test on the default Workspace design: the legacy remote video is deliberately detached.
+  const remoteVideo='.call .workspace-feed[data-feed-role="remote"]:not([hidden]) video';
+  await a.until(`document.documentElement.dataset.layout==='workspace'&&__bag.calls.s?.phase==='active'&&document.querySelector(${JSON.stringify(remoteVideo)})?.videoWidth>0`,30000);
   await a.ev("window.oldClient=__bag.client;window.oldPc=__bag.calls.pc;window.oldChat=document.querySelector('.chat');window.oldComposer=document.querySelector('.composer textarea');oldComposer.value='detached draft';oldComposer.dispatchEvent(new Event('input'));oldComposer.setSelectionRange(1,5);");
   // Push-to-talk must release when focus transfers to a separate native child.
-  await a.ev("native.show();__bag.prefs.ptt=true;__bag.calls.setTalking(false);document.querySelector('.call video.remote').focus()");
+  await a.ev(`native.show();__bag.prefs.ptt=true;__bag.calls.setTalking(false);document.querySelector(${JSON.stringify(remoteVideo)}).focus()`);
   await a.until("document.hasFocus()");
   await a.cdp('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32,nativeVirtualKeyCode:32});
   await a.until("__bag.calls.talking===true&&__bag.calls.mic.enabled");

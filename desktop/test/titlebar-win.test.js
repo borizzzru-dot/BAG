@@ -122,15 +122,15 @@ for(const maximized of [false,true])test('actual Windows call fullscreen restore
 test('actual Windows independent call windows: native bounds, top pin, singleton and cleanup',{skip:process.platform!=='win32'},async()=>{
  const dir=mkdtempSync(join(tmpdir(),'bag-windows-native-'));let a;
  try{
-  const names=['bag-cam-remote','bag-cam-local','bag-cam-screen','bag-chat'];
+  const names=['bag-cam-remote','bag-cam-local','bag-cam-screen','bag-cam-localScreen','bag-chat'];
   writeFileSync(join(dir,'shell-prefs.json'),JSON.stringify({presentationBounds:Object.fromEntries(names.map(name=>[name,{x:-30000,y:-30000,width:490,height:480}]))}));
   a=await launch(0,dir);
   await a.until(`(async()=>document.documentElement.dataset.captionOverlay==='on'&&!(await native.callWindowState()).hidden)()`,30000);
   assert.equal(await a.ev(`window.open('about:blank','bag-cam-remote')===null`),true);
   assert.equal(await a.ev(`native.focusCallWindow('bag-cam-remote')`),false);
   await a.ev(`native.callFocusActive(true)`);
-  for(const name of names)await a.ev(`window.open('about:blank',${JSON.stringify(name)})!==null`);
-  await a.until(`native.callWindowsState().then(w=>w.length===4&&w.every(x=>x.visible&&!x.top))`,10000);
+  for(const name of names){await a.ev(`window.open('about:blank',${JSON.stringify(name)})!==null`);if(name!=='bag-chat')assert.equal((await a.ev(`native.callWindowReady(${JSON.stringify(name)},false)`)).ready,true);}
+  await a.until(`native.callWindowsState().then(w=>w.length===5&&w.every(x=>x.ready&&x.visible&&!x.top))`,10000);
   // Real BrowserWindows, not CSS overlays. Previously disconnected display
   // coordinates must recover into the actual test monitor's working area.
   const result=await a.ev(`(async()=>({windows:await native.callWindowsState(),area:{x:screen.availLeft,y:screen.availTop,w:screen.availWidth,h:screen.availHeight}}))()`);
@@ -143,7 +143,7 @@ test('actual Windows independent call windows: native bounds, top pin, singleton
   assert.equal(await a.ev(`window.open('about:blank','bag-cam-screen')===window.open('','bag-cam-screen')`),true);
   assert.equal(await a.ev(`window.open('','bag-chat').open('about:blank','untrusted')===null`),true);
   await a.ev(`window.open('','bag-cam-local').close()`);
-  await a.until(`native.callWindowsState().then(ws=>ws.length===3&&ws.every(w=>w.name!=='bag-cam-local'))`);
+  await a.until(`native.callWindowsState().then(ws=>ws.length===4&&ws.every(w=>w.name!=='bag-cam-local'))`);
   await a.ev(`native.callFocusActive(false)`);
   await a.until(`native.callWindowsState().then(ws=>ws.length===0)`);
   assert.equal(await a.ev(`native.callFocusState().then(s=>!s.active&&!s.fullscreen)`),true);

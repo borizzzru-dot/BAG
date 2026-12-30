@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {chooseAudioRoute,playOnSink} from '../src/core/audio-route.js';
+import { CallScope } from '../src/core/call-policy.js';
 import { GroupCall } from '../src/core/group.js';
-import { CallManager, defaultMediaPrefs, validScreenMid } from '../src/core/call.js';
+import { CallManager, defaultMediaPrefs, validScreenMid, videoDegradationPreference } from '../src/core/call.js';
 import { ownAudioExcluded, SHARE_AUDIO_CONSTRAINTS, shareVolume } from '../src/core/shareaudio.js';
 import {distinctOutputRoutes,sameOutputRoute,openEndpointOutput} from '../src/core/endpoint-route.js';
 
@@ -139,6 +140,17 @@ test('Win10 route invalid after capture authorization: ordinary loopback is stop
   assert.equal(sys.stopped,true);assert.equal(closed,1);assert.equal(added.length,0);assert.equal(cm.s.shareAudio,false);
 });
 
+test('encrypted camera keeps selected resolution while still permitting bitrate/framerate control; unencrypted call retains preference',()=>{
+  for(const pref of ['balanced','maintain-resolution','maintain-framerate',undefined]){
+    assert.equal(videoDegradationPreference(false,true,pref),'maintain-resolution');
+    assert.equal(videoDegradationPreference(true,false,pref),'maintain-resolution');
+    assert.equal(videoDegradationPreference(true,true,pref),'maintain-resolution');
+  }
+  assert.equal(videoDegradationPreference(false,false,'maintain-framerate'),'maintain-framerate');
+  assert.equal(videoDegradationPreference(false,false,'balanced'),'balanced');
+  assert.equal(videoDegradationPreference(false,false,undefined),'balanced');
+});
+
 test('dual video: explicit screen MID is a video SDP section, never arbitrary or audio MID',()=>{
   const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=sendrecv\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:share2\r\na=sendonly\r\n';
   assert.equal(validScreenMid(offer,'share2'),true);assert.equal(validScreenMid(offer,'0'),false);assert.equal(validScreenMid(offer,'absent'),false);assert.equal(validScreenMid(offer,'share2\r\na=sendonly'),false);assert.equal(validScreenMid(offer.replace('a=sendonly','a=recvonly'),'share2'),false);
@@ -166,6 +178,32 @@ test('dual-video sender preserves camera and microphone, reuses distinct screen 
   assert.equal(cm.recordingVideoTrack(null),remoteScreen);
   assert.equal(cm.recordingVideoTrack(new MediaStream([{kind:'video',readyState:'live',muted:false}])),remoteScreen);
   cm.s.peerCamOn=false;assert.equal(cm.recordingVideoTrack(cm.remoteVideoStream('camera')),remoteScreen);
+});
+
+test('dual-video system audio never reuses the peer receive audio m-section, even after a remote share; stop/start keeps dedicated sender',async()=>{
+  const v1=track('video'),v2=track('video'),a1=track('audio',{restrictOwnAudio:true}),a2=track('audio',{restrictOwnAudio:true});
+  const {cm,micSender,videoSender}=setup([stream(v1,a1),stream(v2,a2)]);
+  cm.s.dualVideo=true;cm.s.peerSharing=true;
+  const micTx={sender:micSender,receiver:{track:{kind:'audio'}},mid:'0',direction:'sendrecv'};
+  const camTx={sender:videoSender,receiver:{track:{kind:'video'}},mid:'1',direction:'sendrecv'};
+  const peerSys={sender:sender(),receiver:{track:{kind:'audio'}},mid:'2',direction:'recvonly'};
+  const trans=[micTx,camTx,peerSys],out=[];
+  cm.cameraTx=camTx;cm.pc.getTransceivers=()=>trans;
+  cm.pc.addTrack=()=>{throw Error('implicit addTrack would reuse a remote audio transceiver');};
+  cm.pc.addTransceiver=(t,opts)=>{
+    assert.equal(opts.direction,'sendonly');assert.deepEqual(opts.streams[0].getTracks(),[t]);
+    const tx={sender:sender(t),receiver:{track:{kind:t.kind}},mid:String(trans.length),direction:opts.direction};trans.push(tx);out.push(tx);return tx;
+  };
+  const mic=micSender.track;
+  assert.equal(await cm.startShare({id:'screen:0',audio:true}),true);
+  assert.equal(cm.s.shareAudio,true);assert.deepEqual(out.map(t=>t.sender.track.kind),['video','audio']);
+  const sysSender=cm.sysSender;
+  assert.equal(sysSender,out[1].sender);assert.equal(sysSender.track,cm.sysAudio.out);assert.equal(peerSys.sender.track,null);
+  assert.equal(micSender.track,mic);
+  await cm.stopShare();assert.equal(sysSender.track,null);assert.equal(peerSys.sender.track,null);assert.equal(micSender.track,mic);
+  assert.equal(await cm.startShare({id:'screen:0',audio:true}),true);
+  assert.equal(cm.sysSender,sysSender);assert.equal(sysSender.track,cm.sysAudio.out);assert.equal(out.length,2);
+  await cm.stopShare();
 });
 
 test('audio-only dual call shares screen without opening or enabling a camera',async()=>{
@@ -280,4 +318,117 @@ test('sink switch failure falls back to system and stale request cannot overwrit
   const calls=[],el={async setSinkId(id){calls.push(id);if(id==='missing')throw Error('gone');}};
   assert.equal(await playOnSink(el,'missing'),false);assert.deepEqual(calls,['missing','']);
   const a=playOnSink(el,'old'),b=playOnSink(el,'next');await Promise.all([a,b]);assert.equal(calls.at(-1),'next');assert.ok(!calls.includes('old'));
+});
+
+
+test('temporarily muted remote camera and screen keep distinct presentation streams; own screen excludes audio',()=>{
+  const {cm}=setup([]),cam={kind:'video',id:'cam',readyState:'live',muted:false},remote={kind:'video',id:'screen',readyState:'live',muted:false},sys=track('audio'),local=track('video');local.readyState='live';
+  cm.s.dualVideo=true;cm.s.peerSharing=true;
+  cm.remoteScreenMid='r2';cm.pc.getTransceivers=()=>[{mid:'1',receiver:{track:cam}},{mid:'r2',receiver:{track:remote}}];
+  cm.remote.addTrack(cam);cm.remote.addTrack(remote);cm.remote.addTrack(sys);
+  const c=cm.remoteVideoStream('camera'),r=cm.remoteVideoStream('screen');assert.deepEqual(c.getTracks(),[cam]);assert.deepEqual(r.getTracks(),[remote]);
+  cam.muted=true;remote.muted=true;assert.equal(cm.remoteVideoStream('camera'),c);assert.equal(cm.remoteVideoStream('screen'),r);
+  cm.screen=stream(local,sys);const own=cm.localScreenStream();assert.deepEqual(own.getTracks(),[local]);assert.equal(cm.localScreenStream(),own);
+  local.readyState='ended';assert.equal(cm.localScreenStream(),null);
+  remote.readyState='ended';assert.equal(cm.remoteVideoStream('screen'),null);assert.equal(cm.remoteVideoStream('camera'),c);
+});
+
+function scopedFixture(){
+ const events={},sent=[],client={conn:'online',me:'z-user',myDeviceId:'aaaaaaaaaaaa',on(k,f){events[k]=f},async sendCall(m){sent.push(m);return true;}};
+ const cm=new CallManager(client,()=>({...defaultMediaPrefs(),xenc:'off'}),{mediaDevices:{},native:{}});
+ return {cm,sent,events,signal(m){return events['call-signal']({...m,from:'a-peer',fromDevice:'bbbbbbbbbbbb',toDevice:'aaaaaaaaaaaa'});}};
+}
+
+test('stale call-end and reject from the same contact cannot terminate a newer scoped call',async()=>{
+ const {cm,signal}=scopedFixture();cm.s={peer:'a-peer',phase:'active',startedAt:Date.now()};
+ cm.callScope=new CallScope('new-call','bbbbbbbbbbbb',true);
+ cm.pc={close(){this.closed=true;}};const pc=cm.pc;
+ await signal({type:'call-end',cid:'old-call'});await signal({type:'call-reject',cid:'old-call',reason:'busy'});
+ assert.equal(cm.pc,pc);assert.equal(cm.s.phase,'active');
+ await signal({type:'call-end',cid:'new-call'});assert.equal(cm.s,null);assert.equal(pc.closed,true);
+});
+
+test('polite simultaneous offer rollback answers peer first and reoffers own pending screen; ICE waits for SDP',async()=>{
+ const {cm,sent,signal}=scopedFixture();
+ const scope=new CallScope('simul','bbbbbbbbbbbb',true);cm.s={peer:'a-peer',phase:'active',dualVideo:true,sharing:true,peerSharing:false};cm.callScope=scope;cm.remoteSet=true;
+ const trace=[];let release;
+ const hold=new Promise(r=>release=r);
+ const pc={signalingState:'have-local-offer',getTransceivers:()=>[{receiver:{track:{kind:'video'}},mid:'cam'}],getSenders:()=>[],
+   async setLocalDescription(d){trace.push('local:'+d.type);this.localDescription=d;this.signalingState=d.type==='offer'?'have-local-offer':'stable';},
+   async setRemoteDescription(d){trace.push('remote:'+d.type);await hold;this.signalingState='have-remote-offer';},
+   async createAnswer(){trace.push('answer');return {type:'answer',sdp:'v=0'};},
+   async createOffer(){trace.push('reoffer');return {type:'offer',sdp:'v=0'};},
+   async addIceCandidate(){trace.push('ice');},
+   close(){}};
+ cm.pc=pc;
+ const offer='v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:peer-share\r\na=sendonly\r\n';
+ const pending=signal({type:'call-sdp',cid:'simul',sdpType:'offer',sdp:offer,dv:1,share:true,screenMid:'peer-share'});
+ const ice=signal({type:'ice',cid:'simul',candidate:'fake',sdpMid:'peer-share'});
+ await routeUntil(()=>trace.includes('remote:offer'));assert.deepEqual(trace,['local:rollback','remote:offer']);release();
+ await Promise.all([pending,ice]);await routeUntil(()=>trace.includes('reoffer'));
+ assert.deepEqual(trace.slice(0,5),['local:rollback','remote:offer','answer','local:answer','ice']);
+ assert.equal(cm.remoteScreenMid,'peer-share');assert.equal(cm.s.peerSharing,true);assert.equal(cm.pc,pc);
+ assert.equal(sent[0].sdpType,'answer');assert.equal(sent[1].sdpType,'offer');cm.hangUp();
+});
+
+test('new desktop renegotiation turn is exclusive, remote offer is answered without rollback and release follows answer',async()=>{
+ const {cm,sent,signal}=scopedFixture();
+ cm.s={peer:'a-peer',phase:'active',dualVideo:true,serialReneg:true};cm.callScope=new CallScope('serial','bbbbbbbbbbbb',true);cm.remoteSet=true;cm.renegPending=true;
+ const trace=[];
+ const pc={signalingState:'stable',getTransceivers:()=>[],getSenders:()=>[],
+  async setLocalDescription(d){trace.push('local:'+d.type);this.localDescription=d;this.signalingState=d.type==='offer'?'have-local-offer':'stable';},
+  async setRemoteDescription(d){trace.push('remote:'+d.type);this.signalingState=d.type==='offer'?'have-remote-offer':'stable';},
+  async createAnswer(){return {type:'answer',sdp:'v=0'};},async createOffer(){trace.push('offer');return {type:'offer',sdp:'v=0'};},close(){}};
+ cm.pc=pc;
+ try{
+  await signal({type:'call-sdp',cid:'serial',sdpType:'offer',sdp:'v=0'});
+  await routeUntil(()=>sent.some(m=>m.rnControl==='request'));
+  assert.deepEqual(trace,['remote:offer','local:answer']);
+  const id=sent.find(m=>m.rnControl==='request').rnTurn;
+  await signal({type:'call-sdp',cid:'serial',rnControl:'grant',rnTurn:'wrong'});assert.equal(trace.includes('offer'),false);
+  await signal({type:'call-sdp',cid:'serial',rnControl:'grant',rnTurn:id});
+  assert.equal(sent.find(m=>m.sdpType==='offer').rnTurn,id);assert.equal(pc.signalingState,'have-local-offer');
+  assert.equal(sent.some(m=>m.rnControl==='release'),false);
+  await signal({type:'call-sdp',cid:'serial',sdpType:'answer',sdp:'v=0'});
+  assert.equal(sent.find(m=>m.rnControl==='release').rnTurn,id);
+  await signal({type:'call-sdp',cid:'serial',rnControl:'ack',rnTurn:id});assert.equal(cm.serialTurn.released,null);
+  assert.equal(trace.includes('local:rollback'),false);
+ }finally{cm.hangUp();}
+});
+
+test('new desktop coordinator grants only a stable turn and waits until release before own offer',async()=>{
+ const {cm,sent,signal}=scopedFixture();cm.c.me='0-user';
+ cm.s={peer:'a-peer',phase:'active',dualVideo:true,serialReneg:true};cm.callScope=new CallScope('serial','bbbbbbbbbbbb',true);cm.remoteSet=true;cm.renegPending=true;
+ const trace=[];
+ const pc={signalingState:'have-local-offer',getTransceivers:()=>[],getSenders:()=>[],
+  async setLocalDescription(d){trace.push('local:'+d.type);this.localDescription=d;this.signalingState=d.type==='offer'?'have-local-offer':'stable';},
+  async setRemoteDescription(d){trace.push('remote:'+d.type);this.signalingState=d.type==='offer'?'have-remote-offer':'stable';},
+  async createAnswer(){return {type:'answer',sdp:'v=0'};},async createOffer(){trace.push('offer');return {type:'offer',sdp:'v=0'};},close(){}};
+ cm.pc=pc;
+ try{
+  await signal({type:'call-sdp',cid:'serial',rnControl:'request',rnTurn:'one'});assert.equal(sent.length,0);
+  await signal({type:'call-sdp',cid:'serial',sdpType:'answer',sdp:'v=0'});await routeUntil(()=>sent.some(m=>m.rnControl==='grant'));
+  assert.equal(sent.find(m=>m.rnControl==='grant').rnTurn,'one');assert.equal(trace.includes('offer'),false);
+  await signal({type:'call-sdp',cid:'serial',sdpType:'offer',sdp:'v=0',rnTurn:'wrong'});assert.equal(trace.includes('remote:offer'),false);
+  await signal({type:'call-sdp',cid:'serial',sdpType:'offer',sdp:'v=0',rnTurn:'one'});
+  assert.equal(sent.some(m=>m.sdpType==='answer'),true);assert.equal(trace.includes('offer'),false);
+  await signal({type:'call-sdp',cid:'serial',rnControl:'release',rnTurn:'one'});
+  assert.equal(sent.find(m=>m.rnControl==='ack').rnTurn,'one');assert.equal(sent.some(m=>m.sdpType==='offer'),true);assert.equal(trace.includes('local:rollback'),false);
+ }finally{cm.hangUp();}
+});
+
+test('stale initial media permission cannot attach a microphone to a newer call',async()=>{
+ let releaseOld,requested=0;const old=track('audio'),fresh=track('audio');old.id='old';fresh.id='fresh';
+ const p=new Promise(resolve=>releaseOld=()=>resolve(new MediaStream([old])));
+ class PC {
+  constructor(){this.senders=[];this.signalingState='stable';}
+  addTrack(t){const s=sender(t);this.senders.push(s);return s;}
+  getSenders(){return this.senders;}getTransceivers(){return [];}
+  async createOffer(){return {type:'offer',sdp:'v=0'};}async setLocalDescription(d){this.localDescription=d;}
+  async getStats(){return new Map();}close(){}
+ }
+ const md={async getUserMedia(){return ++requested===1?p:new MediaStream([fresh]);},async enumerateDevices(){return [];},addEventListener(){},removeEventListener(){}};
+ const cm=new CallManager({conn:'online',on(){},async sendCall(){return true;}},()=>({...defaultMediaPrefs(),xenc:'off'}),{mediaDevices:md,RTCPeerConnection:PC,native:{}});
+ const a=cm.startCall('a',false);await routeUntil(()=>requested===1);cm.hangUp();const b=cm.startCall('b',false);await b;releaseOld();await a;
+ assert.equal(cm.s.peer,'b');assert.equal(cm.mic,fresh);assert.equal(old.stopped,true);assert.equal(fresh.stopped,false);cm.hangUp();
 });
