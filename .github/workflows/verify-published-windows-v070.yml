@@ -1,0 +1,33 @@
+name: Verify public BAG 0.7.0 in-app update
+on:
+  push:
+    branches: [test/published-win070-final-check]
+    paths:
+      - '.github/workflows/verify-published-windows-v070.yml'
+permissions:
+  contents: read
+jobs:
+  published-install:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      BAG_RELEASE_COMMIT: 82764f71ae06bbf0348601c8caeb6e250fb20312
+      BAG_SETUP_SIZE: '126892795'
+      BAG_SETUP_SHA: 90402fb174eb7fe42d5267ce7e7b92768d491bbcbfa68d0221a24aea947a77a3
+      BAG_PORTABLE_SIZE: '115634412'
+      BAG_PORTABLE_SHA: 2ad53ca76cd46c6af2c4691a7b5444303835b60bc7258d170875bf7dcaf44a2e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test actual published update 0.6.3 to 0.7.0, verify checksums and Windows installer
+        run: node .github/scripts/verify-published-windows-v070.mjs
+      - name: Synthetic-only UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-070-install-verification-screenshots
+          path: ${{ runner.temp }}/bag-published-070-fixture/*.png
+          if-no-files-found: ignore
+          retention-days: 5
