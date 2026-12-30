@@ -56,7 +56,11 @@ test('real Electron: new workspace, old classic, actual settings migration/reloa
   await a.until("[...document.querySelectorAll('.msg .txt')].some(x=>x.textContent==='Проверяем оформление BAG')");
   await a.ev("window.__styleClient=__bag.client;window.__styleChat=document.querySelector('.chat');window.__styleComposer=document.querySelector('.composer textarea')");
   await openSettings(a);
-  assert.equal(await a.ev("(()=>{const ov=getComputedStyle(document.querySelector('.ov')),d=getComputedStyle(document.querySelector('.dlg'));return ov.opacity==='1'&&ov.animationName==='none'&&d.opacity==='1'&&d.animationName==='none'&&d.backgroundColor.startsWith('rgb(')})()"),true,'Workspace dialog is opaque/readable immediately');
+  // CSSOM may serialize color-mix as color(srgb ... / alpha), so measure
+  // the resulting alpha byte through a 1x1 canvas rather than matching rgb().
+  const dialogPaint=await a.ev(`(()=>{const ov=getComputedStyle(document.querySelector('.ov')),d=getComputedStyle(document.querySelector('.dlg'));const c=document.createElement('canvas');c.width=c.height=1;const g=c.getContext('2d');g.fillStyle=d.backgroundColor;g.fillRect(0,0,1,1);return {overlayOpacity:ov.opacity,overlayAnimation:ov.animationName,dialogOpacity:d.opacity,dialogAnimation:d.animationName,background:d.backgroundColor,alpha:g.getImageData(0,0,1,1).data[3]}})()`);
+  console.log('Workspace settings paint',dialogPaint);
+  assert.deepEqual([dialogPaint.overlayOpacity,dialogPaint.overlayAnimation,dialogPaint.dialogOpacity,dialogPaint.dialogAnimation,dialogPaint.alpha],['1','none','1','none',255],'Workspace dialog is opaque/readable immediately');
   assert.equal(await a.ev("document.querySelector('.bag-layout-select option[value=classic]').textContent"),'Классический BAG');
   // Palette, accent, glass preference and call settings are independent of layout.
   await a.ev("document.querySelector('.tcard[title=\"Тёмная\"]').click()");
