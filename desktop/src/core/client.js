@@ -7,6 +7,7 @@ import { LEGACY_BAG_SERVER, serverCandidates, validRoutingBody, callEnvelope, sc
 
 export const isGroupId = (id) => typeof id === 'string' && id.startsWith('g-');
 import * as F from './attachment-wire.js';
+import {DeliveryRetry} from './delivery-retry.js';
 export const FILE_LIMIT = F.MAX_FILE;
 
 export function normalizeServerUrl(s) {
@@ -157,10 +158,10 @@ export function qrLogin({ url, device = 'Windows', WS = globalThis.WebSocket, on
 }
 
 export class BagClient extends Emitter {
-  constructor({ state, WS = globalThis.WebSocket, device = 'Windows', onChange = () => {}, persistState = null, attachmentIO = null }) {
+  constructor({ state, WS = globalThis.WebSocket, device = 'Windows', onChange = () => {}, persistState = null, attachmentIO = null, retryNow = undefined }) {
     super();
     this.state = state; this.WS = WS; this.device = device; this.onChange = onChange;
-    this.persistState=persistState; this.attachmentIO=attachmentIO; this.durable=false; this.deferred=false; this.chunked=false; this.frameLimit=6*1024*1024;
+    this.persistState=persistState; this.attachmentIO=attachmentIO; this.#deliveryRetry=new DeliveryRetry(retryNow); this.durable=false; this.deferred=false; this.chunked=false; this.frameLimit=6*1024*1024;
     this.conn = 'offline'; // offline | connecting | online
     this.online = new Set(); this.typing = new Map(); this.devices = [];
     this.turn = null; this.myDeviceId = ''; this.stranger = new Map(); this.lookups = new Map();
@@ -168,7 +169,7 @@ export class BagClient extends Emitter {
     this.#stopped = true; this.#backoff = 1000;
   }
   #ws = null; #stopped; #backoff; #timers = {}; #lastRx = 0; #linkWaiter = null; #saveT = null; #asks = new Set();
-  #incomingQueue=[]; #incomingTimer=null; #incomingActive=false; #pendingIn=0; #sending=new Set(); #lastSent=new Map(); #downloads=new Set(); #saveChain=Promise.resolve();
+  #incomingQueue=[]; #incomingTimer=null; #incomingActive=false; #pendingIn=0; #sending=new Set(); #lastSent=new Map(); #deliveryRetry; #downloads=new Set(); #saveChain=Promise.resolve();
   #endpoint = 0; #endpointBase = ''; #callOut = Promise.resolve(); #callIn = Promise.resolve(); #outCount=0; #inCount=0;
 
   get me() { return this.state.profile?.id; }
@@ -559,8 +560,8 @@ export class BagClient extends Emitter {
     return msg;
   }
   retry(peer, id) {
-    const m = this.state.messages[peer]?.find((x) => x.id === id); if (!m) return;
-    m.status = 'sending'; delete m.deliveryError; for(const k of this.#lastSent.keys())if(k.startsWith(peer+':'+id+':'))this.#lastSent.delete(k); this.changed(); this.#resend(peer, m);
+    const m = this.state.messages[peer]?.find((x) => x.id === id && x.fromMe); if (!m||m.status!=='failed') return;
+    this.#deliveryRetry.clear(m);m.status = 'sending'; delete m.deliveryError; for(const k of this.#lastSent.keys())if(k.startsWith(peer+':'+id+':'))this.#lastSent.delete(k); this.changed(); this.#resend(peer, m);
   }
   persist(){return this.#persist();}
   async #incomingAtt(raw,from,chat,id) {
@@ -684,6 +685,7 @@ export class BagClient extends Emitter {
     const d=this.#lookupDelivery(m);if(!d)return;
     const {peer,msg,sync}=d;
     this.#lastSent.delete(peer+':'+msg.id+':'+m.kind+':'+m.to);
+    this.#deliveryRetry.clear(msg,m.kind+':'+m.to);
     if(sync){msg.pendingSync=false;delete msg.syncError;}
     else msg.acceptedBy=[...new Set([...(msg.acceptedBy||[]),m.to])];
     this.#updateDelivery(peer,msg);
@@ -693,17 +695,23 @@ export class BagClient extends Emitter {
     if(m.opId&&this.#rejectOp(m))return;
     const d=this.#lookupDelivery(m);if(!d)return;
     const {peer,msg,sync}=d,reason=String(m.reason||'undelivered');
-    if(sync){msg.syncError=reason;if(!F.retryableReason(reason))msg.pendingSync=false;}
-    else if(!msg.acceptedBy?.includes(m.to)){
+    if(sync){
+      if(!msg.pendingSync)return;
+      msg.syncError=reason;
+      if(F.retryableReason(reason))this.#deliveryRetry.defer(msg,'sync:'+m.to);
+      else{this.#deliveryRetry.clear(msg,'sync:'+m.to);msg.pendingSync=false;}
+    }else if(msg.status==='sending'&&!msg.acceptedBy?.includes(m.to)){
       msg.deliveryError=reason;
-      if(!F.retryableReason(reason)&&msg.status!=='delivered')msg.status='failed';
-    }
+      if(F.retryableReason(reason))this.#deliveryRetry.defer(msg,'msg:'+m.to);
+      else{this.#deliveryRetry.clear(msg,'msg:'+m.to);msg.status='failed';}
+    }else return;
     this.changed();
   }
   #receipt(m){
     const d=this.#lookupDelivery({id:m.id,to:m.from,kind:'msg'});
     if(!d){if(F.validAccount(m.from)&&F.validId(m.id)){const q=this.state.receiptEarly||(this.state.receiptEarly=[]);if(!q.some(x=>x.id===m.id&&x.from===m.from)){q.push({id:m.id,from:m.from});if(q.length>1024)q.splice(0,q.length-1024);this.changed();}}return;}
     const {peer,msg}=d;
+    this.#deliveryRetry.clear(msg,'msg:'+m.from);
     msg.receivedBy=[...new Set([...(msg.receivedBy||[]),m.from])];
     msg.acceptedBy=[...new Set([...(msg.acceptedBy||[]),m.from])];
     this.#updateDelivery(peer,msg);
@@ -745,12 +753,16 @@ export class BagClient extends Emitter {
   async #resend(peer,m){
     const scope=peer+':'+m.id;
     if(this.#sending.has(scope)||this.#sending.size>=8)return;
+    // Deferred routes do not occupy send slots or rewrite durable history each tick.
+    const remaining=this.#deliveryPeers(peer,m).filter(x=>!m.acceptedBy?.includes(x));
+    if(remaining.length&&!remaining.some(to=>this.#deliveryRetry.allowed(m,'msg:'+to)))return;
+    if(!remaining.length&&m.pendingSync===true&&!this.#deliveryRetry.allowed(m,'sync:'+this.me))return;
     this.#sending.add(scope);
     const me=this.me,token=this.state.profile?.token,ws=this.#ws;
     // Group leave messages can be locally removed immediately; don't stop the
     // initial in-memory send. Other queued messages must still exist.
     const current=()=>this.state.profile?.token===token&&(this.state.messages[peer]?.includes(m)||this.state.deliveryDetached?.some(x=>x.peer===peer&&x.msg===m))&&m.status!=='failed';
-    let fileLock=false;
+    let fileLock=false,failedRoute=null;
     try{
       if(!m.deliveryPeers)m.deliveryPeers=this.#deliveryPeers(peer,m);
       if(isGroupId(peer)&&!m.deliveryGroup){const ch=this.state.chats[peer];if(m.gm||ch?.members)m.deliveryGroup={members:[...(m.gm||ch.members)],title:m.gt??ch?.title??''};}
@@ -774,8 +786,9 @@ export class BagClient extends Emitter {
       const payload=this.#payload(m,data,large),meta=F.manifestAtt(att);
       if(group)Object.assign(payload,{gid:peer,gt:title,gm:members});
       const sendRoute=async(to,id,type,body)=>{
-        const route=scope+':'+type+':'+to, now=Date.now();
-        if(this.durable&&now-(this.#lastSent.get(route)||0)<30000)return;
+        const route=scope+':'+type+':'+to, now=Date.now(),retryKey=type+':'+to;
+        if(!this.#deliveryRetry.allowed(m,retryKey)||(this.durable&&now-(this.#lastSent.get(route)||0)<30000))return;
+        failedRoute={type,to,retryKey};
         const k=await this.ensureKey(to);if(!k)throw Error('network');
         if(ws!==this.#ws||!current())throw Error('network');
         if(large){const r=await this.#uploadLarge(to,id,type,k,body,att,ws,current);if(r==='skipped'){m.pendingSync=false;this.changed();return;}}
@@ -792,6 +805,7 @@ export class BagClient extends Emitter {
         if(this.#lastSent.size>=1024)this.#lastSent.delete(this.#lastSent.keys().next().value);
         this.#lastSent.set(route,Date.now());
         if(!this.durable){if(type==='sync')m.pendingSync=false;else{m.acceptedBy=[...new Set([...(m.acceptedBy||[]),to])];m.legacyUnconfirmed=true;}}
+        failedRoute=null;
       };
       for(const to of m.deliveryPeers.filter(x=>!m.acceptedBy?.includes(x)))await sendRoute(to,m.id,'msg',payload);
       if(m.pendingSync&&(!this.durable||m.deliveryPeers.every(x=>m.acceptedBy?.includes(x)))) {
@@ -801,10 +815,18 @@ export class BagClient extends Emitter {
       }
       this.#updateDelivery(peer,m);await this.#persist();
     }catch(e){
-      if(this.state.profile?.token!==token)return;
-      const reason=String(e?.message||'network');
-      m.deliveryError=reason;if(!F.retryableReason(reason)&&m.status!=='delivered'&&m.status!=='sent')m.status='failed';
-      if(m.status==='sent'||m.status==='delivered'){m.syncError=reason;if(!F.retryableReason(reason))m.pendingSync=false;}
+      if(!current())return;
+      const reason=String(e?.message||'network'),retryable=F.retryableReason(reason);
+      if(failedRoute?.type==='sync'){
+        if(!m.pendingSync)return; // acceptance arrived while upload was unwinding
+        m.syncError=reason;
+        if(retryable)this.#deliveryRetry.defer(m,failedRoute.retryKey);else m.pendingSync=false;
+      }else{
+        if(m.status!=='sending'||(failedRoute&&m.acceptedBy?.includes(failedRoute.to)))return;
+        m.deliveryError=reason;
+        if(retryable&&failedRoute)this.#deliveryRetry.defer(m,failedRoute.retryKey);
+        if(!retryable)m.status='failed';
+      }
       this.changed();
     }finally{this.#sending.delete(scope);if(fileLock)this.largeBusy=false;}
   }
@@ -861,7 +883,7 @@ export class BagClient extends Emitter {
     this.changed();
   }
   #ops(){return this.state.deliveryOps||(this.state.deliveryOps=[]);}
-  retryOperation(opId){const o=this.#ops().find(x=>x.opId===opId);if(!o)return false;o.failed=false;delete o.error;this.#lastSent.delete('op:'+opId);this.changed();this.#drainOps();return true;}
+  retryOperation(opId){const o=this.#ops().find(x=>x.opId===opId);if(!o||!o.failed)return false;this.#deliveryRetry.clear(o);o.failed=false;delete o.error;this.#lastSent.delete('op:'+opId);this.changed();this.#drainOps();return true;}
   async #queueOperation(chat,mid,body,syncKind='act'){
     if(!F.validId(mid))return false;
     const me=this.me,targets=isGroupId(chat)?this.groupOthers(chat):chat===me?[]:[chat],ops=this.#ops();
@@ -874,12 +896,14 @@ export class BagClient extends Emitter {
   #acceptOp(m){
     const ops=this.#ops(),i=ops.findIndex(x=>x.opId===m.opId&&x.type===m.kind&&x.to===m.to&&x.id===m.id);
     if(i<0)return false;
-    ops.splice(i,1);this.#lastSent.delete('op:'+m.opId);this.changed();return true;
+    this.#deliveryRetry.clear(ops[i]);ops.splice(i,1);this.#lastSent.delete('op:'+m.opId);this.changed();return true;
   }
   #rejectOp(m){
     const op=this.#ops().find(x=>x.opId===m.opId&&x.type===m.kind&&x.id===m.id&&x.to===m.to);
     if(!op)return false;
-    op.error=String(m.reason||'undelivered');op.failed=!F.retryableReason(op.error);this.changed();
+    if(op.failed)return true;
+    op.error=String(m.reason||'undelivered');op.failed=!F.retryableReason(op.error);
+    if(op.failed)this.#deliveryRetry.clear(op);else this.#deliveryRetry.defer(op,'op');this.changed();
     if(op.failed)this.emit('operation-error',op.error);return true;
   }
   async #drainOps(){
@@ -889,7 +913,7 @@ export class BagClient extends Emitter {
       if(!await this.#persist())return;
       for(const o of [...this.#ops()]){
         if(ws!==this.#ws||me!==this.me)return;
-        if(o.failed||Date.now()-(this.#lastSent.get('op:'+o.opId)||0)<30000)continue;
+        if(o.failed||!this.#deliveryRetry.allowed(o,'op')||Date.now()-(this.#lastSent.get('op:'+o.opId)||0)<30000)continue;
         const key=await this.ensureKey(o.to);if(!key)continue;
         if(ws!==this.#ws||!this.#ops().includes(o))return;
         const enc=await C.sealText(key,`${o.type}|${me}|${o.to}|${o.id}`,JSON.stringify(o.body));

@@ -17,4 +17,4 @@ export const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export function manifestAtt(a){if(!a||!FILE_KINDS.has(a.kind)||!shaValid(a.sha256||a.remoteSha256)||!Number.isSafeInteger(a.size)||a.size<=DEFERRED||a.size>MAX_FILE||(a.size>LEGACY&&a.kind==='photo'))return null;return {kind:a.kind,name:cleanName(a.name),mime:cleanMime(a.mime),size:a.size,rh:a.sha256||a.remoteSha256};}
 export function parseRemoteAtt(a){if(!a||Object.hasOwn(a,'data'))return null;const m=manifestAtt({...a,sha256:a.rh});if(!m)return null;return {kind:m.kind,name:m.name,mime:m.mime,size:m.size,remoteSha256:m.rh,has:false};}
 export function sameFile(a,b){return !!a&&!!b&&a.kind===b.kind&&cleanName(a.name)===cleanName(b.name)&&cleanMime(a.mime)===cleanMime(b.mime);}
-export const retryableReason=r=>['network','busy','storage','queue-full','expired-or-unavailable'].includes(r);
+export const retryableReason=r=>['network','busy','storage','queue-full','file-storage-full','offline','push-failed','expired-or-unavailable'].includes(r);
