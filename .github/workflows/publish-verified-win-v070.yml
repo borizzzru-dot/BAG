@@ -1,0 +1,88 @@
+name: Publish exact verified BAG Windows 0.7.0
+on:
+  push:
+    branches: [release/publish-verified-win-v070]
+    paths: ['.github/workflows/publish-verified-win-v070.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FINAL_SHA: 82764f71ae06bbf0348601c8caeb6e250fb20312
+      TESTED_SHA: cf491750d758e23a377d2233d2c0809617bc28bd
+      EXPECTED_TREE: c712faa44a58104971886ba26796eda45c280745
+      WORKFLOW_RUN: '52732831598'
+      ARTIFACT_ID: '18234033280'
+      ARCHIVE_SHA: 987788c8db1306567877f265b0c9cb73f033c047c7b4161265386f702e2b4247
+      SETUP_SHA: 90402fb174eb7fe42d5267ce7e7b92768d491bbcbfa68d0221a24aea947a77a3
+      PORTABLE_SHA: 2ad53ca76cd46c6af2c4691a7b5444303835b60bc7258d170875bf7dcaf44a2e
+      SETUP_SIZE: '126892795'
+      PORTABLE_SIZE: '115634412'
+      TAG: win-v0.7.0
+    steps:
+      - name: Verify successful workflow, exact identical source tree, and asset archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$repo" = "borizzzru-dot/BAG"
+          test "$(gh api "repos/$repo/git/commits/$FINAL_SHA" --jq .tree.sha)" = "$EXPECTED_TREE"
+          test "$(gh api "repos/$repo/git/commits/$TESTED_SHA" --jq .tree.sha)" = "$EXPECTED_TREE"
+          gh api "repos/$repo/actions/runs/$WORKFLOW_RUN" > run.json
+          jq -e --arg head "$TESTED_SHA" '.head_sha==$head and .conclusion=="success" and .status=="completed"' run.json
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT_ID" > artifact.json
+          jq -e --arg head "$TESTED_SHA" --arg sha "sha256:$ARCHIVE_SHA" '.name=="BAG-Windows" and .expired==false and .digest==$sha and .workflow_run.head_sha==$head' artifact.json
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT_ID/zip" > verified.zip
+          echo "$ARCHIVE_SHA  verified.zip" | sha256sum -c
+          python3 - <<'PY'
+          import zipfile,os,hashlib,pathlib
+          files={'BAG-Setup-0.7.0.exe':(int(os.environ['SETUP_SIZE']),os.environ['SETUP_SHA']),'BAG-Portable-0.7.0.exe':(int(os.environ['PORTABLE_SIZE']),os.environ['PORTABLE_SHA'])}
+          out=pathlib.Path('dist');out.mkdir()
+          with zipfile.ZipFile('verified.zip') as z:
+              names=[i.filename for i in z.infolist() if not i.is_dir()]
+              assert set(names)==set(files) and len(names)==2,names
+              for n,(size,digest) in files.items():
+                  assert z.getinfo(n).file_size==size
+                  h=hashlib.sha256()
+                  with z.open(n) as src,(out/n).open('xb') as dst:
+                      while True:
+                          b=src.read(1024*1024)
+                          if not b:break
+                          h.update(b);dst.write(b)
+                  assert h.hexdigest()==digest,(n,h.hexdigest(),digest)
+                  assert (out/n).stat().st_size==size
+                  print(n,size,digest)
+          PY
+      - name: Publish exact tested Windows artifacts without replacing Android latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          previous_latest="$(gh api "repos/$repo/releases/latest" --jq '.tag_name')"
+          test "$previous_latest" = "v0.9.25"
+          if gh release view "$TAG" -R "$repo" >/dev/null 2>&1; then echo 'Refusing to overwrite an existing release/draft'; exit 1; fi
+          cat > release-notes.md <<'NOTES'
+          BAG Windows 0.7.0 — новое рабочее пространство и видеозвонки.
+
+          - Новый компактный стиль BAG Workspace; прежнее оформление доступно в настройках как «Классический BAG».
+          - Сетка четырёх видеопотоков, крупный план, отдельные окна потоков, закрепление и возврат, мини-видео при сворачивании.
+          - Одновременный показ двух экранов с камерами и раздельным звуком. Согласование соединения выполняется последовательно у двух обновлённых клиентов; совместимость со старыми клиентами сохранена.
+          - Устойчивость к временной потере кадров, защита от повторного захвата и обратного звука.
+          - Шифрование и данные аккаунта сохранены. Android и сервер не менялись.
+
+          Пройдено 119 протокольных, 33 Electron и 106 нативных Windows тестов, включая фактическую одновременную передачу камер, экранов и звука между двумя тестовыми клиентами. Установка поверх опубликованной 0.6.3 и запуск Portable подтверждены на Windows runner; физическая проверка Windows 10/11, гарнитур и захвата реальных устройств остаётся необходимой.
+
+          Обновление можно запустить в BAG: Настройки → О программе → Проверить обновления. Не удаляйте старую версию. Проверка размера и SHA-256 встроена, защита Windows не отключается.
+          NOTES
+          gh release create "$TAG" dist/BAG-Setup-0.7.0.exe dist/BAG-Portable-0.7.0.exe -R "$repo" --target "$FINAL_SHA" --draft --latest=false --title 'BAG для Windows 0.7.0' --notes-file release-notes.md
+          gh api "repos/$repo/releases?per_page=100" --paginate --jq ".[] | select(.tag_name==\"$TAG\" and .draft)" > draft.json
+          jq -e --arg a "sha256:$SETUP_SHA" --arg b "sha256:$PORTABLE_SHA" --argjson sa "$SETUP_SIZE" --argjson sb "$PORTABLE_SIZE" '.draft and (.assets|length==2) and any(.assets[]; .name=="BAG-Setup-0.7.0.exe" and .digest==$a and .size==$sa) and any(.assets[]; .name=="BAG-Portable-0.7.0.exe" and .digest==$b and .size==$sb)' draft.json
+          gh release edit "$TAG" -R "$repo" --draft=false --latest=false
+          gh api "repos/$repo/releases/tags/$TAG" > public.json
+          jq -e --arg a "sha256:$SETUP_SHA" --arg b "sha256:$PORTABLE_SHA" '.draft==false and .prerelease==false and (.assets|length==2) and any(.assets[];.name=="BAG-Setup-0.7.0.exe" and .digest==$a) and any(.assets[];.name=="BAG-Portable-0.7.0.exe" and .digest==$b)' public.json
+          test "$(gh api "repos/$repo/git/ref/tags/$TAG" --jq .object.sha)" = "$FINAL_SHA"
+          test "$(gh api "repos/$repo/releases/latest" --jq '.tag_name')" = "$previous_latest"
+          echo "Verified exact Windows release $TAG, Android latest preserved."
