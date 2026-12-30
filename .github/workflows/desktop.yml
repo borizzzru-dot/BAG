@@ -48,6 +48,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "DPAPI restart verification failed" }
           } finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
       - run: npm run dist
+      - name: Verify packaged Setup upgrade and Portable launch (isolated Windows fixture)
+        run: node ../.github/scripts/verify-windows-candidate.mjs
+      - name: Candidate verification screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BAG-Windows-candidate-screenshots
+          path: ${{ runner.temp }}/bag-candidate-*-fixture/*.png
+          if-no-files-found: ignore
+          retention-days: 5
       - uses: actions/upload-artifact@v4
         with:
           name: BAG-Windows
