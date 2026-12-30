@@ -44,46 +44,47 @@ class MediaDockMetricsTest {
         assertTrue(small.requiresScroll)
     }
 
-    @Test fun scaledGlassUsesTheSameMeasuredHeightForMediaAndComposer() {
+    @Test fun scaledGlassComposerMatchesTopWhileMediaMatchesTallerNavigation() {
         for (scale in listOf(.85f, 1f, 1.2f)) {
             val padding = MAIN_CHROME_PADDING_DP * scale
             val top = mainChromeHeight(MAIN_TOP_BAR_HEIGHT_DP * scale, padding)
             val bottom = mainNavigationBarHeight(top)
             val media = mediaDockMetrics(391f, 1f, true, bottom, padding)
-            val composer = chatComposerMetrics(371f, bottom)
+            val composer = chatComposerMetrics(371f, top)
             assertEquals(bottom, media.heightDp, .001f)
             assertEquals(bottom, media.itemHeightDp + 2f * padding, .001f)
-            assertEquals(bottom, composer.heightDp, .001f)
-            assertEquals(bottom, composer.actionDp, .001f)
+            assertEquals(top, composer.heightDp, .001f)
+            assertEquals(top, composer.actionDp, .001f)
+            assertTrue(composer.heightDp < media.heightDp)
             assertTrue(media.itemHeightDp >= 48f)
         }
     }
 
     @Test fun composerKeepsSeparateControlsAndTypingSpaceOnOrdinaryWidths() {
-        val normal = chatComposerMetrics(371f, 59.8f)
+        val normal = chatComposerMetrics(371f, 52f)
         assertFalse(normal.compactTools)
         assertTrue(normal.directLock)
-        assertEquals(59.8f, normal.heightDp, .001f)
-        assertEquals(59.8f, normal.actionDp, .001f)
+        assertEquals(52f, normal.heightDp, .001f)
+        assertEquals(52f, normal.actionDp, .001f)
         assertEquals(7f, normal.gapDp, .001f)
-        val narrow = chatComposerMetrics(240f, 59.8f)
+        val narrow = chatComposerMetrics(240f, 52f)
         assertFalse(narrow.compactTools)
         assertFalse(narrow.directLock)
-        assertEquals(59.8f, narrow.actionDp, .001f)
+        assertEquals(52f, narrow.actionDp, .001f)
     }
 
     @Test fun extremeNarrowOrLargeFontUsesActionMenuBeforeCrushingTheDraft() {
-        val narrow = chatComposerMetrics(180f, 59.8f)
+        val narrow = chatComposerMetrics(180f, 52f)
         assertTrue(narrow.compactTools)
         assertFalse(narrow.directLock)
-        assertEquals(59.8f, narrow.actionDp, .001f)
-        val largeFont = chatComposerMetrics(230f, 59.8f, 2f)
+        assertEquals(52f, narrow.actionDp, .001f)
+        val largeFont = chatComposerMetrics(230f, 52f, 2f)
         assertTrue(largeFont.compactTools)
         assertFalse(largeFont.directLock)
         assertTrue(largeFont.actionDp >= 48f)
         assertTrue(230f - largeFont.actionDp - largeFont.gapDp -
             2f * largeFont.panelPaddingDp - 2f * largeFont.textPaddingDp - 48f >= 88f)
-        val extreme = chatComposerMetrics(150f, 59.8f)
+        val extreme = chatComposerMetrics(150f, 52f)
         assertTrue(extreme.compactTools)
         assertEquals(48f, extreme.actionDp, .001f)
     }
@@ -93,6 +94,6 @@ class MediaDockMetricsTest {
         assertTrue(media.widthDp.isFinite())
         assertTrue(media.itemWidthDp >= 48f)
         assertTrue(mediaDockMetrics(0f, 1f).requiresScroll)
-        assertTrue(chatComposerMetrics(Float.NaN, Float.NaN).actionDp >= 48f)
+        assertEquals(MAIN_TOP_BAR_HEIGHT_DP, chatComposerMetrics(Float.NaN, Float.NaN).actionDp, .001f)
     }
 }

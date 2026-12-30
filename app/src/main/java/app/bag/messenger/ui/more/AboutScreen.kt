@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 
 package app.bag.messenger.ui.more
 
@@ -34,9 +34,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -64,19 +71,27 @@ fun rememberInstallAction(): (UpdateInfo) -> Unit {
 }
 
 @Composable
-fun AboutScreen(onBack: () -> Unit) {
+fun AboutScreen(onBack: () -> Unit, onOpenDeveloper: () -> Unit) {
     val updater = LocalUpdater.current
     val repo = LocalRepo.current
     val st by updater.state.collectAsStateWithLifecycle()
     val app by repo.state.collectAsStateWithLifecycle()
     val install = rememberInstallAction()
+    // This only reveals a navigation button. It grants no developer session,
+    // survives Back from the password screen, and resets on a fresh About visit.
+    var logoTaps by rememberSaveable { mutableIntStateOf(0) }
 
     Scaffold(topBar = { TopAppBar(title = { Text("О приложении") }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) }) { pad ->
         Column(
             Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            BagLogo(size = 120.dp)
+            BagLogo(
+                modifier = Modifier.testTag("bag-about-logo")
+                    .semantics { testTagsAsResourceId = true }
+                    .clickable(role = Role.Button) { logoTaps = nextDeveloperLogoTap(logoTaps) },
+                size = 120.dp,
+            )
             Text("BAG", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text("Blocked Access Guard", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Версия ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
@@ -116,6 +131,10 @@ fun AboutScreen(onBack: () -> Unit) {
                 Checkbox(app.settings.autoUpdate, { v -> repo.updateSettings { it.copy(autoUpdate = v) } })
                 Spacer(Modifier.width(4.dp))
                 Text("Автоматически проверять обновления")
+            }
+            if (isDeveloperButtonVisible(logoTaps)) {
+                OutlinedButton(onOpenDeveloper, Modifier.fillMaxWidth().testTag("bag-about-developer")
+                    .semantics { testTagsAsResourceId = true }) { Text("Разработчик") }
             }
         }
     }

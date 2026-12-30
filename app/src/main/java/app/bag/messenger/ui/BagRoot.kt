@@ -303,9 +303,12 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                             onArchive = { nav.navigate("archive") },
                             onFavorites = { state.profile?.id?.let { goChat(it) } },
                             onStatuses = { nav.navigate("status") },
+                            onAccount = { nav.navigate("set/account") },
                         )
                     }
-                    composable("about") { AboutScreen(onBack = { nav.popBackStack() }) }
+                    composable("about") {
+                        AboutScreen(onBack = { nav.popBackStack() }, onOpenDeveloper = { nav.navigate("set/developer") })
+                    }
                     composable("chat/{id}") { e ->
                         // AnimatedContent may retain an old destination for one frame,
                         // including when a predictive gesture commits. Do not compose its
