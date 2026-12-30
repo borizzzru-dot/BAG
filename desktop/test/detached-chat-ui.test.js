@@ -26,7 +26,7 @@ async function detach(a){
   await a.until("!!document.querySelector('.moremenu .mi[title=\"Чат в отдельном окне\"]')");
   await a.ev("document.querySelector('.moremenu .mi[title=\"Чат в отдельном окне\"]').click()");
   await a.until("!!document.querySelector('.detached-chat-placeholder')");
-  await a.ev("window.chatFixture=window.open('','bag-chat')");
+  await a.ev("window.chatFixture=window.open('','bag-chat');void 0;");
   await a.until("chatFixture&&!chatFixture.closed&&!!chatFixture.document.querySelector('.composer textarea')");
 }
 test('actual call menu detaches live chat, keeps transport and composer; child dialogs, send, close and hangup redock', {timeout:180000},async()=>{
@@ -86,7 +86,7 @@ test('actual call menu detaches live chat, keeps transport and composer; child d
   await a.ev(`(()=>{const c=__bag.calls;window.__mediaBeforePrepare=c.env.mediaDevices;window.__captureAttempts=0;c.env.mediaDevices={...c.env.mediaDevices,getDisplayMedia:async()=>{__captureAttempts++;throw Error('must not capture');}};})()`);
   assert.equal(await a.ev("__bag.calls.startShare({id:'privacy-fixture',audio:false}).then(()=>false,e=>e.message==='detached chat not ready')"),true);
   assert.equal(await a.ev("__captureAttempts===0&&!chatFixture.closed&&!!chatFixture.document.querySelector('.bag-media-viewer')"),true);
-  await a.ev("__finishSave(false);__bag.native=__nativeBeforeSave;__bag.calls.env.mediaDevices=__mediaBeforePrepare");
+  await a.ev("__finishSave(false);__bag.native=__nativeBeforeSave;__bag.calls.env.mediaDevices=__mediaBeforePrepare;void 0;");
   await a.until("!!chatFixture.document.querySelector('.bag-view-header [title=\"Сохранить как…\"]:not([disabled])')");
   await a.ev("chatFixture.document.querySelector('.bag-view-header [title=\"Закрыть просмотр\"]').click()");
   await a.ev("oldComposer.value='keep after close';oldComposer.dispatchEvent(new Event('input'));chatFixture.close()");

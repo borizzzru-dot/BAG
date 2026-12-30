@@ -110,6 +110,7 @@ test('real Electron: new workspace, old classic, actual settings migration/reloa
   for(const id of tabIds){
     await a.ev('document.querySelector(".bag-settings nav button[data-t='+id+']").click()');
     await a.until('!!document.querySelector(".settings-page[data-settings-page='+id+'] > *")');
+    assert.equal(await a.ev("[...document.querySelectorAll('.settings-page > p.err')].some(e=>e.textContent.includes('Не удалось загрузить настройки'))"),false,'settings tab loaded without fallback '+id);
     const geometry=await a.ev("(()=>{const n=document.querySelector('.bag-settings nav'),p=document.querySelector('.bag-settings .pane'),d=document.querySelector('.bag-settings').getBoundingClientRect();return {nav:getComputedStyle(n).overflowY,pane:getComputedStyle(p).overflowY,visible:d.left>=0&&d.top>=0&&d.right<=innerWidth+.5&&d.bottom<=innerHeight+.5,content:p.clientHeight>0&&p.clientWidth>0}})()");
     assert.deepEqual(geometry,{nav:'auto',pane:'auto',visible:true,content:true},'settings tab '+id);
   }
