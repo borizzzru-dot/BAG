@@ -1,0 +1,46 @@
+name: BAG public service availability (one-off)
+on:
+  push:
+    branches: [diagnostics/bag-connectivity-20261230]
+    paths: [.github/workflows/check-bag-public-health.yml]
+permissions: {}
+jobs:
+  availability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check the two published BAG endpoints without an account or messages
+        shell: bash
+        run: |
+          node <<'NODE'
+          const https = require("node:https");
+          function health(host) {
+            return new Promise(resolve=>{
+              const started = Date.now();
+              const req = https.get('https://'+host+'/health', {agent:false,signal:AbortSignal.timeout(10000)}, res=>{
+                let body = '';
+                res.on('data', b=>{if (body.length<100) body += b});
+                res.on('end',()=>resolve({http:res.statusCode,ok:body.trim()==='ok',ms:Date.now()-started}));
+                res.on('error',()=>resolve({ok:false}));
+              });
+              req.on('error',e=>resolve({error:e.code||e.name,ok:false}));
+            });
+          }
+          async function wsOpen(host) {
+            if(typeof WebSocket==='undefined')return {unsupported:true};
+            return new Promise(resolve=>{
+              const started=Date.now(), socket=new WebSocket('wss://'+host+'/');
+              const timer=setTimeout(()=>{resolve({ready:false,timeout:true});socket.close()},10000);
+              socket.onopen=()=>{clearTimeout(timer);resolve({ready:true,ms:Date.now()-started});socket.close(1000)};
+              socket.onerror=()=>{clearTimeout(timer);resolve({ready:false})};
+            });
+          }
+          (async()=>{
+            for(const host of ['bag.al29bag.site','bag.al29bag.site:8443']){
+              const samples=[];
+              for(let i=0;i<3;i++)samples.push(await health(host));
+              console.log(host,JSON.stringify({samples,websocket:await wsOpen(host)}));
+              if (!samples.some(s=>s.ok)) process.exitCode=1;
+            }
+          })();
+          NODE
