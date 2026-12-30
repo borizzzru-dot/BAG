@@ -154,3 +154,12 @@ html[data-layout=workspace] .call .call-workspace-stage[data-count="3"][data-gri
 .call-shortcuts{color:#ddd;padding:7px 10px;font-size:11px;line-height:1.4}
 .share-picker-tabs{display:flex;flex-wrap:wrap;gap:8px}
 .share-picker-tabs button[aria-pressed=true]{background:var(--accent);color:var(--accent-t)}
+/* A single centered strip with equal tiles, no large gap when only 2 remain.
+ * The flexible edge columns keep the full focus row spanning the stage. */
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no][data-count="2"]{grid-template-columns:minmax(0,1fr) minmax(0,min(220px,40%)) minmax(0,1fr)}
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no][data-count="3"]{grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,min(220px,40%))) minmax(0,1fr)}
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no][data-count="4"]{grid-template-columns:minmax(0,1fr) repeat(3,minmax(0,min(220px,28%))) minmax(0,1fr)}
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no]:not([data-count="1"])::before{content:"";grid-column:1;grid-row:2;pointer-events:none}
+html[data-layout=workspace] .call .call-workspace-stage[data-grid=no]:not([data-count="1"])::after{content:"";grid-column:-2/-1;grid-row:2;pointer-events:none}
+html[data-layout=workspace] .call .workspace-feed:hover>.stream-metrics,
+html[data-layout=workspace] .call .workspace-feed:focus-within>.stream-metrics{top:54px}

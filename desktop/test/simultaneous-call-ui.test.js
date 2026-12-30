@@ -195,6 +195,11 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   await b.ev("(()=>{const c=__dualFixture.sources.at(-1).canvas;c.width=180;c.height=400})()");
   await a.until("(()=>{const v=document.querySelector('[data-feed-role=screen] video');return v.videoHeight>v.videoWidth&&getComputedStyle(v).objectFit==='contain'})()",25000);
 
+  const strip=await a.ev("(()=>{const r=document.querySelector('[data-feed-role=remote]').getBoundingClientRect(),l=document.querySelector('[data-feed-role=local]').getBoundingClientRect();return Math.min(Math.abs(r.right-l.left),Math.abs(l.right-r.left))})()");
+  assert.ok(strip<=12,'Centered participant strip gap: '+strip);
+  const point=await a.ev("(()=>{const r=document.querySelector('[data-feed-role=screen]').getBoundingClientRect();return {x:Math.round(r.right-25),y:Math.round(r.top+20)}})()");
+  await a.cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+  await a.until("(()=>{const f=document.querySelector('[data-feed-role=screen]');return f.matches(':hover')&&f.querySelector('.stream-metrics').getBoundingClientRect().top>=f.querySelector('.tile-tools').getBoundingClientRect().bottom-1})()");
   if(process.env.BAG_TEST_SCREENSHOT_DIR){mkdirSync(process.env.BAG_TEST_SCREENSHOT_DIR,{recursive:true});await a.ev("document.querySelector('.call').dispatchEvent(new PointerEvent('pointermove',{bubbles:true}))");const shot=await a.cdp('Page.captureScreenshot',{format:'png'});writeFileSync(join(process.env.BAG_TEST_SCREENSHOT_DIR,'call-focus-v081.png'),Buffer.from(shot.result.data,'base64'));}
   // The stream context menu is operational with a separate audio sink.
   const voiceVol=await a.ev("document.querySelector('audio[data-k=voice]').volume");
