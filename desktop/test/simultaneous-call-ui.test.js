@@ -200,7 +200,7 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   const point=await a.ev("(()=>{const r=document.querySelector('[data-feed-role=screen]').getBoundingClientRect();return {x:Math.round(r.right-25),y:Math.round(r.top+20)}})()");
   await a.cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
   await a.until("(()=>{const f=document.querySelector('[data-feed-role=screen]');return f.matches(':hover')&&f.querySelector('.stream-metrics').getBoundingClientRect().top>=f.querySelector('.tile-tools').getBoundingClientRect().bottom-1})()");
-  if(process.env.BAG_TEST_SCREENSHOT_DIR){mkdirSync(process.env.BAG_TEST_SCREENSHOT_DIR,{recursive:true});await a.ev("document.querySelector('.call').dispatchEvent(new PointerEvent('pointermove',{bubbles:true}))");const shot=await a.cdp('Page.captureScreenshot',{format:'png'});writeFileSync(join(process.env.BAG_TEST_SCREENSHOT_DIR,'call-focus-v081.png'),Buffer.from(shot.result.data,'base64'));}
+  if(process.env.BAG_TEST_SCREENSHOT_DIR){mkdirSync(process.env.BAG_TEST_SCREENSHOT_DIR,{recursive:true});await a.until("!document.querySelector('#toasts').textContent.includes('Сначала остановите текущий показ')",12000);await a.until("document.querySelector('[data-feed-role=screen] .stream-metrics').textContent.startsWith('180 × 400')",10000);await a.cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...point});const shot=await a.cdp('Page.captureScreenshot',{format:'png'});writeFileSync(join(process.env.BAG_TEST_SCREENSHOT_DIR,'call-focus-v081.png'),Buffer.from(shot.result.data,'base64'));}
   // The stream context menu is operational with a separate audio sink.
   const voiceVol=await a.ev("document.querySelector('audio[data-k=voice]').volume");
   const screenVol=await a.ev("document.querySelector('audio[data-k=sys]').volume");
@@ -310,4 +310,103 @@ test('BAG Workspace: two actual encrypted Electron peers share camera and screen
   await b.until(`document.querySelector('.conn')?.textContent==='в сети'&&__bag.client.state.profile.id==='dual_bob'&&__bag.client.state.messages.dual_alice?.some(m=>m.text==='dual-share-private-sentinel')`,30000);
  }catch(err){for(const [name,x] of [['Alice',a],['Bob',b]])if(x)console.log(name,JSON.stringify(await x.ev(`(async()=>({state:window.__bag?.calls?.s,fixture:window.__dualFixture?.media(),diagnostic:await window.__dualFixture?.diag?.(),windows:await native.callWindowsState(),pc:__bag?.calls?.pc?.signalingState}))()`).catch(e=>({diagnosticError:String(e)}))),x.log().slice(-1800));throw err;}
  finally{for(const x of [a,b])if(x){await x.ev('window.__dualFixture?.cleanup()').catch(()=>{});x.kill();}server?.kill();await sleep(300);rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
+});
+
+test('BAG repeated calls: same Electron process, three sessions, capture end and late capture response, safe hotkeys and PiP cleanup',{skip,timeout:240000},async()=>{
+ const root=mkdtempSync(join(tmpdir(),'bag-repeat-call-')),port=await boundPort();
+ let server,log='',a,b;
+ const key=(app,code,target='document')=>app.ev(`${target}.dispatchEvent(new KeyboardEvent('keydown',{code:${Q(code)},ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}))`);
+ const ready=async()=>{
+   await click(a,'.chat-h .ibtn[title="Видеозвонок"]');
+   await b.until('!!document.querySelector(".incoming")',30000);
+   await b.ev(`[...document.querySelectorAll('.incoming .btn')].find(x=>x.textContent.startsWith('Ответить')).click()`);
+   for(const x of [a,b]){
+     await x.until(`__bag.calls.s?.phase==='active'&&__bag.calls.s.dualVideo&&__bag.calls.s.enc&&__bag.calls.remoteVideoStream('camera')?.getVideoTracks().some(t=>!t.muted)`,40000);
+     await x.until("document.querySelector('[data-feed-role=remote] video')?.videoWidth>0",25000);
+   }
+ };
+ const ended=async()=>{for(const x of [a,b])await x.until(`(async()=>!__bag.calls.pc&&!__bag.calls.screen&&!__bag.calls.mic&&!__bag.calls.cam&&!document.querySelector('.call,.callbar,.incoming')&&(await native.callWindowsState()).length===0&&[...document.querySelectorAll('audio')].every(v=>!v.srcObject))()`,25000);};
+ try{
+   server=spawn(process.execPath,['server.js'],{cwd:new URL('../../server/',import.meta.url),env:{...process.env,HOST:'127.0.0.1',PORT:String(port),USERS_FILE:join(root,'users.json')},stdio:['ignore','pipe','pipe']});
+   server.stdout.on('data',d=>{log+=d});server.stderr.on('data',d=>{log+=d});await waitHealth(port,server,()=>log.slice(-1500));
+   a=await account(join(root,'a'),port,0,'Repeat Alice','repeat_alice');b=await account(join(root,'b'),port,0,'Repeat Bob','repeat_bob');
+   await chat(a,b,'repeat_bob','Repeat Bob');
+   for(let round=0;round<3;round++){
+     await ready();
+     for(const x of [a,b]){
+       await x.ev("window.__cyclePc=__bag.calls.pc;window.__cycleClient=__bag.client;window.__cycleMic=__bag.calls.mic;window.__cycleCam=__bag.calls.cameraTx.sender.track;void 0");
+       assert.equal(await x.ev("window.__lastPc?window.__lastPc!==__cyclePc&&window.__lastPc.connectionState==='closed':true"),true);
+       await x.ev("window.__lastPc=__cyclePc;void 0");
+     }
+     // Native PiP actual window toggles two times each round; no duplicate audio.
+     for(let cycle=0;cycle<2;cycle++){
+       await a.ev("native.minimizeCallWindow()");
+       await a.until("native.callWindowState().then(s=>s.hidden)");
+       const state=await a.until(`(async()=>{const one=await native.callPipState();if(!one.open||!one.visible||!one.top)return false;await new Promise(r=>setTimeout(r,200));const two=await native.callPipState();return two.open&&two.visible&&two.top?two:false})()`,15000);
+       assert.equal(state.top,true);
+       await a.until(`(()=>{const w=window.open('','bag-cam-auto'),v=w?.document.querySelector('video');return v?.videoWidth>0&&v.muted&&v.srcObject.getTracks().length===1})()`,25000);
+       if(cycle===0){await a.ev(`window.open('','bag-cam-auto').close()`);await a.until("native.callPipState().then(s=>!s.open)");await sleep(450);assert.equal(await a.ev("native.callPipState().then(s=>!s.open)"),true);}
+       await a.ev("native.show()");await a.until("native.callWindowState().then(s=>!s.hidden)");
+       await a.until("native.callPipState().then(s=>!s.open)");
+       assert.equal(await a.ev("(()=>{const tracks=[...document.querySelectorAll('audio')].flatMap(v=>v.srcObject?.getAudioTracks()||[]).map(t=>t.id);return __bag.calls.pc===__cyclePc&&__bag.client===__cycleClient&&new Set(tracks).size===tracks.length})()"),true);
+     }
+     if(round===0){
+       // Text entry must not toggle the microphone; modal selection must not
+       // open another capture. Normal shortcut works and restores mic.
+       const mic=await a.ev('__bag.calls.s.micOn');
+       await click(a,'.call .chatb');
+       await a.until("document.querySelector('.composer textarea')===document.activeElement");
+       await key(a,'KeyM','document.activeElement');assert.equal(await a.ev('__bag.calls.s.micOn'),mic);
+       await click(a,'.call .chatb');await a.until("!document.querySelector('.call').classList.contains('with-chat')");
+       await a.ev("document.activeElement?.blur()");
+       await key(a,'KeyM');await a.until(`__bag.calls.s.micOn===${!mic}`);
+       await key(a,'KeyM');await a.until(`__bag.calls.s.micOn===${mic}`);
+       await key(a,'KeyS');await a.until("!!document.querySelector('.share-picker-tabs')");
+       await a.ev("document.querySelector('.dlg select').focus()");
+       await key(a,'KeyM','document.activeElement');assert.equal(await a.ev('__bag.calls.s.micOn'),mic);
+       await key(a,'KeyS','document.activeElement');assert.equal(await a.ev("document.querySelectorAll('.share-picker-tabs').length===1"),true);
+       await a.ev("document.querySelector('.dlg-f .btn:not(.primary)').click()");
+       await a.until("!document.querySelector('.share-picker-tabs')");
+       // Real Chromium synthetic capture for a game window ending unexpectedly.
+       await setupDisplay(a,[30,140,230],631);
+       assert.equal(await a.ev("__bag.calls.startShare({id:'window:game-a',audio:true})"),true);
+       await b.until("__bag.calls.s.peerSharing&&__bag.calls.remoteVideoStream('screen')?.getVideoTracks()[0]?.readyState==='live'",25000);
+       const oldSrc=await a.ev("__bag.calls.screen.getVideoTracks()[0].id");
+       await a.ev("(()=>{const t=__bag.calls.screen.getVideoTracks()[0];Object.defineProperty(t,'muted',{value:true,configurable:true});t.dispatchEvent(new Event('mute'))})()");
+       await sleep(350);
+       assert.equal(await a.ev(`__bag.calls.s.sharing&&__bag.calls.screen.getVideoTracks()[0].id===${Q(oldSrc)}&&__bag.calls.pc===__cyclePc&&__cycleMic.readyState==='live'`),true);
+       await a.ev("(()=>{const t=__bag.calls.screen.getVideoTracks()[0];delete t.muted;t.dispatchEvent(new Event('unmute'))})()");
+       // stop() deliberately does not dispatch 'ended' per WebRTC spec;
+       // fixture explicitly mirrors the browser event emitted when window exits.
+       await a.ev("(()=>{const t=__bag.calls.screen.getVideoTracks()[0];t.stop();t.dispatchEvent(new Event('ended'));})()");
+       await a.until("!__bag.calls.s.sharing&&!__bag.calls.screen&&!__bag.calls.sysSender?.track");
+       await b.until("!__bag.calls.s.peerSharing");
+       assert.equal(await a.ev("__bag.calls.pc===__cyclePc&&__bag.calls.mic===__cycleMic&&__bag.calls.cameraTx.sender.track===__cycleCam&&__cycleMic.readyState==='live'&&__cycleCam.readyState==='live'"),true);
+       // Explicit second source uses existing call owner, not a second peer or mic.
+       assert.equal(await a.ev("__bag.calls.startShare({id:'window:game-b',audio:false})"),true);
+       await b.until("__bag.calls.s.peerSharing",25000);
+       assert.equal(await a.ev("__dualFixture.sources.length===2&&__dualFixture.sources[0].st.getTracks().every(t=>t.readyState==='ended')&&__bag.calls.screen===__dualFixture.sources[1].st&&__bag.calls.pc===__cyclePc"),true);
+       await a.ev("__bag.calls.stopShare()");await b.until("!__bag.calls.s.peerSharing");
+       await a.ev("__dualFixture.cleanup()");
+     }else if(round===1){
+       // Delayed getDisplayMedia result belonging to the ending call. Keep
+       // the source promise pending, end the call, and resolve it after the
+       // following session becomes active. Original tracks must be stopped.
+       await a.ev(`(()=>{const e=__bag.calls.env;window.__lateOriginal=e.mediaDevices;window.__lateNative=e.native;const canvas=document.createElement('canvas');canvas.width=180;canvas.height=100;const ctx=canvas.getContext('2d');ctx.fillRect(0,0,180,100);window.__lateStream=canvas.captureStream(10);window.__lateResolve=null;window.__lateResult=null;e.native={...e.native,screenAudioCapability:async()=>({mode:'none'}),chooseScreen:async()=>({audioAllowed:false})};e.mediaDevices={getUserMedia:__lateOriginal.getUserMedia.bind(__lateOriginal),enumerateDevices:__lateOriginal.enumerateDevices.bind(__lateOriginal),getDisplayMedia:()=>new Promise(r=>{window.__lateResolve=r;})};void __bag.calls.startShare({id:'window:late-game',audio:false}).then(v=>window.__lateResult=v);})()`);
+       await a.until("typeof window.__lateResolve==='function'&&!!__bag.calls.sharePreparing");
+     }else{
+       await a.ev("window.__lateResolve(window.__lateStream);void 0");
+       await a.until("__lateResult===false&&__lateStream.getTracks().every(t=>t.readyState==='ended')");
+       assert.equal(await a.ev("__bag.calls.pc===__cyclePc&&__bag.calls.mic===__cycleMic&&__bag.calls.cameraTx.sender.track===__cycleCam&&!__bag.calls.s.sharing"),true);
+       await a.ev("__bag.calls.env.mediaDevices=window.__lateOriginal;__bag.calls.env.native=window.__lateNative;void 0");
+     }
+     await a.ev("__bag.calls.hangUp()");await ended();
+   }
+ }catch(error){
+   for(const x of [a,b])if(x)console.log('Repeat fixture',x.log().slice(-1500),await x.ev(`({phase:__bag?.calls?.s?.phase,sharing:__bag?.calls?.s?.sharing,peerSharing:__bag?.calls?.s?.peerSharing,windows:document.querySelectorAll('.call,.callbar,.incoming').length})`).catch(()=>null));
+   throw error;
+ }finally{
+   for(const x of [a,b])if(x){await x.ev("window.__lateStream?.getTracks().forEach(t=>t.stop());window.__dualFixture?.cleanup()").catch(()=>{});x.kill();}
+   server?.kill();await sleep(300);rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+ }
 });

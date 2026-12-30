@@ -11,3 +11,13 @@ Independent BAG functionality based on a live Discord call interaction audit. No
 - Group calls retain the prior bounded mesh screen-share implementation (video only). No Discord proprietary server infrastructure, game injection, game overlay, Nitro, or copyrighted assets; no promise of 60 FPS without physical hardware/sender/network support.
 
 Regression tests cover the protocol, portrait/landscape with actual Chromium capture streams, independent local screen mute, zoom/reset, source selection/cancel, native popout, data continuity and Windows setup upgrade; real Windows 10/11 gaming and Bluetooth hardware require user validation.
+
+
+## Additional reliability review
+
+- [Electron BrowserWindow API](https://www.electronjs.org/docs/latest/api/browser-window/) documents `showInactive`, topmost transitions and asynchronous composition of content protection. Auto PiP rechecks the actual native topmost state after showing, does not focus or reopen after explicit close; protected-source switching checks native exclusion before showing or continuing the selector. Protection is not an absolute guarantee against external capture software.
+- [Microsoft SetWindowDisplayAffinity](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity): the exclusion value is available starting Windows 10 2004; the older behavior and external capture limitations remain. Unsupported capture exclusion is an explicit stop-before-switch path.
+- [W3C Screen Capture](https://www.w3.org/TR/screen-capture/): temporary unavailable/muted capture is not identical to permanently ended capture. Keep the sender and call alive during temporary mute, end only the share on permanent ended; a source must be explicitly chosen per invocation and capture cannot silently fall back to another source. Late capture streams and grants are tied to call/request generations, and late cleanup cannot touch a newer session.
+- [W3C WebRTC](https://www.w3.org/TR/webrtc/) and [WebRTC Stats](https://www.w3.org/TR/webrtc-stats/): use existing inbound voice and mic media-source stats only, no duplicate tracks; playback dimensions refresh on loadedmetadata/resize, sampled FPS is reset on geometry/source changes.
+
+The same-process repeat fixture exercises three encrypted calls, two native PiP cycles each, explicit PiP dismissal, source ending and another selected source, hotkey suppression while composing/selecting, and a delayed capture response after the following call begins. Synthetic windows/audio avoid real user data. Real hardware and carrier behavior still need physical testing.

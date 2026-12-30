@@ -71,8 +71,8 @@ export function measuredVideoLabel(video,cache,now){
  const q=video.getVideoPlaybackQuality?.(),frames=q?.totalVideoFrames;
  const last=cache.last;
  if(!Number.isFinite(frames))return w+' × '+h;
- if(!last||last.stream!==video.srcObject||frames<last.frames){cache.last={stream:video.srcObject,frames,now};cache.fps=null;}
- else if(now-last.now>=950){cache.fps=Math.max(0,Math.round((frames-last.frames)*1000/(now-last.now)));cache.last={stream:video.srcObject,frames,now};}
+ if(!last||last.stream!==video.srcObject||last.w!==w||last.h!==h||frames<last.frames){cache.last={stream:video.srcObject,frames,now,w,h};cache.fps=null;}
+ else if(now-last.now>=950){cache.fps=Math.max(0,Math.round((frames-last.frames)*1000/(now-last.now)));cache.last={stream:video.srcObject,frames,now,w,h};}
  return w+' × '+h+(Number.isFinite(cache.fps)?' · '+cache.fps+' FPS':'');
 }
 

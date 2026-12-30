@@ -81,19 +81,19 @@ export function initCallUI() {
     if(isolated)isolated.sync(live,routeVol);
     for (const [id, a] of auds) if (!live.some((t) => t.id === id)) { a.pause(); a.srcObject = null; a.remove(); auds.delete(id); }
   };
-  calls.prepareShareAudioRoute=async selected=>{
-    let raw;
+  calls.prepareShareAudioRoute=async (selected,ticket)=>{
+    const pc=calls.pc;let raw,borrowed;const current=()=>calls.pc===pc&&calls.sharePreparing===ticket&&!!calls.s;
     try{
       raw=await openEndpointOutput({AC:window.AudioContext,mediaDevices:navigator.mediaDevices,selected,
-        beforeResume:out=>{isolated=out;syncAudio(calls.remote);},
-        onLost:()=>calls.stopSystemShareAudio('Изменились аудиоустройства — передача звука экрана остановлена во избежание эха')
+        beforeResume:out=>{if(!current())throw Error('Звонок завершён');borrowed=out;isolated=out;syncAudio(calls.remote);},
+        onLost:()=>{if(calls.pc===pc&&isolated===borrowed&&(current()||calls.s?.sharing))calls.stopSystemShareAudio('Изменились аудиоустройства — передача звука экрана остановлена во избежание эха');}
       });
       return {
         valid:raw.valid,
         close(){raw.close();if(isolated===raw){isolated=null;syncAudio(calls.remote);}}
       };
     }catch(e){
-      if(isolated){isolated.close();isolated=null;syncAudio(calls.remote);}
+      if(borrowed&&isolated===borrowed){borrowed.close();isolated=null;syncAudio(calls.remote);}
       throw e;
     }
   };
@@ -157,7 +157,7 @@ export function initCallUI() {
     if (s && result === 'missed' && s.incoming) { c.state.chats[s.peer] ||= { unread: 0, lastTime: 0 }; toast('Пропущенный звонок: ' + c.nameOf(s.peer), 5000); if (c.state.settings.notify) ctx.native.notify({ title: c.nameOf(s.peer), body: 'Пропущенный звонок', chat: s.peer }); }
     ctx.native.attention(false);
   });
-  calls.on('session',s=>{if(s?.phase!=='active')releaseTalk();render(s);});
+  calls.on('session',s=>{if(s?.phase!=='active')releaseTalk();if(!s&&isolated){isolated.close();isolated=null;syncAudio(calls.remote);}render(s);});
   ctx.native.onCallFocusState?.(applyFocusState);
   window.addEventListener('keydown', (e) => {
     if(e.key==='Escape'&&focusEngaged){e.preventDefault();e.stopPropagation();toggleVideoFocus(false);return;}
@@ -326,6 +326,8 @@ function screenMenuItems(){
 function setScreenZoom(e,role){
   if(role!=='screen')return;e.preventDefault();windowLayout.screenZoom=Math.min(300,Math.max(100,(windowLayout.screenZoom||100)+(e.deltaY<0?25:-25)));if(windowLayout.screenZoom===100)windowLayout.screenPan=null;refreshVideos();
 }
+function updateStreamMetrics(item){if(item.metrics){item.metrics.textContent=measuredVideoLabel(item.video,item.measure||={},performance.now());item.metrics.hidden=!item.metrics.textContent;}}
+function watchStreamMetrics(item){if(item.metrics)for(const event of ['loadedmetadata','resize','emptied'])item.video.addEventListener(event,()=>updateStreamMetrics(item));}
 function applyWorkspaceTransform(item,role){
   const scale=(windowLayout.screenZoom||100)/100,pan=windowLayout.screenPan||{x:0,y:0};
   // Clamp the translation relative to the scaled image so drag cannot lose it.
@@ -337,7 +339,7 @@ function applyWorkspaceTransform(item,role){
     y=Number.isFinite(drawnH)?Math.max(0,(drawnH*scale-h)/2)*pan.y:0;
   item.video.style.transform=role==='local'&&ctx.prefs.mirror!==false?'scaleX(-1)':role==='screen'&&scale>1?(x||y?'translate('+x+'px,'+y+'px) ':'')+'scale('+scale+')':'none';
   item.box.classList.toggle('speaking',role==='remote'?voiceActivity.remote:role==='local'&&voiceActivity.local);
-  if(item.metrics){item.metrics.textContent=measuredVideoLabel(item.video,item.measure||=( {} ),performance.now());item.metrics.hidden=!item.metrics.textContent;}
+  updateStreamMetrics(item);
 }
 function installScreenPan(video,role){
  if(role!=='screen')return;
@@ -410,7 +412,7 @@ function buildWorkspaceStage(){
     v.addEventListener('dblclick',()=>{if(focusEngaged)return;setWorkspaceFocus(role);toggleVideoFocus(true);});
     v.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();setWorkspaceFocus(role);}else if(e.key==='f'){e.preventDefault();toggleVideoFocus();}});
     box.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();cmenu(document,e.clientX,e.clientY,callViewItems(role));});
-    stage.append(box);els.workspaceFeeds[role]={box,video:v,blank,status,tools,metrics,cache:{}};
+    stage.append(box);els.workspaceFeeds[role]={box,video:v,blank,status,tools,metrics,cache:{}};watchStreamMetrics(els.workspaceFeeds[role]);
   }
   return stage;
 }
@@ -822,7 +824,7 @@ function openWholeStage(){
       }
       const metrics=role==='screen'||role==='localScreen'?make('span','stream-metrics'):null;
       box.append(video,blank,caption,wait,tools);if(metrics){metrics.hidden=true;box.append(metrics,make('span','stream-live','В ЭФИРЕ'));}video.addEventListener('wheel',e=>setScreenZoom(e,role),{passive:false});installScreenPan(video,role);
-      gallery.append(box);feeds[role]={box,video,blank,wait,metrics,cache:{}};
+      gallery.append(box);feeds[role]={box,video,blank,wait,metrics,cache:{}};watchStreamMetrics(feeds[role]);
     }
     const returns=make('div','stage-return'),ctl=make('footer','stage-controls');
     const mic=stageButton(doc,'Микрофон','mic',()=>ctx.calls.toggleMic()),cam=stageButton(doc,'Камера','camera',()=>ctx.calls.toggleCam().catch(()=>toast('Камера недоступна')));
@@ -1286,7 +1288,7 @@ function update(s) {
   const dur = s.startedAt ? fmtDur(Date.now() - s.startedAt) : '';
   const route = s.route === 'relay' ? ' · через сервер' : s.route === 'direct' ? ' · напрямую' : '';
   els.sub.textContent = (s.phase === 'ringing' ? 'вызов…' : s.phase === 'connecting' ? 'соединение…' : dur + route) + (s.enc ? ' · кадры зашифрованы' : (ctx.prefs.xenc === 'off' ? '' : (s.phase === 'active' ? ' · кадры не шифруются' : ''))) + (els.safe ? ' · 🔒 ' + els.safe : '');
-  if (s.phase === 'active' && els.safe == null) { els.safe = ''; ctx.calls.safetyCode().then((c) => { els.safe = c || null; }).catch(() => { els.safe = null; }); }
+  if (s.phase === 'active' && els.safe == null) { els.safe='';const pc=ctx.calls.pc;ctx.calls.safetyCode().then(code=>{if(ctx.calls.pc===pc&&overlay)els.safe=code||null;}).catch(()=>{if(ctx.calls.pc===pc&&overlay)els.safe=null;}); }
   if (ctx.prefs.autoRec && s.phase === 'active' && !els.recDone && !rec) { els.recDone = true; toggleRec(); }
   if (els.ptt) els.ptt.style.display = ctx.prefs.ptt && s.phase === 'active' ? 'block' : 'none';
   els.status.textContent = s.phase === 'ringing' ? 'Вызываем…' : s.phase === 'connecting' ? 'Соединяем…' : s.peerSharing ? '' : 'Нет видео';

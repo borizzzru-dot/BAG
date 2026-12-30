@@ -432,3 +432,28 @@ test('stale initial media permission cannot attach a microphone to a newer call'
  const a=cm.startCall('a',false);await routeUntil(()=>requested===1);cm.hangUp();const b=cm.startCall('b',false);await b;releaseOld();await a;
  assert.equal(cm.s.peer,'b');assert.equal(cm.mic,fresh);assert.equal(old.stopped,true);assert.equal(fresh.stopped,false);cm.hangUp();
 });
+
+
+test('stale display retry grant cannot initiate another capture in a later call',async()=>{
+ const {cm,calls}=setup([new Error('audio unsupported'),stream(track('video'))]);
+ let grantCount=0,resolveRetry,entered;
+ const ready=new Promise(r=>{entered=r;});
+ cm.env.native.chooseScreen=async()=>{if(++grantCount===1)return {audioAllowed:true};entered();return new Promise(r=>{resolveRetry=r;});};
+ const pending=cm.startShare({id:'window:old',audio:true});await ready;
+ const nextPc={fixture:'new'};const nextTicket={};cm.pc=nextPc;cm.s={phase:'active',peer:'new',sharing:false};cm.sharePreparing=nextTicket;
+ resolveRetry({audioAllowed:false});assert.equal(await pending,false);
+ assert.equal(calls.length,1);assert.equal(cm.pc,nextPc);assert.equal(cm.sharePreparing,nextTicket);
+});
+
+test('stale failed-source rollback cannot touch a newer call or clear its capture ticket',async()=>{
+ const video=track('video'),{cm,videoSender}=setup([stream(video)]);
+ let resume,entered;const waiting=new Promise(r=>{entered=r;});
+ videoSender.replaceTrack=async()=>{throw Error('fixture replace failed');};
+ cm.sysSender={replaceTrack:async()=>{entered();await new Promise(r=>{resume=r;});}};
+ const pending=cm.startShare({id:'window:old',audio:false}).then(()=>false,e=>e.message);
+ await waiting;assert.equal(video.stopped,true,'failed capture stops before awaited cleanup');
+ let mutations=0;const nextPc={getSenders:()=>[{track:{kind:'video'},replaceTrack(){mutations++;}}]},nextTicket={};
+ cm.pc=nextPc;cm.s={phase:'active',peer:'next',sharing:false};cm.sharePreparing=nextTicket;
+ cm.c.sendCall=()=>{mutations++;return Promise.resolve(true);};
+ resume();assert.equal(await pending,'fixture replace failed');assert.equal(cm.sharePreparing,nextTicket);assert.equal(cm.pc,nextPc);assert.equal(mutations,0);
+});

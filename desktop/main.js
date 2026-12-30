@@ -11,7 +11,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: t
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 let win = null, tray = null, quitting = false;
-let pendingShare = null; // {id, audio} — выбор источника для показа экрана (делает наш собственный диалог)
+let pendingShare = null,shareGrantEpoch=0,callWindowEpoch=0; // scoped native source grant and presentation lifecycle
 
 // ---------- настройки оболочки ----------
 const prefsFile = () => path.join(app.getPath('userData'), 'shell-prefs.json');
@@ -120,10 +120,11 @@ function presentationResult(w){
   return w&&!w.isDestroyed()?{ready:presentationReady.has(w),top:w.isAlwaysOnTop(),protected:w.isContentProtected?.()===true}: {ready:false,top:false,protected:false};
 }
 async function findPresentation(name){
+  const epoch=callWindowEpoch;
   if(name!=='bag-cam-auto'&&!MANUAL_WINDOWS.has(name))return null;
   // The renderer's window.open and native did-create-window use different
   // event queues. Never silently drop the first pin request.
-  for(let i=0;i<40&&focusCallActive&&!quitting;i++){
+  for(let i=0;i<40&&focusCallActive&&!quitting&&epoch===callWindowEpoch;i++){
     const w=camWins.get(name);if(w&&!w.isDestroyed())return w;
     await new Promise(r=>setTimeout(r,15));
   }
@@ -149,8 +150,8 @@ function scheduleAutoPipTop(w){
   entry.timer=setTimeout(retry,30);entry.timer.unref?.();
 }
 async function readyPresentation(name,top){
-  const w=await findPresentation(name);
-  if(!w||!focusCallActive||quitting||name==='bag-cam-auto'&&!mainHidden())return presentationResult(null);
+  const epoch=callWindowEpoch,w=await findPresentation(name);
+  if(epoch!==callWindowEpoch||!w||!focusCallActive||quitting||name==='bag-cam-auto'&&!mainHidden())return presentationResult(null);
   if(callCaptureActive&&(!captureExcludeSupported()||!w.isContentProtected?.())){w.hide();w.close();return presentationResult(null);}
   try{
     w.setAlwaysOnTop(name==='bag-cam-auto'||top===true,'floating');
@@ -411,7 +412,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://bag/')) { e.preventDefault(); if (/^https?:\/\//i.test(url)) shell.openExternal(url); } });
-  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();callCaptureActive=false;pendingShare=null;syncMainCaptureProtection();focusCallActive=false;leaveCallFocus(true);closePresentationWindows();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
+  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();callCaptureActive=false;pendingShare=null;shareGrantEpoch++;callWindowEpoch++;syncMainCaptureProtection();focusCallActive=false;leaveCallFocus(true);closePresentationWindows();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
   win.on('session-end', () => mainLog('завершение сеанса Windows'));
 }
 function send(ch, ...a) { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); }
@@ -441,10 +442,10 @@ function setupSession() {
   ses.setDisplayMediaRequestHandler(async (req, callback) => {
     try {
       const want = pendingShare; pendingShare = null;
-      if (!want || Date.now() > want.until || !win || req.frame !== win.webContents.mainFrame || !req.videoRequested) { callback({}); return; }
+      if (!want || want.epoch!==shareGrantEpoch || Date.now() > want.until || !win || req.frame !== win.webContents.mainFrame || !req.videoRequested) { callback({}); return; }
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
       const src = sources.find((s) => s.id === want.id);
-      if (!src || src.id===win.getMediaSourceId?.() || [...camWins.values()].some(w=>!w.isDestroyed()&&w.getMediaSourceId?.()===src.id)) { callback({}); return; }
+      if (want.epoch!==shareGrantEpoch || Date.now()>want.until || !win||win.isDestroyed()||req.frame!==win.webContents.mainFrame || !src || src.id===win.getMediaSourceId?.() || [...camWins.values()].some(w=>!w.isDestroyed()&&w.getMediaSourceId?.()===src.id)) { callback({}); return; }
       callback(want.audio && req.audioRequested ? { video: src, audio: 'loopback' } : { video: src });
     } catch (e) { console.error('display-media', e); callback({}); }
   }, { useSystemPicker: false });
@@ -522,7 +523,7 @@ function setupIpc() {
     trusted(e);const capability=shareAudioCapability();
     const excluded = capability.mode === 'process';
     const endpoint = capability.mode === 'endpoint' && separateVerified === true;
-    pendingShare = { id: String(id), audio: audio===true && (excluded||endpoint), until: Date.now() + 15000 };
+    pendingShare = { epoch:++shareGrantEpoch,id: String(id), audio: audio===true && (excluded||endpoint), until: Date.now() + 15000 };
     return { audioAllowed: pendingShare.audio, excluded: pendingShare.audio&&excluded, endpoint:pendingShare.audio&&endpoint };
   });
 
@@ -541,7 +542,7 @@ function setupIpc() {
   ipcMain.on('show', showWin);
   sensitive('call-pip:capture-state',active=>{
     callCaptureActive=active===true;
-    if(!callCaptureActive)pendingShare=null;
+    if(!callCaptureActive){pendingShare=null;shareGrantEpoch++;}
     // Windows 10 2004+ WDA_EXCLUDEFROMCAPTURE: exclude all of BAG
     // while sharing user-selected desktop/window, not merely floating cameras.
     syncMainCaptureProtection();
@@ -554,7 +555,7 @@ function setupIpc() {
     }
     send('call-window:state',callWindowState());return true;
   });
-  sensitive('call-focus:active',active=>{focusCallActive=active===true;if(!focusCallActive){callCaptureActive=false;pendingShare=null;syncMainCaptureProtection();leaveCallFocus(true);closePresentationWindows();send('call-window:state',callWindowState());}return callFocusState();});
+  sensitive('call-focus:active',active=>{const next=active===true;if(next!==focusCallActive)callWindowEpoch++;focusCallActive=next;if(!focusCallActive){callCaptureActive=false;pendingShare=null;shareGrantEpoch++;syncMainCaptureProtection();leaveCallFocus(true);closePresentationWindows();send('call-window:state',callWindowState());}return callFocusState();});
   sensitive('call-focus:set',want=>changeCallFocus(want===true));
   sensitive('call-focus:state',()=>callFocusState());
   sensitive('call-window:state',()=>callWindowState());
@@ -591,7 +592,7 @@ function setupIpc() {
   });
   sensitive('pop:top',async(name,on)=>{
     if(!MANUAL_WINDOWS.has(name)||!focusCallActive)return presentationResult(null);
-    const w=await findPresentation(name);if(!w)return presentationResult(null);
+    const epoch=callWindowEpoch,w=await findPresentation(name);if(epoch!==callWindowEpoch||!w)return presentationResult(null);
     // Setting top does not implicitly show a not-yet-ready window.
     try{w.setAlwaysOnTop(on===true,'floating');}catch{return presentationResult(null);}
     return presentationResult(w);
