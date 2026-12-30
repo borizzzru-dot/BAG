@@ -63,10 +63,12 @@ function registerProtocol() {
 // Single native presentation registry. Only the main trusted owner opens these
 // windows; geometry is remembered, not whether a window was open.
 const camWins = new Map();
+const presentationReady=new WeakSet();
 const MANUAL_WINDOWS=new Map([
  ['bag-cam-remote',{title:'BAG — камера собеседника',width:450,height:290,minWidth:200,minHeight:140}],
  ['bag-cam-local',{title:'BAG — моя камера',width:320,height:220,minWidth:200,minHeight:140}],
  ['bag-cam-screen',{title:'BAG — экран собеседника',width:760,height:480,minWidth:240,minHeight:160}],
+ ['bag-cam-localScreen',{title:'BAG — мой экран',width:760,height:480,minWidth:240,minHeight:160}],
  ['bag-chat',{title:'BAG — чат',width:440,height:660,minWidth:340,minHeight:400}]
 ]);
 const {fitPresentationBounds}=require('./window-bounds');
@@ -87,7 +89,7 @@ function activeDialogParent(){
 }
 function closePresentationWindows(){for(const w of camWins.values())if(!w.isDestroyed())w.close();}
 function presentationState(){
- return [...camWins].filter(([,w])=>!w.isDestroyed()).map(([name,w])=>({name,top:w.isAlwaysOnTop(),visible:w.isVisible(),minimized:w.isMinimized(),focused:w.isFocused(),bounds:w.getBounds(),protected:w.isContentProtected?.()===true}));
+ return [...camWins].filter(([,w])=>!w.isDestroyed()).map(([name,w])=>({name,ready:presentationReady.has(w),top:w.isAlwaysOnTop(),visible:w.isVisible(),minimized:w.isMinimized(),focused:w.isFocused(),bounds:w.getBounds(),protected:w.isContentProtected?.()===true}));
 }
 function reconcileDisplays(){
  for(const [name,w] of camWins)if(!w.isDestroyed()){
@@ -106,7 +108,39 @@ const shareAudioCapability=()=>{
 };
 const captureExcludeSupported = () => process.platform === 'win32' && Number(require('os').release().split('.')[2]) >= 19041;
 const mainHidden = () => !!win && !win.isDestroyed() && (win.isMinimized() || !win.isVisible());
-const callWindowState = () => ({ enabled: autoPipEnabled(), hidden: mainHidden(), exclude: captureExcludeSupported() });
+const callWindowState = () => ({enabled:autoPipEnabled(),hidden:mainHidden(),exclude:captureExcludeSupported(),
+  mainProtected:callCaptureActive&&!!win&&!win.isDestroyed()&&captureExcludeSupported()&&win.isContentProtected?.()===true});
+function syncMainCaptureProtection(){
+  if(!win||win.isDestroyed())return false;
+  if(!captureExcludeSupported())return false;
+  try{win.setContentProtection(callCaptureActive);return win.isContentProtected()===callCaptureActive;}catch{return false;}
+}
+function presentationResult(w){
+  return w&&!w.isDestroyed()?{ready:presentationReady.has(w),top:w.isAlwaysOnTop(),protected:w.isContentProtected?.()===true}: {ready:false,top:false,protected:false};
+}
+async function findPresentation(name){
+  if(name!=='bag-cam-auto'&&!MANUAL_WINDOWS.has(name))return null;
+  // The renderer's window.open and native did-create-window use different
+  // event queues. Never silently drop the first pin request.
+  for(let i=0;i<40&&focusCallActive&&!quitting;i++){
+    const w=camWins.get(name);if(w&&!w.isDestroyed())return w;
+    await new Promise(r=>setTimeout(r,15));
+  }
+  return null;
+}
+async function readyPresentation(name,top){
+  const w=await findPresentation(name);
+  if(!w||!focusCallActive||quitting||name==='bag-cam-auto'&&!mainHidden())return presentationResult(null);
+  if(callCaptureActive&&(!captureExcludeSupported()||!w.isContentProtected?.())){w.hide();w.close();return presentationResult(null);}
+  try{
+    w.setAlwaysOnTop(name==='bag-cam-auto'||top===true,'floating');
+    if(!presentationReady.has(w)){
+      presentationReady.add(w);
+      if(name==='bag-cam-auto')w.showInactive();else w.show();
+    }
+    return presentationResult(w);
+  }catch{return presentationResult(null);}
+}
 function closeAutomaticPip() { const w = camWins.get('bag-cam-auto'); if (w && !w.isDestroyed()) w.close(); }
 function pipArea(w) { return screen.getDisplayMatching(w.getBounds()).workArea; }
 function fitPipBounds(bounds, area) {
@@ -325,7 +359,7 @@ function createWindow() {
       w.on('move',()=>{if(!w.isDestroyed())autoPipBounds=w.getBounds();});
       w.on('resize',()=>{if(!w.isDestroyed())autoPipBounds=w.getBounds();});
       w.webContents.on('context-menu',()=>{if(!w.isDestroyed())automaticPipMenu(w).popup({window:w});});
-      w.showInactive();
+      // Showing is deferred until the trusted renderer acknowledges its media element.
     }else {
       const min=MANUAL_WINDOWS.get(name),saved=prefs.presentationBounds?.[name];
       const savedOk=saved&&['x','y','width','height'].every(k=>Number.isFinite(saved[k])&&Math.abs(saved[k])<1e5)&&saved.width>0&&saved.height>0;
@@ -336,8 +370,13 @@ function createWindow() {
       w.on('move',remember);w.on('resize',remember);w.on('restore',()=>restorePresentationBounds(w,name));
       w.on('close',()=>{clearTimeout(saveTimer);rememberPresentation(w,name);});
       // Explicit open: keep native frame, resize, Snap and taskbar switching.
-      w.show();
+      // Chat retains its old docking handshake; media mirrors are explicitly
+      // acknowledged only after their visible contents have been created.
+      if(name==='bag-chat'){presentationReady.add(w);w.show();}
     }
+    if(name!=='bag-chat')setTimeout(()=>{
+      if(!w.isDestroyed()&&!presentationReady.has(w)){w.hide();w.close();}
+    },5000).unref?.();
     send('call-pip:protection',name,protectedCapture);
   });
   win.webContents.setWindowOpenHandler(({ url, frameName }) => {
@@ -350,7 +389,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://bag/')) { e.preventDefault(); if (/^https?:\/\//i.test(url)) shell.openExternal(url); } });
-  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();callCaptureActive=false;focusCallActive=false;leaveCallFocus(true);closePresentationWindows();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
+  win.webContents.on('render-process-gone', (_e, d) => { hashSessions?.clear();callCaptureActive=false;pendingShare=null;syncMainCaptureProtection();focusCallActive=false;leaveCallFocus(true);closePresentationWindows();mainLog('окно аварийно закрылось: ' + String(d.reason||'unknown')); if (!quitting) win.reload(); });
   win.on('session-end', () => mainLog('завершение сеанса Windows'));
 }
 function send(ch, ...a) { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); }
@@ -383,7 +422,7 @@ function setupSession() {
       if (!want || Date.now() > want.until || !win || req.frame !== win.webContents.mainFrame || !req.videoRequested) { callback({}); return; }
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
       const src = sources.find((s) => s.id === want.id);
-      if (!src) { callback({}); return; }
+      if (!src || src.id===win.getMediaSourceId?.() || [...camWins.values()].some(w=>!w.isDestroyed()&&w.getMediaSourceId?.()===src.id)) { callback({}); return; }
       callback(want.audio && req.audioRequested ? { video: src, audio: 'loopback' } : { video: src });
     } catch (e) { console.error('display-media', e); callback({}); }
   }, { useSystemPicker: false });
@@ -452,7 +491,7 @@ function setupIpc() {
   app.on('gpu-info-update',()=>send('appearance:changed',appearanceState()));
 
   ipcMain.handle('screens:list', async () => {
-    const excludedIds=new Set([...camWins.values()].filter(w=>!w.isDestroyed()).map(w=>w.getMediaSourceId?.()).filter(Boolean));
+    const excludedIds=new Set([win,...camWins.values()].filter(w=>w&&!w.isDestroyed()).map(w=>w.getMediaSourceId?.()).filter(Boolean));
     const list = (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 200 }, fetchWindowIcons: true })).filter(src => !excludedIds.has(src.id)&& !(['BAG — видео собеседника',...Array.from(MANUAL_WINDOWS.values(),v=>v.title)]).includes(src.name));
     return list.map((s) => ({ id: s.id, name: s.name, screen: s.id.startsWith('screen:'), thumb: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(), icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '' }));
   });
@@ -480,16 +519,20 @@ function setupIpc() {
   ipcMain.on('show', showWin);
   sensitive('call-pip:capture-state',active=>{
     callCaptureActive=active===true;
+    if(!callCaptureActive)pendingShare=null;
+    // Windows 10 2004+ WDA_EXCLUDEFROMCAPTURE: exclude all of BAG
+    // while sharing user-selected desktop/window, not merely floating cameras.
+    syncMainCaptureProtection();
     if(callCaptureActive)for(const w of camWins.values()){
       if(w.isDestroyed()||captureExcludeSupported()&&w.isContentProtected())continue;
       // Native hide is synchronous and not vetoable by beforeunload. A
       // pending close must never leave an unprotected camera/chat visible.
       try{w.hide();if(w.isVisible())throw Error('presentation hide failed');w.close();}
-      catch(e){callCaptureActive=false;throw e;}
+      catch(e){callCaptureActive=false;syncMainCaptureProtection();send('call-window:state',callWindowState());throw e;}
     }
-    return true;
+    send('call-window:state',callWindowState());return true;
   });
-  sensitive('call-focus:active',active=>{focusCallActive=active===true;if(!focusCallActive){leaveCallFocus(true);closePresentationWindows();}return callFocusState();});
+  sensitive('call-focus:active',active=>{focusCallActive=active===true;if(!focusCallActive){callCaptureActive=false;pendingShare=null;syncMainCaptureProtection();leaveCallFocus(true);closePresentationWindows();send('call-window:state',callWindowState());}return callFocusState();});
   sensitive('call-focus:set',want=>changeCallFocus(want===true));
   sensitive('call-focus:state',()=>callFocusState());
   sensitive('call-window:state',()=>callWindowState());
@@ -512,11 +555,18 @@ function setupIpc() {
   sensitive('call-window:focus',name=>{
     if(!focusCallActive||quitting||!MANUAL_WINDOWS.has(name))return false;
     const w=camWins.get(name);
-    if(!w||w.isDestroyed()||callCaptureActive&&(!captureExcludeSupported()||!w.isContentProtected()))return false;
+    if(!w||w.isDestroyed()||!presentationReady.has(w)||callCaptureActive&&(!captureExcludeSupported()||!w.isContentProtected()))return false;
     if(w.isMinimized())w.restore();
     w.show();w.focus();return true;
   });
-  ipcMain.on('pop:top',(e,name,on)=>{try{trusted(e);}catch{return;}if(!MANUAL_WINDOWS.has(name)||!focusCallActive)return;const w=camWins.get(name);if(w&&!w.isDestroyed())w.setAlwaysOnTop(on===true,'floating');});
+  sensitive('call-window:ready',(name,on)=>readyPresentation(name,on));
+  sensitive('pop:top',async(name,on)=>{
+    if(!MANUAL_WINDOWS.has(name)||!focusCallActive)return presentationResult(null);
+    const w=await findPresentation(name);if(!w)return presentationResult(null);
+    // Setting top does not implicitly show a not-yet-ready window.
+    try{w.setAlwaysOnTop(on===true,'floating');}catch{return presentationResult(null);}
+    return presentationResult(w);
+  });
   ipcMain.handle('prefs:get', () => ({ closeToTray: prefs.closeToTray, autostart: app.getLoginItemSettings().openAtLogin }));
   ipcMain.handle('prefs:set', (_e, p) => {
     if (typeof p.closeToTray === 'boolean') prefs.closeToTray = p.closeToTray;

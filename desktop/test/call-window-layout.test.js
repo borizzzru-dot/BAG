@@ -1,13 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream} from '../src/ui/call-window-layout.js';
+import {newWindowLayout,changeMode,normalizeFloat,placeFloat,windowRole,videoOnlyStream,selectWorkspaceFeeds,selectAutoRole} from '../src/ui/call-window-layout.js';
 const {fitPresentationBounds}=createRequire(import.meta.url)('../window-bounds.js');
 test('per-call view state is separate by role and reset for the next call',()=>{
  const l=newWindowLayout();assert(changeMode(l,'remote','pop'));assert(changeMode(l,'screen','min'));assert(changeMode(l,'local','off'));
- assert.deepEqual(l.modes,{remote:'pop',screen:'min',local:'off'});
+ assert.deepEqual(l.modes,{remote:'pop',screen:'min',local:'off',localScreen:'show'});
  assert.equal(changeMode(l,'bad','pop'),false);assert.equal(changeMode(l,'remote','capture'),false);
- assert.deepEqual(newWindowLayout().modes,{remote:'show',screen:'show',local:'show'});
+ assert.deepEqual(newWindowLayout().modes,{remote:'show',screen:'show',local:'show',localScreen:'show'});
  assert.equal(windowRole('self'),'local');assert.equal(windowRole('screen'),'screen');assert.equal(windowRole('camera'),'remote');
 });
 test('movement preserves normalized position and clamps against header/control bar after resize',()=>{
@@ -29,4 +29,17 @@ test('presentation mirrors only a live video track, reusing stream with no audio
   const first=videoOnlyStream(src,cache);assert.deepEqual(first.tracks,[t]);assert.equal(videoOnlyStream(src,cache),first);
   t.readyState='ended';assert.equal(videoOnlyStream(src,cache),null);assert.equal(stops,0);
  }finally{globalThis.MediaStream=prior;}
+});
+
+test('workspace supports four stable tracks, independent focus/pop and camera-to-screen auto fallback',()=>{
+ const l=newWindowLayout(),src={remote:{},screen:{},local:{},localScreen:{}};
+ assert.deepEqual(selectWorkspaceFeeds(l,src),{available:['remote','screen','local','localScreen'],focus:'screen',grid:true});
+ l.focused='localScreen';l.workspaceGrid=false;
+ assert.deepEqual(selectWorkspaceFeeds(l,src),{available:['remote','screen','local','localScreen'],focus:'localScreen',grid:false});
+ assert.equal(windowRole('localScreen'),'localScreen');assert(changeMode(l,'localScreen','pop'));
+ assert.equal(selectWorkspaceFeeds(l,src).focus,'screen');
+ assert.equal(selectAutoRole(l,src),'remote');assert.equal(selectAutoRole(l,src,{remote:true}),'screen');
+ assert(changeMode(l,'remote','off'));assert.equal(selectAutoRole(l,src),'screen');
+ assert.equal(selectAutoRole(l,{local:{},localScreen:{}}),null);
+ assert.deepEqual(selectWorkspaceFeeds(newWindowLayout(),{screen:{},localScreen:{}}).available,['screen','localScreen']);
 });

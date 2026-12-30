@@ -27,7 +27,7 @@ export class CallManager extends Emitter {
     this.s = null; // текущая сессия
     this.pc = null; this.mic = null; this.cam = null; this.screen = null; this.sysAudio = null; this.mix = null;
     this.pendingOffer = null; this.pendingIce = []; this.remoteSet = false;
-    this.completedCalls=new Map(); this.timers = {}; this.sysSender = null; this.restartAttempts = 0; this.remote = new MediaStream(); this.remoteAudioRoles = new Map(); this.cameraTx = null; this.shareTx = null; this.remoteScreenMid = null; this.roleStreams = {}; this.ringtone = null;
+    this.completedCalls=new Map(); this.timers = {}; this.sysSender = null; this.restartAttempts = 0; this.remote = new MediaStream(); this.remoteAudioRoles = new Map(); this.cameraTx = null; this.shareTx = null; this.remoteScreenMid = null; this.roleStreams = {}; this.ringtone = null;this.pcQueue=new WeakMap();this.cameraChange=null;this.shareStopping=null;
     this.audioRoute=new LiveAudioRoute({mediaDevices:env.mediaDevices,getPrefs,getTrack:()=>this.mic,
       replaceMic:(id,valid)=>this.#replaceMic(id,valid),onRoute:r=>this.emit('audio-route',r),
       onError:()=>this.emit('notice','Не удалось переключить микрофон; проверьте аудиоустройство')});
@@ -59,11 +59,26 @@ export class CallManager extends Emitter {
   }
   remoteVideoStream(role){
     const all=this.remote.getVideoTracks();
-    const track=all.find(t=>t.readyState==='live'&&!t.muted&&this.remoteVideoRole(t)===role);
+    // A temporary network mute is NOT the end of a stream. Keep its identity
+    // (and detached/pinned view) until the peer explicitly stops or the track ends.
+    const track=all.find(t=>t.readyState==='live'&&this.remoteVideoRole(t)===role);
     if(!track)return null;
-    if(all.length===1&&!this.s?.dualVideo||role==='camera'&&all.length===1&&!this.s?.peerSharing)return this.remote;
     if(this.roleStreams[role]?.track!==track)this.roleStreams[role]={track,stream:new MediaStream([track])};
     return this.roleStreams[role].stream;
+  }
+  localScreenStream(){
+    const t=this.screen?.getVideoTracks().find(t=>t.readyState==='live');
+    if(!t)return null;
+    if(this.roleStreams.localScreen?.track!==t)this.roleStreams.localScreen={track:t,stream:new MediaStream([t])};
+    return this.roleStreams.localScreen.stream;
+  }
+  // Serialized SDP operations prevent an async offer from racing a remote offer,
+  // answer or ICE from the same signaling socket. Old PCs have independent queues.
+  #queuePc(pc,job){
+    if(!pc)return Promise.resolve();
+    const tail=this.pcQueue.get(pc)||Promise.resolve();
+    const run=tail.catch(()=>{}).then(()=>this.pc===pc&&this.s?job():undefined);
+    this.pcQueue.set(pc,run.catch(()=>{}));return run;
   }
   recordingVideoTrack(primaryStream){
     const tracks=this.remote.getVideoTracks(),live=t=>t?.readyState==='live';
@@ -123,7 +138,7 @@ export class CallManager extends Emitter {
     let track = null;
     for (const c of [mk({}), { ...mk({}), resizeMode: undefined }, { deviceId: p.cam ? { exact: p.cam } : undefined }, true]) {
       try { track = (await md.getUserMedia({ video: c })).getVideoTracks()[0]; if (track) break; }
-      catch (e) { if (e?.name !== 'OverconstrainedError' && e?.name !== 'TypeError') return null; }
+      catch (e) { if (!['OverconstrainedError','TypeError','NotFoundError'].includes(e?.name)) return null; }
     }
     if (!track) return null;
     try { track.contentHint = 'motion'; } catch {}
@@ -152,19 +167,19 @@ export class CallManager extends Emitter {
       if (e.track.kind === 'audio') {
         const audio = pc.getTransceivers().filter(t => t.receiver.track?.kind === 'audio');
         this.remoteAudioRoles.set(e.track.id, audio.indexOf(e.transceiver) > 0 ? 'sys' : 'voice');
-        e.track.onunmute = () => this.emit('remote', st);
-        e.track.onmute = () => this.emit('remote', st);
+        e.track.onunmute = () => {if(this.pc===pc)this.emit('remote',st);};
+        e.track.onmute = () => {if(this.pc===pc)this.emit('remote',st);};
       }
-      e.track.onended = () => { try { st.removeTrack(e.track); } catch {} this.emit('remote', st); };
+      e.track.onended = () => { try { st.removeTrack(e.track); } catch {} if(this.pc===pc){this.remoteAudioRoles.delete(e.track.id);this.emit('remote', st);} };
       if (e.track.kind === 'video') {
         if (this.s && !this.s.video) this.#set({ video: true });
-        e.track.onunmute = () => this.emit('remote', st);
-        e.track.onmute = () => this.emit('remote', st);
+        e.track.onunmute = () => {if(this.pc===pc)this.emit('remote',st);};
+        e.track.onmute = () => {if(this.pc===pc)this.emit('remote',st);};
       }
       this.emit('remote', st);
     };
     pc.oniceconnectionstatechange = () => { if(this.pc===pc) this.#onIce(pc.iceConnectionState); };
-    pc.onnegotiationneeded = () => { if (this.negotiationOn) { this.renegPending = true; this.#renegotiate().catch((e) => console.error('reneg', e)); } };
+    pc.onnegotiationneeded = () => { if (this.pc===pc&&this.negotiationOn) { this.renegPending = true; this.#renegotiate().catch((e) => console.error('reneg', e)); } };
     pc.onsignalingstatechange = () => { if (this.pc === pc && this.renegPending && pc.signalingState === 'stable') this.#renegotiate().catch(e => console.error('reneg', e)); };
     return pc;
   }
@@ -179,7 +194,7 @@ export class CallManager extends Emitter {
     } catch (e) { this.#log('xenc hook: ' + (e.message || e)); }
   }
   async #xPrepare(keyBytes) {   // создаёт состояние шифрования для звонка
-    const st = X.newState(); st.key = await X.importKey(keyBytes); st.required = (this.getPrefs().xenc === 'required'); this.xst = st; return st;
+    const scope=this.callScope,st = X.newState(); st.key = await X.importKey(keyBytes); st.required = (this.getPrefs().xenc === 'required'); if(this.callScope===scope&&this.s)this.xst = st; return st;
   }
   #xOn() { if (!this.xst) return; this.xst.on = true; this.#set({ enc: true }); this.#log('Шифрование кадров включено'); this.#xHook(); }
   xStats() { return this.xst ? { ...this.xst.stats, on: this.xst.on } : null; }
@@ -192,7 +207,7 @@ export class CallManager extends Emitter {
     if (st === 'connected' || st === 'completed') {
       clearTimeout(this.timers.disc); clearTimeout(this.timers.conn); this.restartAttempts = 0;
       if (!this.s.startedAt) { this.#set({ phase: 'active', startedAt: Date.now() }); this.negotiationOn = true; }
-      setTimeout(() => { if(this.s) this.#probeRoute(); },2500);
+      const pc=this.pc;setTimeout(()=>{if(this.pc===pc&&this.s)this.#probeRoute();},2500);
       if(!this.timers.adapt) { this.timers.adapt=setInterval(()=>this.#tune(),4000); this.timers.adapt?.unref?.(); }
     } else if (st === 'disconnected') {
       clearTimeout(this.timers.disc);
@@ -202,8 +217,11 @@ export class CallManager extends Emitter {
       else this.#finish('Не удалось установить соединение: сеть блокирует прямой канал. Проверьте TURN-сервер', 'failed');
     }
   }
-  async #restartIce() {
-    const s = this.s, pc = this.pc;
+  #restartIce() {
+    const pc=this.pc;return this.#queuePc(pc,()=>this.#restartIceNow(pc));
+  }
+  async #restartIceNow(pc) {
+    const s = this.s;
     if (!s || !pc || pc.signalingState!=='stable' || this.making || this.restartAttempts>=4) return;
     this.restartAttempts++; this.making=true;
     try {
@@ -225,8 +243,11 @@ export class CallManager extends Emitter {
       if (route && this.pc===pc) this.#set({ route });
     } catch {}
   }
-  async #renegotiate() {
-    const s = this.s, pc = this.pc;
+  #renegotiate() {
+    const pc=this.pc;return this.#queuePc(pc,()=>this.#renegotiateNow(pc));
+  }
+  async #renegotiateNow(pc) {
+    const s = this.s;
     if (!s || !pc || !this.renegPending || this.making || pc.signalingState !== 'stable' || !this.remoteSet) return;
     this.renegPending = false;
     this.#xHook();
@@ -245,40 +266,44 @@ export class CallManager extends Emitter {
     if (this.c.conn !== 'online') { this.emit('ended', 'Нет соединения с сервером'); return; }
     this.#reset(); this.callScope=new CallScope(crypto.randomUUID()); this.s = { peer, video, incoming: false, phase: 'ringing', micOn: true, camOn: video, sharing: false, peerSharing: false, startedAt: null, route: '', ice: '' };
     this.emit('session', this.s); this.#ringback(true);
+    const scope=this.callScope,current=()=>this.callScope===scope&&!!this.s;
     try {
       if ((this.getPrefs().xenc || 'auto') !== 'off') { this.xkRaw = X.newKeyBytes(); await this.#xPrepare(this.xkRaw); }
-      this.mic = await this.#getMic(); this.#applyMic();
-      if (video) { this.cam = await this.#getCam(); if (!this.cam) { this.#set({ video: false, camOn: false }); this.emit('notice', 'Камера недоступна — звонок без видео'); } }
-      if (!this.s) { this.#stopLocal(); return; }
+      if(!current())return;
+      const mic=await this.#getMic();if(!current()){mic?.stop();return;}this.mic=mic;this.#applyMic();
+      if(video){const cam=await this.#getCam();if(!current()){cam?.stop();return;}this.cam=cam;if(!cam){this.#set({video:false,camOn:false});this.emit('notice','Камера недоступна — звонок без видео');}}
+      if(!current())return;
       const pc = this.#createPc();
       pc.addTrack(this.mic, this.localStream());
       if (this.cam) { this.#rememberCameraSender(pc.addTrack(this.cam, this.localStream())); this.localStream().addTrack(this.cam); }
       else if (video) this.cameraTx=pc.addTransceiver('video', { direction: 'recvonly' });
       this.#xHook();
       this.#tune();
-      const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+      const offer = await pc.createOffer(); if(!current()||this.pc!==pc)return;await pc.setLocalDescription(offer);if(!current()||this.pc!==pc)return;
       this.emit('local', this.localStream());
       const ok = await this.#sendSignal({ type: 'call-offer', to: peer, sdp: offer.sdp, video: !!this.s?.video, ...(this.xkRaw ? { xk: toB64(this.xkRaw) } : {}) });
-      if (!ok) return this.#finish('Нет соединения с сервером', 'failed');
+      if(!current()||this.pc!==pc)return;if (!ok) return this.#finish('Нет соединения с сервером', 'failed');
       this.sigReady = true; this.#flushIce(); void this.audioRoute.start();
       this.timers.ring = setTimeout(() => { if (this.s?.phase === 'ringing') this.hangUp('Нет ответа', 'missed'); }, RING_MS);
-    } catch (e) { this.#finish(e.message || 'Не удалось начать звонок', 'failed'); }
+    } catch (e) { if(current())this.#finish(e.message || 'Не удалось начать звонок', 'failed'); }
   }
 
   async accept(withCam = true) {
     const s = this.s, offer = this.pendingOffer;
     if (!s || !s.incoming || s.phase !== 'ringing' || !offer) return;
+    const scope=this.callScope,current=()=>this.callScope===scope&&!!this.s;
     this.#ringStop(); clearTimeout(this.timers.ring);
     this.#notifyOthers(s.peer);
     this.#set({ phase: 'connecting', camOn: s.video && withCam });
     this.timers.conn = setTimeout(() => { if (this.s && !this.s.startedAt) this.#finish('Не удалось установить соединение. Проверьте интернет у обоих', 'failed'); }, CONNECT_MS);
     try {
       if (this.peerXk && (this.getPrefs().xenc || 'auto') !== 'off') await this.#xPrepare(this.peerXk);
-      this.mic = await this.#getMic(); this.#applyMic();
-      if (s.video && withCam) { this.cam = await this.#getCam(); if (!this.cam) { this.#set({ camOn: false }); this.emit('notice', 'Камера недоступна — вы видите собеседника, он вас нет'); } }
-      if (!this.s) { this.#stopLocal(); return; }
+      if(!current())return;
+      const mic=await this.#getMic();if(!current()){mic?.stop();return;}this.mic=mic;this.#applyMic();
+      if(s.video&&withCam){const cam=await this.#getCam();if(!current()){cam?.stop();return;}this.cam=cam;if(!cam){this.#set({camOn:false});this.emit('notice','Камера недоступна — вы видите собеседника, он вас нет');}}
+      if(!current())return;
       const pc = this.#createPc();
-      await pc.setRemoteDescription({ type: 'offer', sdp: offer });
+      await pc.setRemoteDescription({ type: 'offer', sdp: offer });if(!current()||this.pc!==pc)return;
       this.remoteSet = true; this.pendingOffer = null;
       // привязываем свои дорожки к трансиверам, созданным предложением (чтобы не плодить лишние m-секции)
       for (const t of pc.getTransceivers()) {
@@ -290,12 +315,12 @@ export class CallManager extends Emitter {
       await this.#drainPendingIce(pc);
       this.#xHook();
       this.#tune();
-      const ans = await pc.createAnswer(); await pc.setLocalDescription(ans);
+      const ans = await pc.createAnswer();if(!current()||this.pc!==pc)return;await pc.setLocalDescription(ans);if(!current()||this.pc!==pc)return;
       this.emit('local', this.localStream());
       await this.#sendSignal({ type: 'call-answer', to: s.peer, sdp: ans.sdp, ...(this.xst ? { xa: 1 } : {}) });
-      if (this.xst) this.#xOn();
+      if(!current()||this.pc!==pc)return;if (this.xst) this.#xOn();
       this.sigReady = true; this.#flushIce(); void this.audioRoute.start();
-    } catch (e) { this.#finish(e.message || 'Ошибка соединения', 'failed'); }
+    } catch (e) { if(current())this.#finish(e.message || 'Ошибка соединения', 'failed'); }
   }
 
   decline() {
@@ -349,19 +374,24 @@ export class CallManager extends Emitter {
     return out;
   }
   async toggleCam() {
-    const s = this.s, pc = this.pc; if (!s || !pc) return;
-    if (this.cam) { this.cam.enabled = !s.camOn; this.#set({ camOn: !s.camOn }); this.#cameraStatus();return; }
-    // камера ещё не была включена (аудиозвонок): добавляем и пересогласуем соединение
-    if (!s.dualVideo&&this.screen && this.#videoSender()?.track === this.screen.getVideoTracks()[0]) await this.stopShare();
-    const cam = await this.#getCam(); if (!cam) { this.emit('notice', 'Камера недоступна'); return; }
-    if(this.pc!==pc||!this.s){cam.stop();return;}
-    this.cam = cam;
-    const sender = this.#videoSender();
-    if (sender) { await sender.replaceTrack(cam); const t = pc.getTransceivers().find((x) => x.sender === sender); if (t && t.direction !== 'sendrecv') t.direction = 'sendrecv'; }
-    else if(s.dualVideo){this.cameraTx=pc.addTransceiver(cam,{direction:'sendrecv',streams:[this.localStream()]});this.#xHook();}
-    else this.#rememberCameraSender(pc.addTrack(cam, this.localStream()));
-    this.localStream().getVideoTracks().forEach((t) => this.localStream().removeTrack(t)); this.localStream().addTrack(cam);
-    this.#set({ video: true, camOn: true }); this.#cameraStatus();this.#tune(); this.emit('local', this.localStream());
+    const s=this.s,pc=this.pc,scope=this.callScope;if(!s||!pc||this.cameraChange)return;
+    if(this.cam&&this.cam.readyState!=='ended'){this.cam.enabled=!s.camOn;this.#set({camOn:!s.camOn});this.#cameraStatus();return;}
+    const token={};this.cameraChange=token;let cam;
+    const current=()=>this.cameraChange===token&&this.pc===pc&&this.callScope===scope&&!!this.s;
+    try{
+      if(!s.dualVideo&&this.screen&&this.#videoSender()?.track===this.screen.getVideoTracks()[0])await this.stopShare();
+      if(!current())return;
+      cam=await this.#getCam();if(!cam){if(current())this.emit('notice','Камера недоступна');return;}
+      if(!current())return;
+      const sender=this.#videoSender();
+      if(sender){await sender.replaceTrack(cam);if(!current())return;const t=pc.getTransceivers().find(x=>x.sender===sender);if(t&&t.direction!=='sendrecv')t.direction='sendrecv';}
+      else if(s.dualVideo){this.cameraTx=pc.addTransceiver(cam,{direction:'sendrecv',streams:[this.localStream()]});this.#xHook();}
+      else this.#rememberCameraSender(pc.addTrack(cam,this.localStream()));
+      if(!current())return;
+      this.cam?.stop();this.cam=cam;
+      const ls=this.localStream();ls.getVideoTracks().forEach(t=>ls.removeTrack(t));ls.addTrack(cam);
+      this.#set({video:true,camOn:true});this.#cameraStatus();this.#tune();this.emit('local',ls);
+    }finally{if(cam&&this.cam!==cam)cam.stop();if(this.cameraChange===token)this.cameraChange=null;}
   }
   remoteAudioRole(track) { return this.remoteAudioRoles.get(track.id) || 'voice'; }
   setShareAudioVolume(value) { if (this.sysAudio) this.sysAudio.gain.gain.value = shareVolume(value) / 100; }
@@ -384,25 +414,26 @@ export class CallManager extends Emitter {
 
   /** Показ экрана. opts: {id, audio}; качество и кадры берутся из настроек. */
   async startShare({ id, audio, route }) {
-    const s = this.s, pc = this.pc; if (!s || !pc || s.phase !== 'active' || s.sharing || this.sharePreparing) return false;
+    const s = this.s, pc = this.pc; if (!s || !pc || s.phase !== 'active' || s.sharing || this.sharePreparing || this.shareStopping) return false;
     const ticket={};this.sharePreparing=ticket;
+    const current=()=>this.pc===pc&&this.sharePreparing===ticket&&!!this.s;
     try {
     await this.prepareShareVisuals?.(ticket);
-    if(this.pc!==pc||!this.s)return false;
+    if(!current())return false;
     const p = this.getPrefs(), native = this.env.native;
-    const capability=await native?.screenAudioCapability?.();
+    const capability=await native?.screenAudioCapability?.();if(!current())return false;
     const audioConsent=!!(audio&&(p.shareAudio!==false||route));
     if(audioConsent&&route&&capability?.mode==='endpoint'){
       try {
         const isolated=await this.prepareShareAudioRoute?.(route);
         if(this.pc!==pc||this.sharePreparing!==ticket){isolated?.close();return false;}
-        if(isolated&&await isolated.valid())this.screenAudioRoute=isolated;else isolated?.close();
+        if(isolated){const verified=await isolated.valid();if(!current()){isolated.close();return false;}if(verified)this.screenAudioRoute=isolated;else isolated.close();}
       } catch(e){this.#log('Отдельный аудиовыход: '+e?.message);}
       if(!this.screenAudioRoute)this.emit('notice','Не удалось подтвердить отдельный аудиовыход для голоса — показываем экран без звука');
     }
     const routeGuard=this.screenAudioRoute;
     const routeVerified=!!routeGuard&&await routeGuard.valid();
-    const grant = await native?.chooseScreen(id, audioConsent, routeVerified);
+    if(!current())return false;const grant = await native?.chooseScreen(id, audioConsent, routeVerified);if(!current())return false;
     const legacy = grant?.endpoint===true && routeVerified;
     const wantAudio = !!(audioConsent && grant?.audioAllowed !== false && (!grant?.endpoint || legacy));
     const hq = p.shareRes === '720' ? { width: { max: 1280 }, height: { max: 720 } } : p.shareRes === 'native' ? {} : { width: { max: 1920 }, height: { max: 1080 } };
@@ -412,7 +443,7 @@ export class CallManager extends Emitter {
     // Попытки «без исключения» нет намеренно: обычная петля системного звука содержит голос из звонка.
     const tries = wantAudio ? [{ ...SHARE_AUDIO_CONSTRAINTS, ...(legacy?{restrictOwnAudio:false}:{}) }, false] : [false];
     for (let i = 0; i < tries.length && !stream; i++) {
-      try {
+      if(!current())return false;try {
         if (i > 0) await native?.chooseScreen(id, !!tries[i]);
         stream = await this.env.mediaDevices.getDisplayMedia({ video, audio: tries[i] });
         if (audio && !stream.getAudioTracks().length) this.#log('Показ экрана: поток получен, но без звукового канала (попытка ' + (i + 1) + ')');
@@ -422,14 +453,15 @@ export class CallManager extends Emitter {
         if (i === tries.length - 2 && audio) this.emit('notice', 'Звук системы недоступен — показываем только экран');
       }
     }
-    const vt = stream.getVideoTracks()[0]; if (!vt || this.pc !== pc || !this.s || this.s.sharing) { stream.getTracks().forEach(t => t.stop()); return false; }
+    const vt = stream.getVideoTracks()[0]; if (!vt || !current() || this.s.sharing) { stream.getTracks().forEach(t => t.stop()); return false; }
     vt.contentHint = Number(p.shareFps) > 15 ? 'motion' : 'detail';
-    vt.onended = () => this.stopShare();
+    vt.onended=()=>{if(this.pc===pc&&this.screen===stream)this.stopShare();};
     this.screen = stream;
     let at = stream.getAudioTracks()[0] || null;
     if (at) {
       this.#log('Показ экрана: звук компьютера — ' + describeShareAudio(at));
       const isolatedSafe=legacy&&this.screenAudioRoute===routeGuard&&await routeGuard.valid();
+      if(!current())return false;
       if (!wantAudio || !(isolatedSafe||ownAudioExcluded(at, grant?.excluded))) {
         // ОС не смогла отделить звук звонка от системного — отправка вернула бы собеседнику его же голос
         this.#log('Показ экрана: звук компьютера не передаётся — захват не исключает звук звонка (нужна Windows 11 или новее)');
@@ -438,23 +470,25 @@ export class CallManager extends Emitter {
       }
     } else if (audio) this.emit('notice', 'Звук компьютера захватить не удалось — показываем только экран');
     if(!at&&routeGuard)this.#releaseShareAudioRoute();
-    // 1) видео: подменяем дорожку камеры (без пересогласования) или добавляем новую
+    // 1) видео: отдельный трансивер для совместимых клиентов, иначе совместимый legacy swap.
+    if(!current())return false;
     if(s.dualVideo){
       if(this.shareTx?.sender)await this.shareTx.sender.replaceTrack(vt);
       else this.shareTx=pc.addTransceiver(vt,{direction:'sendonly',streams:[new MediaStream([vt])]});
-      this.#xHook();
+      if(!current())return false;this.#xHook();
       await this.#sendSignal({type:'call-sdp',to:s.peer,share:true});
     }else{
       const sender=this.#videoSender();
-      await this.#sendSignal({ type:'call-sdp',to:s.peer,share:true });
+      await this.#sendSignal({ type:'call-sdp',to:s.peer,share:true });if(!current())return false;
       if(sender){await sender.replaceTrack(vt);const t=this.#videoTransceiver();if(t&&t.direction!=='sendrecv'&&t.direction!=='sendonly')t.direction='sendrecv';}
       else this.#rememberCameraSender(pc.addTrack(vt,this.localStream()));
     }
+    if(!current())return false;
     // звук компьютера идёт отдельной дорожкой (как в VAV): не смешивается с микрофоном и не искажается обработкой голоса
     if (at) {
       try {
         const processed = await createShareAudio(this.env.AudioContext, at, p.shareSendVolume);
-        if (this.pc !== pc || this.screen !== stream) { processed.close(); at.stop(); return false; }
+        if (!current() || this.screen !== stream) { processed.close(); at.stop(); return false; }
         if(legacy&&(this.screenAudioRoute!==routeGuard||!await routeGuard.valid())){processed.close();throw Error('Аудиоустройства изменились');}
         this.sysAudio = processed;
         at.onended = () => {
@@ -469,7 +503,7 @@ export class CallManager extends Emitter {
         this.#log('Показ экрана: звук компьютера передаётся отдельной дорожкой');
       } catch (e) { at.stop(); this.#disposeShareAudio(); at = null; this.#log('Показ экрана: не удалось передать звук — ' + e?.message); this.emit('notice', 'Не удалось передать звук компьютера'); }
     }
-    if(this.pc!==pc||this.screen!==stream||vt.readyState==='ended')return false;
+    if(!current()||this.screen!==stream||vt.readyState==='ended')return false;
     this.#set({ sharing: true, video: true, shareAudio: !!(at && this.sysAudio && this.sysSender?.track) });
     this.#tune(); this.emit('screen', stream);
     return true;
@@ -482,15 +516,21 @@ export class CallManager extends Emitter {
     }
   }
   async stopShare() {
-    const s = this.s, pc = this.pc; if (!s || !s.sharing) return;
-    const st = this.screen; this.screen = null;
-    try { await this.sysSender?.replaceTrack(null); } catch {}
+    const s=this.s,pc=this.pc;if(!s||!s.sharing||this.shareStopping)return;
+    const token={};this.shareStopping=token;
+    const st=this.screen;this.screen=null;
+    // Stop source immediately before restoring normal audio routing.
+    st?.getTracks().forEach(t=>{t.onended=null;t.stop();});
     this.#disposeShareAudio();
-    st?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
-    try {await this.#restoreVideoAfterShare();}catch{}
-    this.#set({ sharing: false, shareAudio: false });
-    this.#sendSignal({ type: 'call-sdp', to: s.peer, share: false });
-    this.#tune(); this.emit('screen', null);
+    try{
+      try{await this.sysSender?.replaceTrack(null);}catch{}
+      if(this.pc!==pc||this.shareStopping!==token)return;
+      try{await this.#restoreVideoAfterShare();}catch{}
+      if(this.pc!==pc||this.shareStopping!==token||!this.s)return;
+      this.#set({sharing:false,shareAudio:false});
+      await this.#sendSignal({type:'call-sdp',to:s.peer,share:false});
+      if(this.pc===pc&&this.shareStopping===token){this.#tune();this.emit('screen',null);}
+    }finally{if(this.shareStopping===token)this.shareStopping=null;}
   }
   #mixAudio(sysTrack) {
     const AC = this.env.AudioContext; if (!AC) return;
@@ -581,13 +621,18 @@ export class CallManager extends Emitter {
     }finally{if(t&&this.mic!==t)t.stop();}
   }
   async switchCam(deviceId) {
-    if (!this.s || !this.cam) return;
-    this.getPrefs().cam = deviceId;
-    const t = await this.#getCam(); if (!t) return; t.enabled = this.s.camOn;
-    const old = this.cam; this.cam = t;
-    if (!this.s.sharing||this.s.dualVideo) await this.#videoSender()?.replaceTrack(t);
-    const ls = this.localStream(); ls.getVideoTracks().forEach((x) => ls.removeTrack(x)); ls.addTrack(t);
-    old.stop(); this.emit('local', ls);
+    this.getPrefs().cam=deviceId;
+    const old=this.cam,pc=this.pc,scope=this.callScope;
+    if(!this.s||!old||!pc||this.cameraChange)return false;
+    const token={};this.cameraChange=token;let t;
+    const current=()=>this.cameraChange===token&&this.pc===pc&&this.callScope===scope&&this.cam===old&&!!this.s;
+    try{
+      t=await this.#getCam();if(!t||!current())return false;t.enabled=this.s.camOn;
+      // Legacy sharing occupies the camera sender: update only local restoration target.
+      if(!this.s.sharing||this.s.dualVideo){await this.#videoSender()?.replaceTrack(t);if(!current())return false;}
+      this.cam=t;const ls=this.localStream();ls.getVideoTracks().forEach(x=>ls.removeTrack(x));ls.addTrack(t);
+      old.stop();this.emit('local',ls);return true;
+    }finally{if(t&&this.cam!==t)t.stop();if(this.cameraChange===token)this.cameraChange=null;}
   }
 
   // ---------- сигналы ----------
@@ -639,49 +684,58 @@ export class CallManager extends Emitter {
         return;
       }
       case 'call-sdp': {
-        const s = this.s, pc = this.pc; if (!s || from !== s.peer || !this.#match(m) || s.phase==='ringing') return;
-        const patch={};
-        if(typeof m.share==='boolean')patch.peerSharing=m.share;
-        if(s.dualVideo&&m.dv===1&&typeof m.cameraOn==='boolean')patch.peerCamOn=m.cameraOn;
-        if(Object.keys(patch).length)this.#set(patch);
-        if (!pc || !this.remoteSet || typeof m.sdp!=='string' || !m.sdp || m.sdp.length>262144) return;
-        if (m.sdpType === 'offer') {
-          const collision = this.making || pc.signalingState !== 'stable';
-          const polite = this.c.me > from;
-          if (collision && !polite) return;
-          const oldMid=this.remoteScreenMid;this.#rememberRemoteScreenMid(m);
-          try{await pc.setRemoteDescription({type:'offer',sdp:m.sdp});}catch(e){this.remoteScreenMid=oldMid;throw e;}
-          if(this.pc!==pc)return;
-          this.#xHook();
-          // The primary camera transceiver may first arrive during renegotiation of an audio call.
-          if(!this.cameraTx){
-            const candidate=pc.getTransceivers().find(t=>t.receiver.track?.kind==='video'&&t.mid!==this.remoteScreenMid&&t!==this.shareTx);
-            if(candidate)this.cameraTx=candidate;
+        const s=this.s,pc=this.pc;if(!s||from!==s.peer||!this.#match(m)||s.phase==='ringing')return;
+        return this.#queuePc(pc,async()=>{
+          if(!this.#match(m)||this.s?.peer!==from)return;
+          const patch={};
+          if(typeof m.share==='boolean')patch.peerSharing=m.share;
+          if(this.s.dualVideo&&m.dv===1&&typeof m.cameraOn==='boolean')patch.peerCamOn=m.cameraOn;
+          if(Object.keys(patch).length)this.#set(patch);
+          if(!this.remoteSet||typeof m.sdp!=='string'||!m.sdp||m.sdp.length>262144)return;
+          if(m.sdpType==='offer'){
+            const collision=this.making||pc.signalingState!=='stable';
+            const polite=this.c.me>from;
+            if(collision&&!polite)return;
+            // With polite rollback, the unnegotiated local share/camera/audio
+            // transceivers still need an offer after answering the remote one.
+            const oldMid=this.remoteScreenMid;this.#rememberRemoteScreenMid(m);
+            try{
+              if(collision&&pc.signalingState==='have-local-offer'){
+                this.renegPending=true;await pc.setLocalDescription({type:'rollback'});
+              }
+              if(this.pc!==pc)return;
+              await pc.setRemoteDescription({type:'offer',sdp:m.sdp});
+            }catch(e){if(this.pc===pc)this.remoteScreenMid=oldMid;throw e;}
+            if(this.pc!==pc)return;this.#xHook();
+            if(!this.cameraTx){
+              const candidate=pc.getTransceivers().find(t=>t.receiver.track?.kind==='video'&&t.mid!==this.remoteScreenMid&&t!==this.shareTx);
+              if(candidate)this.cameraTx=candidate;
+            }
+            const ans=await pc.createAnswer();if(this.pc!==pc)return;
+            await pc.setLocalDescription(ans);if(this.pc!==pc)return;
+            await this.#sendSignal({type:'call-sdp',to:from,sdpType:'answer',sdp:pc.localDescription?.sdp||ans.sdp});
+          }else if(m.sdpType==='answer'&&pc.signalingState==='have-local-offer'){
+            const oldMid=this.remoteScreenMid;this.#rememberRemoteScreenMid(m);
+            try{await pc.setRemoteDescription({type:'answer',sdp:m.sdp});}
+            catch(e){if(this.pc===pc)this.remoteScreenMid=oldMid;throw e;}
+            if(this.pc!==pc)return;this.#xHook();
           }
-          // если собеседник включил камеру, а у нас её нет — просто принимаем (recvonly); свои дорожки не трогаем
-          const ans = await pc.createAnswer(); if(this.pc!==pc)return; await pc.setLocalDescription(ans);
-          if(this.pc!==pc)return;
-          await this.#sendSignal({ type: 'call-sdp', to: from, sdpType: 'answer', sdp: ans.sdp });
-        } else if (pc.signalingState === 'have-local-offer') {
-          const oldMid=this.remoteScreenMid;this.#rememberRemoteScreenMid(m);
-          try{await pc.setRemoteDescription({type:'answer',sdp:m.sdp});}catch(e){this.remoteScreenMid=oldMid;throw e;}
-          this.#xHook();
-        }
-        return;
+          if(this.pc===pc){this.emit('remote',this.remote);if(this.renegPending&&pc.signalingState==='stable')queueMicrotask(()=>this.#renegotiate().catch(e=>this.#log(String(e))));}
+        });
       }
       case 'ice': {
-        const s = this.s; if (!s || from !== s.peer || !this.#match(m)) return;
-        const c = { sdpMid: m.sdpMid, sdpMLineIndex: m.sdpMLineIndex, candidate: m.candidate };
-        if (this.remoteSet && this.pc) { try { await this.pc.addIceCandidate(c); } catch {} } else if(this.pendingIce.length<256) this.pendingIce.push({...m});
-        return;
+        const s=this.s,pc=this.pc;if(!s||from!==s.peer||!this.#match(m))return;
+        const c={sdpMid:m.sdpMid,sdpMLineIndex:m.sdpMLineIndex,candidate:m.candidate};
+        if(this.remoteSet&&pc)return this.#queuePc(pc,async()=>{if(this.#match(m))try{await pc.addIceCandidate(c);}catch{}});
+        if(this.pendingIce.length<256)this.pendingIce.push({...m});return;
       }
       case 'call-end': {
-        const s = this.s; if (!s || from !== s.peer) return;
+        const s = this.s; if (!s || from !== s.peer || !this.#match(m)) return;
         const missed = s.incoming && s.phase === 'ringing';
         this.#finish(missed ? null : 'Собеседник завершил звонок', missed ? 'missed' : 'done'); return;
       }
       case 'call-reject': {
-        const s = this.s; if (!s || from !== s.peer) return;
+        const s = this.s; if (!s || from !== s.peer || !this.#match(m)) return;
         this.#finish({ busy: 'Абонент занят', disabled: 'У абонента отключены звонки', nocontact: 'Абонент принимает звонки только от контактов', noenc: 'У абонента нет шифрования кадров, а у вас режим «Обязательно»' }[m.reason] || 'Звонок отклонён', 'declined'); return;
       }
       default: return;
@@ -691,7 +745,7 @@ export class CallManager extends Emitter {
   // ---------- завершение ----------
   #stopLocal() {
     this.audioRoute.stop();
-    this.sharePreparing=null;
+    this.sharePreparing=null;this.shareStopping=null;this.cameraChange=null;
     [this.mic, this.cam].forEach((t) => t?.stop()); this.mic = this.cam = null;
     this.screen?.getTracks().forEach((t) => { t.onended = null; t.stop(); }); this.screen = null;
     this.#disposeShareAudio();
