@@ -3,6 +3,12 @@ package app.bag.messenger.ui.call
 import app.bag.messenger.i18n.tr
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,8 +46,7 @@ internal data class CallCompanion(
 internal val LocalCallCompanion = staticCompositionLocalOf<CallCompanion?> { null }
 internal val LocalCallCompanionViewer = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
 
-/** Reserved strip, rather than a floating hit target covering the chat composer,
- * navigation, photo/video gestures or viewer's close and playback buttons. */
+/** Audio calls retain a compact return strip. */
 @Composable
 internal fun CallCompanionStrip(companion: CallCompanion, onReturn: (() -> Unit)? = null) {
     val elapsed by produceState(0, companion.startedAt) {
@@ -57,14 +62,6 @@ internal fun CallCompanionStrip(companion: CallCompanion, onReturn: (() -> Unit)
                 .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (companion.video) {
-                Box(Modifier.size(width = 68.dp, height = 78.dp).clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black), contentAlignment = Alignment.Center) {
-                    if (companion.track != null) RemoteVideo(companion.track, companion.egl, companion.mirror)
-                    else Icon(Icons.Filled.Call, null, tint = Color.White)
-                }
-            } else Icon(Icons.Filled.Call, null, Modifier.size(32.dp), tint = Color.White)
-            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(companion.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(companion.startedAt?.let { durationText(elapsed) } ?: companion.status,
@@ -72,6 +69,43 @@ internal fun CallCompanionStrip(companion: CallCompanion, onReturn: (() -> Unit)
             }
             Text(tr("Вернуться"), style = MaterialTheme.typography.labelLarge, color = Color.White,
                 modifier = Modifier.padding(horizontal = 6.dp))
+        }
+    }
+}
+
+/** Only the small video tile handles input. The chat, keyboard and viewer underneath
+ * stay interactive. Relative coordinates survive a changing work area and rotation. */
+@Composable
+internal fun FloatingCallVideo(companion: CallCompanion, onReturn: (() -> Unit)? = null) {
+    var fx by rememberSaveable(companion.startedAt) { mutableFloatStateOf(1f) }
+    var fy by rememberSaveable(companion.startedAt) { mutableFloatStateOf(.14f) }
+    var wide by remember(companion.track) { mutableStateOf(false) }
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(8.dp)) {
+        val tileWidth = minOf(maxWidth, if (wide) 180.dp else 112.dp)
+        val tileHeight = minOf(maxHeight, if (wide) 102.dp else 176.dp)
+        val dx = (constraints.maxWidth - with(LocalDensity.current) { tileWidth.roundToPx() }).coerceAtLeast(0)
+        val dy = (constraints.maxHeight - with(LocalDensity.current) { tileHeight.roundToPx() }).coerceAtLeast(0)
+        val shape = RoundedCornerShape(14.dp)
+        Box(
+            Modifier.absoluteOffset { IntOffset((fx * dx).roundToInt(), (fy * dy).roundToInt()) }
+                .size(tileWidth, tileHeight)
+                .clip(shape).background(Color.Black)
+                .pointerInput(dx, dy) {
+                    detectDragGestures { event, delta ->
+                        event.consume()
+                        if (dx > 0) fx = (fx + delta.x / dx).coerceIn(0f, 1f)
+                        if (dy > 0) fy = (fy + delta.y / dy).coerceIn(0f, 1f)
+                    }
+                }
+                .clickable { (onReturn ?: companion.returnToCall)() }
+                .semantics { contentDescription = tr("Вернуться к звонку") },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (companion.track != null) {
+                RemoteVideo(companion.track, companion.egl, companion.mirror, onOrientation = { wide = it })
+            } else {
+                Icon(Icons.Filled.Call, null, tint = Color.White)
+            }
         }
     }
 }

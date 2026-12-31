@@ -158,7 +158,6 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
     val toggleChrome by rememberUpdatedState<() -> Unit>({
         if (s.video && s.phase == Phase.ACTIVE && videoShown) {
             controls = !controls
-            if (!controls) swapped = false
             gear = false
         }
     })
@@ -207,7 +206,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
                 Text(tr("Соединение: ⟦1⟧", s.ice), color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
         }
-        // In immersive mode the remote track must remain the main fullscreen video.
+        // Tapping the stage changes chrome only. The thumbnail controls the selected track.
         if (videoShown || (swap && localShown)) {
             val bigTrack = if (swap) local else remote
             // Отражение зависит от содержимого окна, а не от его размера или позиции.
@@ -262,7 +261,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
                     .width(if (landscape) 144.dp else 99.dp).aspectRatio(if (landscape) 1.6f else 0.62f)
                     .onSizeChanged { previewSize = it }
                     .clip(RoundedCornerShape(16.dp))
-                    .pointerInput(remote != null, immersive) { detectTapGestures { if (immersive) toggleChrome() else if (remote != null) swapped = !swapped } }
+                    .pointerInput(remote != null) { detectTapGestures { if (remote != null) swapped = !swapped } }
                     .pointerInput(landscape) {
                         detectDragGestures { change, amount ->
                             change.consume()
@@ -391,7 +390,7 @@ internal fun Toggle(icon: ImageVector, desc: String, on: Boolean, badge: ImageVe
 @Composable
 internal fun RemoteVideo(
     track: VideoTrack?, egl: EglBase, mirror: Boolean,
-    modifier: Modifier = Modifier, onRotation: () -> Unit = {},
+    modifier: Modifier = Modifier, onRotation: () -> Unit = {}, onOrientation: (Boolean) -> Unit = {},
 ) {
     key(track) {
         var landscape by remember { mutableStateOf<Boolean?>(null) }
@@ -400,6 +399,7 @@ internal fun RemoteVideo(
                 if (w > 0 && h > 0) {
                     val horizontal = w > h
                     if (landscape != null && landscape != horizontal) onRotation()
+                    if (landscape != horizontal) onOrientation(horizontal)
                     landscape = horizontal
                 }
             }

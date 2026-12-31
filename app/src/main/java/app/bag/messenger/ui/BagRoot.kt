@@ -102,6 +102,7 @@ import app.bag.messenger.ui.theme.glassSpacing
 import app.bag.messenger.ui.call.CallScreen
 import app.bag.messenger.ui.call.CallCompanion
 import app.bag.messenger.ui.call.CallCompanionStrip
+import app.bag.messenger.ui.call.FloatingCallVideo
 import app.bag.messenger.ui.call.LocalCallCompanion
 import app.bag.messenger.ui.call.LocalCallCompanionViewer
 import app.bag.messenger.ui.call.fullCallVisible
@@ -260,7 +261,7 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
                   LocalCallCompanion provides companion,
                   LocalCallCompanionViewer provides { visible: Boolean -> companionViewerVisible = visible },
               ) {
-                if (companion != null && !companionViewerVisible) CallCompanionStrip(companion)
+                if (companion != null && !companion.video && !companionViewerVisible) CallCompanionStrip(companion)
                 // The default Navigation Compose 700ms crossfade draws two full screens.
                 // That is incorrect for a transparent chat: the old composer remains
                 // visible while the tab bar appears. Only transitions touching a chat
@@ -335,6 +336,8 @@ fun BagRoot(openChat: String?, onChatOpened: () -> Unit) {
               }
             }
         }
+
+        if (companion != null && companion.video && !companionViewerVisible) FloatingCallVideo(companion)
 
         (upd as? app.bag.messenger.net.UpdateState.Available)?.let { a ->
             androidx.compose.material3.AlertDialog(
