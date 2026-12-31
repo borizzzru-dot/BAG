@@ -51,7 +51,6 @@ import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.RTCStatsReport
-import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
@@ -612,7 +611,7 @@ class GroupCallManager(
             if (s.track()?.kind() != MediaStreamTrack.VIDEO_TRACK_KIND) continue
             runCatching {
                 val p = s.parameters
-                val degradation = if (sharing) RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION else RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                val degradation = videoDegradation(repo.state.value.settings.vidDegrade, sharing)
                 val fps = if (sharing) shareFps else 24
                 var changed = p.degradationPreference != degradation
                 p.degradationPreference = degradation

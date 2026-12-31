@@ -50,7 +50,6 @@ import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RTCStatsReport
-import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
@@ -473,12 +472,6 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
     private fun maxVideoBps() = repo.state.value.settings.vidMaxKbps.coerceIn(300, 8000) * 1000
     private fun initialVideoBudget(top: Int) = callVideoTarget(top, repo.state.value.settings.vidAdaptive, readCallNetworkBudget(app), null)
 
-    private fun degradation() = when (repo.state.value.settings.vidDegrade) {
-        "res" -> RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-        "balanced" -> RtpParameters.DegradationPreference.BALANCED
-        else -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
-    }
-
     fun switchCamera() {
         val cap = capturer ?: return
         val epoch = captureGeneration
@@ -605,7 +598,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
             else { videoSender = p.addTrack(track, listOf("bag-s0")); screenOnlySender = true; check(crypt?.attachSender(videoSender) != false) }
             videoSender?.let { snd ->
                 val params = snd.parameters
-                params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                params.degradationPreference = videoDegradation(repo.state.value.settings.vidDegrade, sharing = true)
                 params.encodings.forEach { it.maxBitrateBps = initialVideoBudget(screenBps); it.minBitrateBps = null; it.maxFramerate = fps; it.networkPriority = 1; it.bitratePriority = 1.0 }
                 snd.parameters = params
             }
@@ -675,7 +668,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         runCatching {
             videoSender?.let { snd ->
                 val params = snd.parameters
-                params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                params.degradationPreference = videoDegradation(repo.state.value.settings.vidDegrade, sharing = false)
                 params.encodings.forEach { it.maxBitrateBps = initialVideoBudget(maxVideoBps()); it.minBitrateBps = null; it.maxFramerate = camFps; it.networkPriority = 1; it.bitratePriority = 1.0 }
                 snd.parameters = params
             }
@@ -972,7 +965,7 @@ class CallManager(private val app: Context, private val repo: BagRepository, pri
         check(crypt?.attachSender(sender) != false)
         runCatching {
             val params = sender.parameters
-            params.degradationPreference = degradation()
+            params.degradationPreference = videoDegradation(repo.state.value.settings.vidDegrade, sharing = false)
             params.encodings.forEach {
                 it.maxBitrateBps = initialVideoBudget(maxVideoBps()); it.minBitrateBps = null; it.maxFramerate = vf
                 it.networkPriority = 1
