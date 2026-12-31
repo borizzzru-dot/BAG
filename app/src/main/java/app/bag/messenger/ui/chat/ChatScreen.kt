@@ -611,7 +611,14 @@ fun ChatScreen(peerId: String, onBack: () -> Unit, onOpenProfile: (String) -> Un
             inlineActive = inlineCandidate
         }
     }
-    LaunchedEffect(msgs.size) { if (!searching && !selectionMode && contextMenu == null) listState.animateScrollToItem(0) }
+    LaunchedEffect(msgs.size) {
+        if (!searching && !selectionMode && contextMenu == null) {
+            // The outgoing bubble should be visible immediately, even from
+            // deep in history. Its actual delivery status remains unchanged.
+            if (msgs.lastOrNull()?.fromMe == true) listState.scrollToItem(0)
+            else listState.animateScrollToItem(0)
+        }
+    }
     LaunchedEffect(contextMenu?.id, shown, selectionMode, recMode) {
         val id = contextMenu?.id
         if (id != null && (shown.none { it.id == id } || selectionMode || recMode != null)) contextMenu = null

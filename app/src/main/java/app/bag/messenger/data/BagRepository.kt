@@ -116,9 +116,13 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
     private val callOutgoing = Channel<JSONObject>(256)
     private val lastSend = mutableMapOf<String, Long>()
     private val acceptanceWatchdog = AcceptanceWatchdog()
-    private val largeResendMutex = Mutex()
+    private val largeResendLane = DispatchLane(1, 2)
+    private val sendTimer = SendTimer()
+    internal fun lastSendTimes() = sendTimer.read(android.os.SystemClock.elapsedRealtime())
+    private fun measure(m: Message, stage: SendTimer.Stage) =
+        sendTimer.note(m.chatId, m.id, stage, android.os.SystemClock.elapsedRealtime())
     private val activeResends = ConcurrentHashMap.newKeySet<Pair<String, String>>()
-    private val smallResendSlots = kotlinx.coroutines.sync.Semaphore(8)
+    private val smallResendLane = DispatchLane(8, 24)
     private var scannedOutboxMap: Map<String, List<Message>>? = null
     private var scannedOutbox: List<Message> = emptyList()
     private var lastOutgoingNudge = -10_000L
@@ -857,6 +861,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             if (_state.value.messages[chat.id].orEmpty().any { it.id == aid && it.status != MsgStatus.SENDING })
                 acceptanceWatchdog.forget(chat.id to aid)
         } else if (s.messages[af].orEmpty().any { it.id == aid && it.fromMe }) {
+            sendTimer.note(af, aid, SendTimer.Stage.DELIVERED, android.os.SystemClock.elapsedRealtime())
             setStatus(af, aid, MsgStatus.DELIVERED)
             acceptanceWatchdog.forget(af to aid)
         }
@@ -890,6 +895,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             // Server acceptance is authoritative even if an earlier duplicate
             // attempt was reported failed. Never demote a delivered message.
             acceptanceWatchdog.forget(to to id)
+            sendTimer.note(to, id, SendTimer.Stage.ACCEPTED, android.os.SystemClock.elapsedRealtime())
             setStatus(to, id, MsgStatus.SENT)
         }
     }
@@ -1820,6 +1826,8 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             id, peer, true, t, System.currentTimeMillis(),
             MsgStatus.SENDING, replyText, att,
         )
+        if (att == null && peer != myId && !peer.startsWith("g-"))
+            sendTimer.begin(peer, id, android.os.SystemClock.elapsedRealtime(), signaling.state.value == ConnState.ONLINE)
         // Start durable outbox persistence immediately even when offline or
         // all bounded send slots are occupied. Wire sends still verify commit.
         mutateNow(true) { s ->
@@ -2093,16 +2101,30 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         // Backoff entries must not occupy a send slot and starve fresh messages.
         if (!acceptanceWatchdog.mayBegin(identity, android.os.SystemClock.elapsedRealtime(), small = !large)) return
         if (!activeResends.add(identity)) return
-        val acquired = if (large) largeResendMutex.tryLock() else smallResendSlots.tryAcquire()
-        if (!acquired) { activeResends.remove(identity); return }
+        val lane = if (large) largeResendLane else smallResendLane
+        val owner = myId
         scope.launch {
             try {
-                if (!acceptanceWatchdog.beginIfAllowed(identity, android.os.SystemClock.elapsedRealtime(), small = !large)) return@launch
-                if (withContext(Dispatchers.IO) { writeState() }) {
-                    _state.value.messages[m.chatId].orEmpty().find { it.id == m.id && it.status == MsgStatus.SENDING }?.let { resendNow(it) }
+                lane.tryRun {
+                    // A suspended sender may have been cancelled, acknowledged,
+                    // deleted or put into backoff while waiting for a permit.
+                    fun current(): Message? {
+                        if (owner == null || owner != myId || signaling.state.value != ConnState.ONLINE) return null
+                        val state = _state.value
+                        if (m.chatId in state.departedGroups || state.pendingOps.any { it.type == "msg" && it.targetId == m.id }) return null
+                        return state.messages[m.chatId].orEmpty().lastOrNull {
+                            it.id == m.id && isOutgoingPending(it) && isLargeAttachment(it) == large
+                        }
+                    }
+                    if (current() == null) return@tryRun
+                    if (!acceptanceWatchdog.beginIfAllowed(identity, android.os.SystemClock.elapsedRealtime(), small = !large)) return@tryRun
+                    measure(m, SendTimer.Stage.ADMITTED)
+                    if (withContext(Dispatchers.IO) { writeState() }) {
+                        measure(m, SendTimer.Stage.SAVED)
+                        current()?.let { resendNow(it) }
+                    }
                 }
             } finally {
-                if (large) largeResendMutex.unlock() else smallResendSlots.release()
                 activeResends.remove(identity)
             }
         }
@@ -2205,6 +2227,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
         if (!self) {
             val manifest = deferredManifest(m, payload)
             ok = sendMessageFrame(m, messagePacket(me, m.chatId, m, key, plain, manifest))
+            if (ok) measure(m, SendTimer.Stage.QUEUED)
             if (ok && signaling.durableAck) noteAcceptance(m)
         }
         if (ok) {
@@ -2432,6 +2455,7 @@ class BagRepository(private val ctx: Context, val scope: CoroutineScope) {
             _persistenceError.value = tr("Сначала подключите другое устройство и проверьте доступ к аккаунту.")
             return
         }
+        sendTimer.clear()
         DeveloperBiometricVault(ctx).clear()
         saveJob?.cancel()
         signaling.stop()
