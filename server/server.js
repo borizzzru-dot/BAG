@@ -261,7 +261,7 @@ function saveUsers() {
 // ---- очередь для всех устройств, включая онлайн-клиентов с durableAck ----
 const PENDING_FILE = process.env.PENDING_FILE || (USERS_FILE + '.pending');
 const QUEUE_TYPES = new Set(['msg', 'ack', 'vote', 'sync']);
-const QUEUE_MAX_ITEMS = 300;
+const QUEUE_MAX_ITEMS = 1500;
 // At least two maximum-sized encrypted attachments can wait per device.
 // Keep the global cap unchanged for small VPS installations.
 const QUEUE_MAX_BYTES = 22 * 1024 * 1024;
