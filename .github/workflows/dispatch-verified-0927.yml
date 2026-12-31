@@ -1,0 +1,26 @@
+name: Dispatch verified BAG 0.9.27
+on:
+  push:
+    branches: [ops/android-0927-d276e0d891]
+    paths: [.github/workflows/dispatch-verified-0927.yml]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  request:
+    if: github.run_attempt == 1 && github.repository == 'borizzzru-dot/BAG'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify approved main and invoke existing Android pipeline once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "d276e0d891bec790a37bbc02c7e10eb5393b350b"
+          test "$(gh api "repos/$repo/actions/runs/52928788171" --jq '.head_sha + ":" + .conclusion')" = "cfb1c27588b37a62d3d5dd9b8a1500bae0c9a11c:success"
+          test "$(gh api "repos/$repo/actions/workflows/release.yml/runs?head_sha=d276e0d891bec790a37bbc02c7e10eb5393b350b" --jq '.total_count')" = 0
+          test "$(gh api "repos/$repo/git/matching-refs/tags/v0.9.27" --jq 'length')" = 0
+          test "$(gh api "repos/$repo/actions/runs/52928837474" --jq '.head_sha + ":" + .conclusion')" = "2f881f8d46559889b71427a3a3480a85be9268b0:success"
+          gh workflow run release.yml --repo "$repo" --ref main -f tag=v0.9.27 -f notes='Видеозвонки: после поворота телефона собеседника виден весь кадр. Касание скрывает кнопки, не меняя выбранную камеру. В чате окно собеседника можно двигать, по нажатию возвращается звонок. Исправлен выбор чёткости или плавности, ускорена передача очереди отправки, выровнены плитки профиля.'
