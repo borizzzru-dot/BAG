@@ -60,7 +60,7 @@ internal fun CallCompanionStrip(companion: CallCompanion, onReturn: (() -> Unit)
             if (companion.video) {
                 Box(Modifier.size(width = 68.dp, height = 78.dp).clip(RoundedCornerShape(12.dp))
                     .background(Color.Black), contentAlignment = Alignment.Center) {
-                    if (companion.track != null) VideoView(companion.track, companion.egl, companion.mirror, Modifier.fillMaxSize())
+                    if (companion.track != null) RemoteVideo(companion.track, companion.egl, companion.mirror)
                     else Icon(Icons.Filled.Call, null, tint = Color.White)
                 }
             } else Icon(Icons.Filled.Call, null, Modifier.size(32.dp), tint = Color.White)

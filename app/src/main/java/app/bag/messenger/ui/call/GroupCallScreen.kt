@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -54,7 +53,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -125,7 +123,7 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
     if (pip) {
         val peer = s.peers.firstOrNull { it.video != null }
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            if (s.video && peer?.video != null) VideoView(peer.video, gcalls.eglBase,
+            if (s.video && peer?.video != null) RemoteVideo(peer.video, gcalls.eglBase,
                 shouldMirrorPreview(remoteVideoContent(peer.sharing), cfg.vidMirrorSelf, cfg.vidMirrorRemote), Modifier.fillMaxSize())
             else Avatar(title, s.gid, 72.dp)
         }
@@ -252,20 +250,14 @@ fun GroupCallScreen(s: GroupSession, onMinimize: () -> Unit) {
 
 @Composable
 private fun GroupTile(t: Tile, egl: EglBase, modifier: Modifier) {
-    var ar by remember(t.key, t.sharing) { mutableFloatStateOf(0f) }
     Box(
         modifier.padding(3.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.08f)),
         contentAlignment = Alignment.Center,
     ) {
         Avatar(t.name, t.id, 72.dp)
         if (t.video != null) {
-            // показ экрана вписываем целиком, камеру — заполняем плитку
-            val fit = t.sharing && ar > 0f
-            Box(Modifier.fillMaxSize().then(if (fit) Modifier.background(Color.Black) else Modifier), contentAlignment = Alignment.Center) {
-                VideoView(t.video, egl, t.mirror, if (fit) Modifier.aspectRatio(ar) else Modifier.fillMaxSize()) { w, h ->
-                    if (t.sharing && h > 0) ar = w / h.toFloat()
-                }
-            }
+            if (t.key == "me") VideoView(t.video, egl, t.mirror, Modifier.fillMaxSize())
+            else RemoteVideo(t.video, egl, t.mirror)
         }
         Row(
             Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 8.dp, vertical = 3.dp),

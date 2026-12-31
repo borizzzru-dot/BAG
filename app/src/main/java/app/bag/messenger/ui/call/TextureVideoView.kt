@@ -1,6 +1,7 @@
 package app.bag.messenger.ui.call
 
 import android.content.Context
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.view.TextureView
 import org.webrtc.EglBase
@@ -14,9 +15,12 @@ import java.util.concurrent.CountDownLatch
  * Видео на TextureView: до первого кадра он прозрачный (виден аватар собеседника, а не чёрный
  * прямоугольник), корректно работает с анимациями, обрезкой и порядком слоёв Compose.
  */
-class TextureVideoView(context: Context) : TextureView(context), VideoSink, TextureView.SurfaceTextureListener {
+class TextureVideoView(context: Context, private val fitFrame: Boolean = false) : TextureView(context), VideoSink, TextureView.SurfaceTextureListener {
     private val renderer = EglRenderer("bag-video-" + System.identityHashCode(this))
-    private var started = false
+    @Volatile private var started = false
+    private var frameW = 0
+    private var frameH = 0
+    private val transformMatrix = Matrix()
     private var wantMirror = false
     private var lastW = 0
     private var lastH = 0
@@ -47,27 +51,48 @@ class TextureVideoView(context: Context) : TextureView(context), VideoSink, Text
 
     override fun onFrame(frame: VideoFrame) {
         if (!started) return
-        renderer.onFrame(frame)
         val w = frame.rotatedWidth
         val h = frame.rotatedHeight
         if (w != lastW || h != lastH) {
             lastW = w; lastH = h
-            post { onFrameSize?.invoke(w, h) }
+            post {
+                if (started) {
+                    frameW = w
+                    frameH = h
+                    updateGeometry(width, height)
+                    onFrameSize?.invoke(w, h)
+                }
+            }
         }
+        renderer.onFrame(frame)
+    }
+
+    private fun updateGeometry(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        if (!fitFrame) {
+            renderer.setLayoutAspectRatio(w / h.toFloat())
+            return
+        }
+        // A nonzero layout aspect tells WebRTC to centre-crop before drawing.
+        renderer.setLayoutAspectRatio(0f)
+        val fit = fitVideo(frameW, frameH, w, h) ?: return
+        transformMatrix.setScale(fit.scaleX, fit.scaleY, w * .5f, h * .5f)
+        setTransform(transformMatrix)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         val w = right - left
         val h = bottom - top
-        if (w > 0 && h > 0) renderer.setLayoutAspectRatio(w / h.toFloat())
+        if (changed) updateGeometry(w, h)
     }
 
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+        updateGeometry(width, height)
         if (started) { renderer.createEglSurface(st); renderer.setMirror(wantMirror) }
     }
 
-    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) { updateGeometry(width, height) }
 
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
         val latch = CountDownLatch(1)
