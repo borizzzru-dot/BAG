@@ -136,6 +136,32 @@ server.listen(0,'127.0.0.1', async () => {
     file.verify(x.enc); file.verify(y.enc); ack(modern,x); ack(modern,y);
     await modern.none(is('msg',{id:'offline_c'}));
     console.log('OK: exact encrypted 5 MiB roundtrip; two offline files retained; quota, incompatible client and downgrade-safe replay');
+    // Offline recipient at the former 300-record ceiling: seed a synthetic
+    // backlog directly to avoid testing the unrelated per-IP rate limit.
+    const offline = 'backlog_test';
+    await close(await client(port, offline));
+    const dest = offline + '#' + crypto.createHash('sha256').update('fixture-token-' + offline).digest('hex');
+    const { PendingSQLite, readQueueSnapshot } = require('./pending-queue');
+    const seed = new PendingSQLite(process.env.PENDING_FILE);
+    try {
+      for (let i = 0; i < 300; i++) {
+        const envelope = {type:'msg', from:'watcher_test', to:offline, id:'seed_' + i, enc:'synthetic'};
+        assert.deepEqual(seed.enqueueMany([dest], envelope, 'sender').accepted, [dest]);
+      }
+    } finally { seed.close(); }
+    for (let i = 0; i < 2; i++) {
+      a.j({type:'msg', to:offline, id:'after_300', enc:'synthetic'});
+      await accepted(a, 'after_300');
+    }
+    assert.equal(readQueueSnapshot(process.env.PENDING_FILE)[dest].length, 301);
+    const peer = await client(port, offline);
+    for (let i = 0; i <= 300; i++) {
+      const packet = await peer.next(is('msg'));
+      assert.equal(packet.id, i < 300 ? 'seed_' + i : 'after_300');
+      ack(peer, packet);
+    }
+    await peer.none(is('msg'));
+    console.log('OK: backlog of 300, durable acceptance of 301st, idempotent retry and ordered replay');
     process.exit(0);
   } catch(e) { console.error('FAIL',e);process.exit(1); }
 });
