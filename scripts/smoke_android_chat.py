@@ -1197,6 +1197,18 @@ def main():
             assert 48*density-1 <= account[3]-account[1] <= 64*density+2, account
             assert top[3] < account[1] < account[3] <= bottom[1], (top, account, bottom)
             assert bottom[1] - account[3] <= 24*density+2, (account,bottom)
+            # The two rows must fill the profile viewport, not leave a
+            # dead zone above Account on tall Android displays.
+            fav, status, calls, archive = [bounds_for_tag("bag-profile-"+x) for x in
+                ("favorites", "statuses", "calls", "archive")]
+            cards = [fav, status, calls, archive]
+            assert max(b[3]-b[1] for b in cards)-min(b[3]-b[1] for b in cards) <= 2, cards
+            assert max(b[2]-b[0] for b in cards)-min(b[2]-b[0] for b in cards) <= 2, cards
+            assert fav[0]==calls[0]==account[0] and status[2]==archive[2]==account[2], (cards,account)
+            gaps = [status[0]-fav[2], archive[0]-calls[2], calls[1]-fav[3],
+                    archive[1]-status[3], account[1]-calls[3], account[1]-archive[3]]
+            assert all(abs(g-8*density)<=2 for g in gaps), (gaps,density,cards,account)
+            print("Profile grid, footer and gaps (px)", cards, account, gaps, flush=True)
             capture("profile-account-footer")
             shell("input","tap",str((account[0]+account[2])//2),str((account[1]+account[3])//2))
             find("Сервер (для опытных)")

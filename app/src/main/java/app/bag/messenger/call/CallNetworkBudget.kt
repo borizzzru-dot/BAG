@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import org.webrtc.RTCStatsReport
+import org.webrtc.RtpParameters
 import org.webrtc.RtpSender
 
 internal data class CallNetworkBudget(val constrained: Boolean, val upstreamBps: Long? = null)
@@ -58,3 +59,12 @@ internal fun configureVoicePriority(sender: RtpSender?) {
         if (changed) sender.parameters = p
     }
 }
+
+/** Settings store what to sacrifice first. WebRTC names what to preserve.
+ * Screen content needs readable text regardless of camera preference. */
+internal fun videoDegradation(sacrifice: String, sharing: Boolean): RtpParameters.DegradationPreference =
+    when {
+        sharing || sacrifice == "fps" -> RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+        sacrifice == "res" -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+        else -> RtpParameters.DegradationPreference.BALANCED
+    }

@@ -78,6 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bag.messenger.ui.call.LocalCallCompanion
 import app.bag.messenger.ui.call.LocalCallCompanionViewer
 import app.bag.messenger.ui.call.CallCompanionStrip
+import app.bag.messenger.ui.call.FloatingCallVideo
 import app.bag.messenger.ui.call.AttachmentSoundPolicy
 import app.bag.messenger.ui.call.attachmentSoundPolicy
 import app.bag.messenger.ui.common.LocalCalls
@@ -166,8 +167,9 @@ internal fun AttachmentViewer(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
     ) {
+        Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(Color.Black)) {
-            if (companion != null) CallCompanionStrip(companion) { onDismiss(); companion.returnToCall() }
+            if (companion != null && !companion.video) CallCompanionStrip(companion) { onDismiss(); companion.returnToCall() }
             Box(Modifier.weight(1f).fillMaxWidth()) {
         val localMedia = file != null && file.isFile && !pending && presentation != null &&
             !presentation.active && presentation.mime != "image/gif" && presentation.kind in setOf(AttachmentPreviewKind.IMAGE, AttachmentPreviewKind.VIDEO)
@@ -260,6 +262,8 @@ internal fun AttachmentViewer(
             }
         }
             }
+        }
+        if (companion != null && companion.video) FloatingCallVideo(companion) { onDismiss(); companion.returnToCall() }
         }
     }
 }

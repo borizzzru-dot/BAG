@@ -13,9 +13,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -106,66 +105,102 @@ fun ProfileScreen(
             }
         },
     ) { pad ->
-        Column(
-            Modifier.padding(pad).fillMaxSize().clipToBounds().verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        // Account has 4dp top padding. Another 4dp here gives the same
+        // 8dp gutter as between the tiles. The footer never scrolls.
+        BoxWithConstraints(
+            Modifier.padding(pad).fillMaxSize().padding(horizontal = 12.dp)
+                .padding(top = 8.dp, bottom = 4.dp),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            BoxWithConstraints(
-                Modifier.widthIn(max = 560.dp).fillMaxWidth().bagTile(hero = true, shape = RoundedCornerShape(32.dp)).padding(glassSpacing(14.dp)),
-            ) {
-                val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.25f
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(contentAlignment = Alignment.BottomEnd) {
-                        TileAvatar(me.name, me.id, if (stacked) 88.dp else 100.dp)
-                        Box(
-                            Modifier.size(48.dp).bagTile(selected = true, shape = RoundedCornerShape(18.dp), optical = false)
-                                .clickable(role = Role.Button) { changePhoto() },
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Default.PhotoCamera, tr("Изменить фото"), Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary) }
+            val viewport = constraints.maxHeight
+            val grid = maxWidth >= 320.dp && LocalDensity.current.fontScale <= 1.15f
+            Layout(
+                modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().clipToBounds()
+                    .verticalScroll(rememberScrollState()),
+                content = {
+                    BoxWithConstraints(
+                        Modifier.fillMaxWidth().bagTile(hero = true, shape = RoundedCornerShape(32.dp)).padding(glassSpacing(14.dp)),
+                    ) {
+                        val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.25f
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(contentAlignment = Alignment.BottomEnd) {
+                                TileAvatar(me.name, me.id, if (stacked) 88.dp else 100.dp)
+                                Box(
+                                    Modifier.size(48.dp).bagTile(selected = true, shape = RoundedCornerShape(18.dp), optical = false)
+                                        .clickable(role = Role.Button) { changePhoto() },
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(Icons.Default.PhotoCamera, tr("Изменить фото"), Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary) }
+                            }
+                            Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                            Box(Modifier.bagTile(shape = RoundedCornerShape(20.dp), optical = false, touch = false).padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                Text("@${me.id}", style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                            }
+                            if (me.bio.isNotBlank()) Text(me.bio, Modifier.padding(horizontal = 6.dp),
+                                textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
+                            if (stacked) {
+                                ProfileButton(Icons.Default.PhotoCamera, tr("Выбрать фото"), changePhoto)
+                                ProfileButton(Icons.Default.Edit, tr("Редактировать профиль"), onEdit, selected = true)
+                            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ProfileButton(Icons.Default.PhotoCamera, tr("Выбрать фото"), changePhoto, Modifier.weight(1f))
+                                ProfileButton(Icons.Default.Edit, tr("Изменить"), onEdit, Modifier.weight(1f), selected = true)
+                            }
+                        }
                     }
-                    Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                    Box(Modifier.bagTile(shape = RoundedCornerShape(20.dp), optical = false, touch = false).padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        Text("@${me.id}", style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                    TileSectionTitle(tr("Ваши разделы"))
+                    if (grid) {
+                        Shortcut(Icons.Default.Star, tr("Избранное"), tr("Заметки для себя"), onFavorites, profileTag("favorites"))
+                        Shortcut(Icons.Default.Update, tr("Статусы"), tr("Статусы контактов"), onStatuses, profileTag("statuses"))
+                        Shortcut(Icons.Default.Call, tr("Звонки"), tr("История звонков"), onCalls, profileTag("calls"))
+                        Shortcut(Icons.Default.Archive, tr("Архив"), tr("Скрытые чаты"), onArchive, profileTag("archive"))
+                    } else {
+                        CompactProfileShortcut(Icons.Default.Star, tr("Избранное"), tr("Заметки для себя"), onFavorites, profileTag("favorites"))
+                        CompactProfileShortcut(Icons.Default.Update, tr("Статусы"), tr("Ваш статус и статусы контактов"), onStatuses, profileTag("statuses"))
+                        CompactProfileShortcut(Icons.Default.Call, tr("Звонки"), tr("История звонков"), onCalls, profileTag("calls"))
+                        CompactProfileShortcut(Icons.Default.Archive, tr("Архив"), tr("Скрытые чаты"), onArchive, profileTag("archive"))
                     }
-                    if (me.bio.isNotBlank()) Text(me.bio, Modifier.padding(horizontal = 6.dp),
-                        textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
-                    if (stacked) {
-                        ProfileButton(Icons.Default.PhotoCamera, tr("Выбрать фото"), changePhoto)
-                        ProfileButton(Icons.Default.Edit, tr("Редактировать профиль"), onEdit, selected = true)
-                    } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ProfileButton(Icons.Default.PhotoCamera, tr("Выбрать фото"), changePhoto, Modifier.weight(1f))
-                        ProfileButton(Icons.Default.Edit, tr("Изменить"), onEdit, Modifier.weight(1f), selected = true)
-                    }
+                },
+            ) { items, limits ->
+                val gap = 8.dp.roundToPx()
+                val width = limits.maxWidth
+                val full = Constraints(minWidth = width, maxWidth = width)
+                val hero = items[0].measure(full)
+                val heading = items[1].measure(full)
+                val top = hero.height + heading.height + 2 * gap
+                val columns = if (grid) 2 else 1
+                val cellWidth = (width - gap * (columns - 1)) / columns
+                val cells = items.drop(2)
+                val minimum = cells.maxOf { it.minIntrinsicHeight(cellWidth) }
+                val heights = profileRowHeights(viewport - top, minimum, gap, cells.size / columns)
+                val tiles = cells.mapIndexed { index, item ->
+                    val w = if (columns == 2 && index % 2 == 1) width - gap - cellWidth else cellWidth
+                    item.measure(Constraints.fixed(w, heights[index / columns]))
                 }
-            }
-
-            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TileSectionTitle(tr("Ваши разделы"))
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val grid = maxWidth >= 320.dp && LocalDensity.current.fontScale <= 1.15f
-                    if (grid) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Shortcut(Icons.Default.Star, tr("Избранное"), tr("Заметки для себя"), onFavorites, Modifier.weight(1f).fillMaxHeight())
-                            Shortcut(Icons.Default.Update, tr("Статусы"), tr("Статусы контактов"), onStatuses, Modifier.weight(1f).fillMaxHeight())
+                layout(width, top + heights.sum() + gap * (heights.size - 1)) {
+                    hero.placeRelative(0, 0)
+                    heading.placeRelative(0, hero.height + gap)
+                    var y = top
+                    heights.forEachIndexed { row, h ->
+                        for (col in 0 until columns) {
+                            tiles[row * columns + col].placeRelative(col * (cellWidth + gap), y)
                         }
-                        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Shortcut(Icons.Default.Call, tr("Звонки"), tr("История звонков"), onCalls, Modifier.weight(1f).fillMaxHeight())
-                            Shortcut(Icons.Default.Archive, tr("Архив"), tr("Скрытые чаты"), onArchive, Modifier.weight(1f).fillMaxHeight())
-                        }
-                    } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CompactProfileShortcut(Icons.Default.Star, tr("Избранное"), tr("Заметки для себя"), onClick = onFavorites)
-                        CompactProfileShortcut(Icons.Default.Update, tr("Статусы"), tr("Ваш статус и статусы контактов"), onClick = onStatuses)
-                        CompactProfileShortcut(Icons.Default.Call, tr("Звонки"), tr("История звонков"), onClick = onCalls)
-                        CompactProfileShortcut(Icons.Default.Archive, tr("Архив"), tr("Скрытые чаты"), onClick = onArchive)
+                        y += h + gap
                     }
                 }
             }
         }
     }
+}
+
+private fun profileTag(name: String) =
+    Modifier.testTag("bag-profile-$name").semantics { testTagsAsResourceId = true }
+
+/** Distribute spare pixels evenly. At large font scales and short heights
+ * keep the tallest label readable and scroll instead of clipping. */
+internal fun profileRowHeights(available: Int, minimum: Int, gap: Int, rows: Int): IntArray {
+    val space = maxOf(minimum * rows, available - gap * (rows - 1))
+    return IntArray(rows) { space / rows + if (it < space % rows) 1 else 0 }
 }
 
 @Composable
@@ -188,7 +223,7 @@ private fun Shortcut(icon: ImageVector, title: String, subtitle: String, onClick
     Column(
         modifier.bagTile(shape = RoundedCornerShape(26.dp)).clickable(role = Role.Button, onClick = onClick)
             .defaultMinSize(minHeight = glassWindowHeight(108.dp)).padding(glassSpacing(10.dp)),
-        verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.Start,
     ) {
         TileGlyph(icon, Modifier.size(34.dp))
         Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
@@ -198,9 +233,9 @@ private fun Shortcut(icon: ImageVector, title: String, subtitle: String, onClick
 
 /** Full-width fallback avoids cramped cells on split-screen and large font settings. */
 @Composable
-private fun CompactProfileShortcut(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+private fun CompactProfileShortcut(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit, modifier: Modifier) {
     Row(
-        Modifier.fillMaxWidth().bagTile(shape = RoundedCornerShape(20.dp)).clickable(role = Role.Button, onClick = onClick)
+        modifier.fillMaxWidth().bagTile(shape = RoundedCornerShape(20.dp)).clickable(role = Role.Button, onClick = onClick)
             .defaultMinSize(minHeight = glassWindowHeight(56.dp)).padding(horizontal = 12.dp, vertical = glassSpacing(8.dp)),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,

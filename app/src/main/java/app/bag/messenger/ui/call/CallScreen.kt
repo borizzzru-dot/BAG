@@ -130,7 +130,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
     if (pip) {
         // маленькое окно поверх других приложений: только собеседник
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            if (videoShown) VideoView(remote, calls.eglBase, mirror = remoteMirror, Modifier.fillMaxSize())
+            if (videoShown) RemoteVideo(remote, calls.eglBase, remoteMirror)
             else Avatar(name, s.peerId, 72.dp)
         }
         return
@@ -138,7 +138,6 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var swapped by remember { mutableStateOf(false) }
     var shareDialog by remember { mutableStateOf(false) }
-    var remoteAspect by remember { mutableFloatStateOf(0f) }
     var drag by remember { mutableStateOf(Offset.Zero) }
     var previewArea by remember { mutableStateOf(IntSize.Zero) }
     var previewSize by remember { mutableStateOf(IntSize.Zero) }
@@ -159,7 +158,6 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
     val toggleChrome by rememberUpdatedState<() -> Unit>({
         if (s.video && s.phase == Phase.ACTIVE && videoShown) {
             controls = !controls
-            if (!controls) swapped = false
             gear = false
         }
     })
@@ -208,13 +206,13 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
                 Text(tr("Соединение: ⟦1⟧", s.ice), color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
         }
-        // In immersive mode the remote track must remain the main fullscreen video.
+        // Tapping the stage changes chrome only. The thumbnail controls the selected track.
         if (videoShown || (swap && localShown)) {
             val bigTrack = if (swap) local else remote
             // Отражение зависит от содержимого окна, а не от его размера или позиции.
             val bigMirror = if (swap) selfMirror else remoteMirror
             key(swap, epoch) {
-                if (!swap && s.peerSharing && remoteAspect > 0f) {
+                if (!swap && s.peerSharing) {
                     // экран собеседника показываем целиком; щипок — приближение, двойной тап — сброс
                     var zoom by remember { mutableFloatStateOf(1f) }
                     var pan by remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
@@ -232,18 +230,14 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
                             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = 1f; pan = Offset.Zero }, onTap = { toggleChrome() }) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        VideoView(
-                            bigTrack, calls.eglBase, mirror = bigMirror,
-                            Modifier.aspectRatio(remoteAspect).graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y },
-                        ) { w, h -> remoteAspect = w / h.toFloat() }
+                        RemoteVideo(bigTrack, calls.eglBase, bigMirror,
+                            Modifier.graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y },
+                            onRotation = { zoom = 1f; pan = Offset.Zero })
                     }
-                } else if (!swap && !immersive && landscape && remoteAspect > 0f) {
-                    // в альбомной ориентации собеседника показываем целиком (без обрезки), в портретной — на весь экран
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        VideoView(bigTrack, calls.eglBase, mirror = bigMirror, Modifier.aspectRatio(remoteAspect)) { w, h -> remoteAspect = w / h.toFloat() }
-                    }
+                } else if (!swap) {
+                    RemoteVideo(bigTrack, calls.eglBase, bigMirror)
                 } else {
-                    VideoView(bigTrack, calls.eglBase, mirror = bigMirror, Modifier.fillMaxSize()) { w, h -> if (!swap) remoteAspect = w / h.toFloat() }
+                    VideoView(bigTrack, calls.eglBase, mirror = bigMirror, Modifier.fillMaxSize())
                 }
             }
         }
@@ -267,7 +261,7 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
                     .width(if (landscape) 144.dp else 99.dp).aspectRatio(if (landscape) 1.6f else 0.62f)
                     .onSizeChanged { previewSize = it }
                     .clip(RoundedCornerShape(16.dp))
-                    .pointerInput(remote != null, immersive) { detectTapGestures { if (immersive) toggleChrome() else if (remote != null) swapped = !swapped } }
+                    .pointerInput(remote != null) { detectTapGestures { if (remote != null) swapped = !swapped } }
                     .pointerInput(landscape) {
                         detectDragGestures { change, amount ->
                             change.consume()
@@ -277,7 +271,10 @@ fun CallScreen(s: CallSession, onMinimize: () -> Unit, onOpenChat: () -> Unit = 
                         }
                     },
             ) {
-                key(swap, epoch) { VideoView(if (swap) remote else local, calls.eglBase, mirror = if (swap) remoteMirror else selfMirror, Modifier.fillMaxSize()) }
+                key(swap, epoch) {
+                    if (swap) RemoteVideo(remote, calls.eglBase, remoteMirror)
+                    else VideoView(local, calls.eglBase, selfMirror, Modifier.fillMaxSize())
+                }
               }
             }
         }
@@ -389,11 +386,32 @@ internal fun Toggle(icon: ImageVector, desc: String, on: Boolean, badge: ImageVe
     }
 }
 
+/** One receiver layout for every slot, independent of device orientation and controls. */
 @Composable
-fun VideoView(track: VideoTrack?, egl: EglBase, mirror: Boolean, modifier: Modifier, onSize: ((Int, Int) -> Unit)? = null) {
+internal fun RemoteVideo(
+    track: VideoTrack?, egl: EglBase, mirror: Boolean,
+    modifier: Modifier = Modifier, onRotation: () -> Unit = {}, onOrientation: (Boolean) -> Unit = {},
+) {
+    key(track) {
+        var landscape by remember { mutableStateOf<Boolean?>(null) }
+        Box(Modifier.fillMaxSize().background(if (landscape == null) Color.Transparent else Color.Black)) {
+            VideoView(track, egl, mirror, modifier.fillMaxSize(), fitFrame = true) { w, h ->
+                if (w > 0 && h > 0) {
+                    val horizontal = w > h
+                    if (landscape != null && landscape != horizontal) onRotation()
+                    if (landscape != horizontal) onOrientation(horizontal)
+                    landscape = horizontal
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VideoView(track: VideoTrack?, egl: EglBase, mirror: Boolean, modifier: Modifier, fitFrame: Boolean = false, onSize: ((Int, Int) -> Unit)? = null) {
     val view = remember { mutableStateOf<TextureVideoView?>(null) }
     AndroidView(
-        factory = { c -> TextureVideoView(c).apply { start(egl.eglBaseContext, mirror); onFrameSize = onSize }.also { view.value = it } },
+        factory = { c -> TextureVideoView(c, fitFrame).apply { start(egl.eglBaseContext, mirror); onFrameSize = onSize }.also { view.value = it } },
         modifier = modifier,
         update = { it.setMirror(mirror); it.onFrameSize = onSize },
         onRelease = { it.stop() },

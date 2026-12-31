@@ -3,8 +3,23 @@ package app.bag.messenger.call
 import android.media.AudioManager
 import org.junit.Assert.*
 import org.junit.Test
+import org.webrtc.RtpParameters.DegradationPreference
 
 class CallCoexistencePolicyTest {
+    @Test fun cameraPreservesThePriorityShownInSettingsEvenAfterSharing() {
+        val camera = mapOf(
+            "fps" to DegradationPreference.MAINTAIN_RESOLUTION,
+            "res" to DegradationPreference.MAINTAIN_FRAMERATE,
+            "balanced" to DegradationPreference.BALANCED,
+            "unknown" to DegradationPreference.BALANCED,
+        )
+        for ((option, expected) in camera) {
+            assertEquals(expected, videoDegradation(option, sharing = false))
+            assertEquals(DegradationPreference.MAINTAIN_RESOLUTION, videoDegradation(option, sharing = true))
+            assertEquals(expected, videoDegradation(option, sharing = false))
+        }
+    }
+
     private class Port(override val modern: Boolean) : CallRoutePort {
         var foreignMode: Int? = null
         var ownedMode: Int? = null

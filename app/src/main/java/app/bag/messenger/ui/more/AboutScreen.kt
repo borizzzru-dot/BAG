@@ -35,6 +35,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -133,6 +135,26 @@ fun AboutScreen(onBack: () -> Unit, onOpenDeveloper: () -> Unit) {
                 Checkbox(app.settings.autoUpdate, { v -> repo.updateSettings { it.copy(autoUpdate = v) } })
                 Spacer(Modifier.width(4.dp))
                 Text(tr("Автоматически проверять обновления"))
+            }
+            val timing by produceState(repo.lastSendTimes(), repo) {
+                while (value != null) {
+                    delay(500)
+                    value = repo.lastSendTimes()
+                }
+            }
+            timing?.let { sample ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(tr("Последнее текстовое сообщение"), fontWeight = FontWeight.SemiBold)
+                        Text(tr("Миллисекунды с нажатия «Отправить»"), style = MaterialTheme.typography.bodySmall)
+                        if (!sample.startedOnline) Text(tr("При отправке не было подключения"))
+                        Text(tr("Очередь: ⟦1⟧ · Сохранено: ⟦2⟧", sample.admitted ?: "…", sample.saved ?: "…"))
+                        Text(tr("В сетевой очереди: ⟦1⟧", sample.queued ?: "…"))
+                        Text(tr("Ответ сервера: ⟦1⟧", sample.accepted ?: "—"))
+                        Text(tr("Подтверждение получателя: ⟦1⟧", sample.delivered ?: "—"))
+                        if (sample.attempts > 1) Text(tr("Попыток: ⟦1⟧", sample.attempts))
+                    }
+                }
             }
             if (isDeveloperButtonVisible(logoTaps)) {
                 OutlinedButton(onOpenDeveloper, Modifier.fillMaxWidth().testTag("bag-about-developer")

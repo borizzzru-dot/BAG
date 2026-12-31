@@ -22,6 +22,6 @@ internal fun callDisplayPolicy(
         immersive = immersive,
         showChrome = !immersive,
         showSelf = localAvailable && (showSelfPreference || immersive),
-        swap = !immersive && localAvailable && remoteAvailable && swapRequested,
+        swap = localAvailable && remoteAvailable && swapRequested,
     )
 }
