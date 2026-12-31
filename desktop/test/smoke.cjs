@@ -43,5 +43,13 @@ module.exports.launch = async function launch(port, dataDir, extra = []) {
   const cdp=(method,params={})=>new Promise((resolve,reject)=>{if(ws.readyState!==WebSocket.OPEN){reject(Error('CDP not connected: '+method));return;}const i=++id;const timer=setTimeout(()=>{pend.delete(i);reject(Error('CDP timeout: '+method+'\n'+log.slice(-600)));},20000);pend.set(i,{resolve,reject,timer,method});try{ws.send(JSON.stringify({id:i,method,params}));}catch(e){clearTimeout(timer);pend.delete(i);reject(e);}});
   const ev=async expr=>{const r=await cdp('Runtime.evaluate',{expression:expr,awaitPromise:true,returnByValue:true});if(r.result?.exceptionDetails)throw Error(JSON.stringify(r.result.exceptionDetails.exception?.description||r.result.exceptionDetails));return r.result?.result?.value;};
   const until=async(expr,ms=15000)=>{const t=Date.now();let last;while(Date.now()-t<ms){if(exited||ws.readyState!==WebSocket.OPEN)throw Error('Electron disconnected while waiting: '+expr+'\n'+log.slice(-1500));try{const v=await ev(expr);if(v)return v;}catch(e){last=e;}await sleep(150);}throw Error('timeout waiting: '+expr+'\n'+(last?.message||'')+'\n'+log.slice(-1500));};
-  return {cdp,ev,until,kill,log:()=>log};
+  // Let actual Chromium close its databases, then wait for the launched process
+  // (and on Linux xvfb-run wrapper) to exit before removing its profile.
+  const closeGracefully=async()=>{
+    if(!exited&&ws.readyState===WebSocket.OPEN){try{await cdp('Browser.close');}catch{}}
+    for(let i=0;i<100&&!exited;i++)await sleep(100);
+    if(!exited){kill();throw Error('Electron did not exit after Browser.close');}
+    try{ws.close()}catch{}
+  };
+  return {cdp,ev,until,kill,closeGracefully,log:()=>log};
 };

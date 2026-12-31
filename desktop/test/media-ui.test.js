@@ -84,9 +84,11 @@ test('Windows media: cancel/HD/compressed encrypted transfer and full-screen pla
   await setCaption(a,'HD fixture');
   await click(a,'.bag-media-stage [title="Отправить медиа"]');
   await a.until("!document.querySelector('.bag-media-stage')",30000);
-  await b.until("!!document.querySelector('.chat-i')",30000);
-  await b.ev("document.querySelector('.chat-i').click()");
-  await b.until("!!document.querySelector('.composer textarea')");
+  // Favorites exists as a chat row before any incoming message. Wait for
+  // Alice's exact peer row, not the first row (which could still be Favorites).
+  await b.until("!!document.querySelector('.chat-i[data-chat-focus=\"media_alice\"]')",30000);
+  await b.ev("document.querySelector('.chat-i[data-chat-focus=\"media_alice\"]').click()");
+  await b.until("!!document.querySelector('.composer textarea')&&document.querySelector('.chat-i[data-chat-focus=\"media_alice\"]')?.getAttribute('aria-current')==='true'");
   const hdId=await openReceived(b,'media_alice','HD fixture');
   await b.until("document.querySelector('.bag-view-image')?.naturalWidth===1600");
   assert.equal(await b.ev("(async()=>{const x=await __bag.client.attachmentBlob('media_alice',"+JSON.stringify(hdId)+");return x.size;})()"),await a.ev("fixturePhoto.size"));
