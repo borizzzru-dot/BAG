@@ -1,0 +1,86 @@
+name: Verify public Android v0.9.27 downloads
+on:
+  push:
+    branches: [verify/android-0927-d276e0d891]
+    paths: [.github/workflows/public-android-0927.yml]
+permissions: {}
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - name: Match unauthenticated Android updater view with release files and verify complete public APK
+        run: |
+          set -euo pipefail
+          root='https://github.com/borizzzru-dot/BAG/releases/download/v0.9.27'
+          api='https://api.github.com/repos/borizzzru-dot/BAG'
+          fetch() { curl --retry 3 --retry-all-errors --retry-delay 4 --max-time 90 --proto '=https' --proto-redir '=https' -fsSL "$1" -o "$2"; }
+          fetch "$api/releases?per_page=100&page=1" releases.json
+          fetch "$api/git/ref/tags/v0.9.27" ref.json
+          for suffix in apk json sha256; do
+            fetch "$root/BAG-v0.9.27.$suffix" "BAG-v0.9.27.$suffix"
+          done
+          sha256sum --check BAG-v0.9.27.sha256
+          python3 - <<'PY'
+          import json,hashlib,os
+          tag='v0.9.27'
+          def read(name):
+              with open(name) as f: return json.load(f)
+          assert read('ref.json')['object']['sha']=='d276e0d891bec790a37bbc02c7e10eb5393b350b'
+          rel=next(x for x in read('releases.json') if x['tag_name']==tag)
+          assert not rel['draft'] and not rel['prerelease']
+          meta=read('BAG-v0.9.27.json')
+          assert (meta['versionCode'],meta['versionName'],meta['tag'],meta['packageName'],meta['apk'])==(46,'0.9.27',tag,'app.bag.messenger','BAG-v0.9.27.apk')
+          assert meta['signerSha256']=='1765dadccc82a1cc1801cb59c06fa6b50c7082922ce604233dcfaf7faf92f976'
+          for ext in ['apk','json','sha256']:
+              f='BAG-v0.9.27.'+ext
+              asset=next(x for x in rel['assets'] if x['name']==f)
+              assert asset['browser_download_url']=='https://github.com/borizzzru-dot/BAG/releases/download/v0.9.27/'+f
+              assert asset['size']==os.stat(f).st_size and asset['state']=='uploaded'
+              with open(f,'rb') as stream: sha=hashlib.file_digest(stream,'sha256').hexdigest()
+              if asset.get('digest'): assert asset['digest']=='sha256:'+sha
+              if ext=='apk': assert meta['sha256']==sha and meta['size']==asset['size']
+          print('PUBLIC_APK_VERIFIED',meta)
+          PY
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --print-certs BAG-v0.9.27.apk | grep -F 'Signer #1 certificate SHA-256 digest: 1765dadccc82a1cc1801cb59c06fa6b50c7082922ce604233dcfaf7faf92f976'
+          "$tools/aapt" dump badging BAG-v0.9.27.apk | grep -F "package: name='app.bag.messenger' versionCode='46' versionName='0.9.27'"
+          "$tools/zipalign" -c -P 16 4 BAG-v0.9.27.apk
+      - name: Prepare an isolated upgrade test
+        run: |
+          set -euo pipefail
+          curl --retry 3 --max-time 120 --proto '=https' --proto-redir '=https' -fsSL https://github.com/borizzzru-dot/BAG/releases/download/v0.9.26/BAG-v0.9.26.apk -o prior.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs prior.apk | grep -F 'Signer #1 certificate SHA-256 digest: 1765dadccc82a1cc1801cb59c06fa6b50c7082922ce604233dcfaf7faf92f976'
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > upgrade.sh <<'CHECK'
+          set -euo pipefail
+          app=app.bag.messenger
+          adb install prior.apk
+          adb shell dumpsys package "$app" > prior.txt
+          grep -F versionName=0.9.26 prior.txt
+          adb shell am start -W -n "$app/.MainActivity"
+          sleep 5
+          adb shell pidof "$app"
+          adb install -r BAG-v0.9.27.apk
+          adb shell dumpsys package "$app" > current.txt
+          grep -F versionName=0.9.27 current.txt
+          if grep -F RotationProbe current.txt; then exit 1; fi
+          adb shell am start -W -n "$app/.MainActivity"
+          sleep 10
+          adb shell pidof "$app"
+          adb shell dumpsys activity activities > active.txt
+          grep -E "(ResumedActivity|topResumedActivity|mResumedActivity).*app.bag.messenger/.*MainActivity" active.txt
+          echo APK_UPGRADE_AND_LAUNCH_OK
+          CHECK
+      - name: Update signed 0.9.26 to 0.9.27 on Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none -camera-front none
+          script: bash upgrade.sh
